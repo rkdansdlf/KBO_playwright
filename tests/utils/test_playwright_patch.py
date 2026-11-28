@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import logging
 import os
+import sys
+from types import ModuleType
 from collections.abc import Generator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -138,3 +141,58 @@ def test_browserless_async_retry_and_fallback(monkeypatch: pytest.MonkeyPatch) -
         # Verify fallback to local launch
         assert res == "local_browser"
         assert mock_orig_launch.call_count == 1
+
+
+class TestDispatchPatchCompatibility:
+    """The debug dispatch hook must follow Playwright's private module moves.
+
+    Playwright 1.64 exposes ``playwright._impl._connection.Connection``; 1.65
+    moved it to ``playwright._impl.connection.Connection``. A missing module
+    must never be reported as a failure of the Browserless launch patch, which
+    is applied first and keeps working.
+    """
+
+    @staticmethod
+    def _apply_with_modules(
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        *,
+        available: str,
+    ) -> list[str]:
+        monkeypatch.setenv("PLAYWRIGHT_WS_ENDPOINT", "ws://localhost:9999")
+        for name in ("playwright._impl._connection", "playwright._impl.connection"):
+            monkeypatch.setitem(sys.modules, name, None)
+
+        if available:
+            fake = ModuleType(available)
+            module = type("Connection", (), {"dispatch": lambda self, msg: None})
+            fake.Connection = module  # type: ignore[attr-defined]
+            monkeypatch.setitem(sys.modules, available, fake)
+
+        with caplog.at_level(logging.DEBUG, logger="src"):
+            _apply_playwright_patch()
+        return [record.message for record in caplog.records]
+
+    def test_new_module_path_still_gets_the_debug_hook(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        messages = self._apply_with_modules(monkeypatch, caplog, available="playwright._impl.connection")
+        assert any("[PLAYWRIGHT-PATCH] Connection.dispatch successfully patched" in m for m in messages)
+        assert not any("Failed to apply playwright patches" in m for m in messages)
+
+    def test_old_module_path_keeps_the_debug_hook(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        messages = self._apply_with_modules(monkeypatch, caplog, available="playwright._impl._connection")
+        assert any("[PLAYWRIGHT-PATCH] Connection.dispatch successfully patched" in m for m in messages)
+        assert not any("Failed to apply playwright patches" in m for m in messages)
+
+    def test_both_paths_missing_keeps_launch_patch_without_warning(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        messages = self._apply_with_modules(monkeypatch, caplog, available="")
+
+        assert AsyncBrowserType.launch is not _original_async_launch
+        assert SyncBrowserType.launch is not _original_sync_launch
+        assert not any("Failed to apply playwright patches" in m for m in messages)
+        assert any("debug dispatch hook unavailable" in m.lower() for m in messages)

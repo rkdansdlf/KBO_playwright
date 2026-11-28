@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import os
 import time
@@ -160,25 +161,49 @@ def _apply_playwright_patch() -> None:  # noqa: C901, PLR0915
         SyncBrowserType.launch = _patched_sync_launch  # type: ignore[assignment,method-assign]
         logger.info("[PLAYWRIGHT-PATCH] Playwright launch methods globally patched.")
 
-        # Additional debug patch for Connection.dispatch
-        from playwright._impl._connection import Connection
-
-        _original_dispatch = Connection.dispatch
-
-        def _patched_dispatch(self: Connection, msg: Any) -> None:  # noqa: ANN401
-            try:
-                _original_dispatch(self, msg)
-            except KeyError:
-                logger.exception(
-                    "[PLAYWRIGHT-PATCH-DEBUG] KeyError in dispatch! msg=%s",
-                    msg,
-                )
-                raise
-
-        Connection.dispatch = _patched_dispatch  # type: ignore[method-assign]
-        logger.info("[PLAYWRIGHT-PATCH] Connection.dispatch successfully patched for debugging.")
+        # The dispatch hook is a debugging aid, not part of the Browserless
+        # redirect. Playwright moved the private module between 1.64 and 1.65,
+        # so a missing class must not turn the successful launch patch above
+        # into a warning that looks like a crawler failure.
+        _apply_dispatch_debug_patch()
     except Exception as e:  # noqa: BLE001
         logger.warning("[PLAYWRIGHT-PATCH] Failed to apply playwright patches: %s", e)
+
+
+def _resolve_connection_class() -> type | None:
+    """Return the Playwright ``Connection`` class across private module moves."""
+    for module_name in ("playwright._impl._connection", "playwright._impl.connection"):
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError, AttributeError:
+            continue
+        connection = getattr(module, "Connection", None)
+        if connection is not None:
+            return connection
+    return None
+
+
+def _apply_dispatch_debug_patch() -> None:
+    """Patch ``Connection.dispatch`` when this Playwright exposes it."""
+    connection = _resolve_connection_class()
+    if connection is None:
+        logger.debug("[PLAYWRIGHT-PATCH] Debug dispatch hook unavailable for this Playwright version.")
+        return
+
+    original_dispatch = connection.dispatch
+
+    def _patched_dispatch(self: object, msg: Any) -> None:  # noqa: ANN401
+        try:
+            original_dispatch(self, msg)
+        except KeyError:
+            logger.exception(
+                "[PLAYWRIGHT-PATCH-DEBUG] KeyError in dispatch! msg=%s",
+                msg,
+            )
+            raise
+
+    connection.dispatch = _patched_dispatch  # type: ignore[method-assign]
+    logger.info("[PLAYWRIGHT-PATCH] Connection.dispatch successfully patched for debugging.")
 
 
 _apply_playwright_patch()
