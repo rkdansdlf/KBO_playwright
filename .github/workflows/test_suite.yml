@@ -458,8 +458,32 @@ jobs:
         run: python -m src.cli.audit_rag_index --require-nonempty --json
       - name: Run PostgreSQL RAG vector reactivation tests
         env:
-          KBO_LOCAL_PG_TEST_URL: postgresql+psycopg://postgres:postgres@localhost:5433/kbo_rag_vector
-        run: pytest tests/integration/test_rag_reactivation_pg.py -v --tb=short
+          KBO_LOCAL_PG_ADMIN_URL: postgresql+psycopg://postgres:postgres@localhost:5433/postgres
+          KBO_LOCAL_PG_TEST_URL: postgresql+psycopg://postgres:postgres@localhost:5433/kbo_rag_reactivation_test
+        run: |
+          set -euo pipefail
+          python -c "
+          import os
+          from sqlalchemy import create_engine, text
+          admin = create_engine(os.environ['KBO_LOCAL_PG_ADMIN_URL'], isolation_level='AUTOCOMMIT')
+          with admin.connect() as conn:
+              conn.execute(text('DROP DATABASE IF EXISTS kbo_rag_reactivation_test WITH (FORCE)'))
+              conn.execute(text('CREATE DATABASE kbo_rag_reactivation_test'))
+          admin.dispose()
+          target = create_engine(os.environ['KBO_LOCAL_PG_TEST_URL'])
+          with target.begin() as conn:
+              conn.execute(text('CREATE EXTENSION IF NOT EXISTS vector'))
+          target.dispose()
+          "
+          pytest tests/integration/test_rag_reactivation_pg.py -v --tb=short
+          python -c "
+          import os
+          from sqlalchemy import create_engine, text
+          admin = create_engine(os.environ['KBO_LOCAL_PG_ADMIN_URL'], isolation_level='AUTOCOMMIT')
+          with admin.connect() as conn:
+              conn.execute(text('DROP DATABASE IF EXISTS kbo_rag_reactivation_test WITH (FORCE)'))
+          admin.dispose()
+          "
       - name: Evaluate retrieval variants
         env:
           RAG_TEST_DB_URL: postgresql+psycopg://postgres:postgres@localhost:5432/kbo_rag_primary

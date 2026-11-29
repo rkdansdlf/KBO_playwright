@@ -37,30 +37,36 @@ jobs:
           set -euo pipefail
           for image in kbo-playwright:ci kbo-playwright-pw:ci; do
             echo "=== Verifying runtime security for ${image} ==="
-            if docker run --rm -e PUID=0 -e PGID=1000 "${image}" id; then
+            if docker run --rm -e PUID=0 -e PGID=1000 -e SQLITE_STARTUP_GUARD=0 "${image}" python -c "import os; print(os.getuid())"; then
               echo "::error::${image} allowed PUID=0"
               exit 1
             fi
-            if docker run --rm -e PUID=1000 -e PGID=0 "${image}" id; then
+            if docker run --rm -e PUID=1000 -e PGID=0 -e SQLITE_STARTUP_GUARD=0 "${image}" python -c "import os; print(os.getuid())"; then
               echo "::error::${image} allowed PGID=0"
               exit 1
             fi
-            actual_uid="$(docker run --rm -e PUID=1001 -e PGID=1001 "${image}" id -u)"
-            if [ "${actual_uid}" != "1001" ]; then
-              echo "::error::${image} ran as UID ${actual_uid}, expected 1001"
-              exit 1
-            fi
-            vol_dir="${RUNNER_TEMP}/vol_${image//[:\/-]/_}"
-            mkdir -p "${vol_dir}"
-            chmod 777 "${vol_dir}"
+            docker run --rm \
+              -e PUID=1001 \
+              -e PGID=1001 \
+              -e CHOWN_BIND_MOUNTS=1 \
+              -e SQLITE_STARTUP_GUARD=0 \
+              "${image}" \
+              python -c "import os; assert os.getuid() == 1001 and os.getgid() == 1001, (os.getuid(), os.getgid()); print('NON_ROOT_OK')"
+            safe_name="${image//[:\/-]/_}"
+            vol_data="${RUNNER_TEMP}/vol_data_${safe_name}"
+            vol_logs="${RUNNER_TEMP}/vol_logs_${safe_name}"
+            mkdir -p "${vol_data}" "${vol_logs}"
+            chmod 777 "${vol_data}" "${vol_logs}"
             docker run --rm \
               -e PUID=1001 \
               -e PGID=1001 \
               -e CHOWN_BIND_MOUNTS=0 \
-              -v "${vol_dir}:/app/data" \
+              -e SQLITE_STARTUP_GUARD=0 \
+              -v "${vol_data}:/app/data" \
+              -v "${vol_logs}:/app/logs" \
               "${image}" \
-              sh -c 'touch /app/data/.perm_ok && test -w /app/data/.perm_ok'
-            test -f "${vol_dir}/.perm_ok"
+              python -c "import os, pathlib; assert os.getuid() == 1001; p = pathlib.Path('/app/data/.perm_ok'); p.write_text('ok', encoding='utf-8'); assert p.read_text(encoding='utf-8') == 'ok'"
+            test -f "${vol_data}/.perm_ok"
           done
       - name: Install Trivy
         env:
