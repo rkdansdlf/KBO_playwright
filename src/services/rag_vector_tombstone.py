@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.services.rag_vector_reactivation import apply_vector_tombstone_columns
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -102,6 +104,7 @@ def _apply_one(session: Session, source_key: str) -> VectorTombstoneResult:
     )
     try:
         session.execute(statement, {"table": source_table, "row_id": source_row_id})
+        apply_vector_tombstone_columns(session, [(source_table, source_row_id)])
     except SQLAlchemyError as error:
         session.rollback()
         logger.exception("Vector tombstone failed for %s", source_key)

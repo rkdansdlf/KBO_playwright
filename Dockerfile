@@ -1,31 +1,34 @@
 ###############################################################################
-# Stage 1: Builder — compile native extensions, install all pip packages
+# Stage 0: Pinned uv binary source (never use floating :latest)
 ###############################################################################
-FROM python:3.14-slim AS builder
+FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv-bin
+
+###############################################################################
+# Stage 1: Builder — compile native extensions, install locked packages
+###############################################################################
+FROM python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Install uv
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+# Install pinned uv
+COPY --from=uv-bin /uv /uvx /bin/
 
-# Dependencies come from pyproject.toml, the single source of truth.
-# The dependency layer is split from the project build: `uv pip` cannot
-# read PEP 621 deps directly, so compile to requirements first. A
-# source-only change then reuses the cached dependency layer, and uv's
-# HTTP cache survives across builds via the cache mount.
-COPY pyproject.toml README.md ./
+# Dependencies come from pyproject.toml + uv.lock (single locked source of truth).
+# Exporting the frozen lockfile with hashes into /tmp lets us install exact
+# lockfile pins via `uv pip install --require-hashes --no-deps` while keeping
+# the dependency layer cached independently from source edits.
+COPY pyproject.toml uv.lock README.md ./
 # NOTE: `--extra postgres` is required, not optional, for this image. The
 # driver lives in `[project.optional-dependencies]` because a pure-SQLite
 # local run skips it, but every container here talks to PostgreSQL
 # (`src/db/engine.py`, bare `postgresql://` URLs resolved to psycopg 3). Omitting the extra
 # builds an image that crashes on startup with `No module named 'psycopg'`.
 RUN --mount=type=cache,id=uv-cache-v2,target=/root/.cache/uv \
-    uv pip compile pyproject.toml --extra postgres -o /tmp/requirements.txt && \
-    uv pip install --system -r /tmp/requirements.txt && \
-    rm /tmp/requirements.txt && \
-    uv pip install --system setuptools wheel
+    uv export --frozen --no-dev --extra postgres --no-emit-project -o /tmp/requirements.txt && \
+    uv pip install --system --no-deps --require-hashes -r /tmp/requirements.txt && \
+    rm /tmp/requirements.txt
 # NOTE: the `kbo-playwright` project itself is intentionally NOT installed
 # here. Its setuptools build hangs indefinitely under this host's buildkit
 # executor (reproduced 3x; the identical `uv pip install` finishes in ~30s
@@ -37,7 +40,7 @@ RUN --mount=type=cache,id=uv-cache-v2,target=/root/.cache/uv \
 ###############################################################################
 # Stage 2: Runtime — lean image without build-essential (~250 MB smaller)
 ###############################################################################
-FROM python:3.14-slim AS runtime
+FROM python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
@@ -77,8 +80,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /usr/local/lib/python3.14/site-packages /usr/local/lib/python3.14/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 
-# Install uv (needed at runtime for potential pip operations)
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+# Install pinned uv (needed at runtime for potential pip operations)
+COPY --from=uv-bin /uv /uvx /bin/
 
 # Create appuser
 RUN groupadd -r appuser && useradd -r -g appuser appuser

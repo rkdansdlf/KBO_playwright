@@ -32,6 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
+      ENVIRONMENT: production
       # The script runs by file path, so the repo root must be on the import path.
       PYTHONPATH: ${{ github.workspace }}
       # setup-python and the composite actions read DATABASE_URL, so it must be the

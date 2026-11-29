@@ -57,13 +57,19 @@ jobs:
           python3 -m src.cli.kbo config --env ci --strict
       - name: Agent Harness manifest and policy gate
         run: python3 -m tools.agent_harness doctor --json
-      - name: Workflow YAML lint
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
         run: |
-          if command -v actionlint >/dev/null 2>&1; then
-            actionlint
-          else
-            echo "actionlint not installed, skipping"
-          fi
+          set -euo pipefail
+          url="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" "$url"
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/actionlint" actionlint
+          echo "$RUNNER_TEMP/actionlint" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/actionlint/actionlint" -version
+      - name: Workflow YAML lint
+        run: actionlint
 
   test:
     runs-on: ubuntu-latest
@@ -306,6 +312,7 @@ jobs:
           pytest -m integration --ignore=tests/crawlers/test_award_crawler.py --tb=short -v --durations=10 -n 1 2>&1 | tee pytest-integration-postgres.log
         env:
           DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/kbo_integration
+          KBO_TEST_PG_URL: postgresql+psycopg://postgres:postgres@localhost:5432/kbo_integration
 
       - name: Upload PostgreSQL integration profile
         if: always()
@@ -449,6 +456,10 @@ jobs:
           RAG_TEST_DB_URL: postgresql+psycopg://postgres:postgres@localhost:5432/kbo_rag_primary
           PGVECTOR_TEST_URL: postgresql+psycopg://postgres:postgres@localhost:5433/kbo_rag_vector
         run: python -m src.cli.audit_rag_index --require-nonempty --json
+      - name: Run PostgreSQL RAG vector reactivation tests
+        env:
+          KBO_LOCAL_PG_TEST_URL: postgresql+psycopg://postgres:postgres@localhost:5433/kbo_rag_vector
+        run: pytest tests/integration/test_rag_reactivation_pg.py -v --tb=short
       - name: Evaluate retrieval variants
         env:
           RAG_TEST_DB_URL: postgresql+psycopg://postgres:postgres@localhost:5432/kbo_rag_primary

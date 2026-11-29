@@ -1,0 +1,20 @@
+# Legacy Oracle Autonomous Database wallet override for docker-compose.prod.yml.
+#
+# PostgreSQL is the primary operational database, so docker-compose.prod.yml
+# no longer requires ORACLE_WALLET_HOST_PATH or sets TNS_ADMIN. Layer this
+# override only when running legacy Oracle compatibility jobs:
+#
+#   docker compose -f docker-compose.prod.yml -f docker-compose.oracle.yml up -d
+
+services:
+  scheduler:
+    environment:
+      TNS_ADMIN: /run/oracle-wallet
+    volumes:
+      - ${ORACLE_WALLET_HOST_PATH:?ORACLE_WALLET_HOST_PATH must point to the Oracle Wallet}:/run/oracle-wallet:ro
+
+  api-server:
+    environment:
+      TNS_ADMIN: /run/oracle-wallet
+    volumes:
+      - ${ORACLE_WALLET_HOST_PATH:?ORACLE_WALLET_HOST_PATH must point to the Oracle Wallet}:/run/oracle-wallet:ro

@@ -26,6 +26,7 @@ class TripwireError(RuntimeError):
 
 GUARD_TARGETS = [
     "src.cli.run_daily_update.main",
+    "src.cli.run_daily_update.execute_cli",
     "src.db.engine.get_db_session",
     "src.cli.calculate_standings.StandingsCalculator.calculate_year",
     "src.analytics.sabermetrics.SabermetricsEngine.get_league_constants",

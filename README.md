@@ -12,12 +12,17 @@ Two-track data pipeline:
 
 ## Quick Start
 
+Requires **Python 3.14+**.
+
 ```bash
 python3 -m venv venv && source venv/bin/activate
-pip3 install -e ".[dev]"
+# PostgreSQL development environment (includes psycopg 3 + pgvector + dev tools)
+pip3 install -e ".[dev,postgres]"
+# Or install exact locked dependencies with uv (recommended):
+# UV_PROJECT_ENVIRONMENT=venv uv sync --frozen --all-extras
 playwright install chromium
 cp env.example .env
-# Edit .env as needed, then:
+# Edit .env (set DATABASE_URL for PostgreSQL, or keep SQLite for local dev), then:
 python3 -c "from src.db.engine import init_db; init_db()"
 ```
 

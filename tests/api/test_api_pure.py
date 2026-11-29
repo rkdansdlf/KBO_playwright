@@ -117,13 +117,33 @@ def test_async_run_daily_update_logs_failures() -> None:
 
 def test_async_run_daily_update_completes() -> None:
     with (
-        patch("src.cli.run_daily_update.main") as mock_main,
+        patch("src.cli.run_daily_update.main", return_value=0) as mock_main,
         patch("src.api.routers.games.job_tracker.complete_job") as complete_job,
     ):
         games._async_run_daily_update("job-1")
 
     mock_main.assert_called_once_with([])
     complete_job.assert_called_once_with("job-1", {"status": "success"})
+
+
+def test_async_run_daily_update_propagates_exit_codes() -> None:
+    with (
+        patch("src.cli.run_daily_update.main", return_value=1),
+        patch("src.api.routers.games.job_tracker.fail_job") as fail_job,
+        patch("src.api.routers.games.job_tracker.complete_job") as complete_job,
+    ):
+        games._async_run_daily_update("job-fail")
+    fail_job.assert_called_once_with("job-fail", "run_daily_update exited with code 1")
+    complete_job.assert_not_called()
+
+    with (
+        patch("src.cli.run_daily_update.main", return_value=2),
+        patch("src.api.routers.games.job_tracker.fail_job") as fail_job,
+        patch("src.api.routers.games.job_tracker.complete_job") as complete_job,
+    ):
+        games._async_run_daily_update("job-partial")
+    fail_job.assert_not_called()
+    complete_job.assert_called_once_with("job-partial", {"status": "partial", "exit_code": 2})
 
 
 def test_trigger_daily_update_conflict_and_success() -> None:

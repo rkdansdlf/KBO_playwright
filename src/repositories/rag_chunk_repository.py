@@ -170,10 +170,14 @@ class RagChunkRepository:
             source_url = chunk_data.get("source_url", meta.get("source_url"))
             language = chunk_data.get("language", meta.get("language"))
 
-            # Check if chunk exists by source_table & source_row_id
-            stmt = select(RagChunk).where(
-                RagChunk.source_table == source_table,
-                RagChunk.source_row_id == source_row_id,
+            # Check if chunk exists by source_table & source_row_id (row lock on PG prevents PURGED TOCTOU)
+            stmt = (
+                select(RagChunk)
+                .where(
+                    RagChunk.source_table == source_table,
+                    RagChunk.source_row_id == source_row_id,
+                )
+                .with_for_update()
             )
             managed_chunk = session.scalar(stmt)
 
@@ -185,6 +189,9 @@ class RagChunkRepository:
                     created_at=now,
                 )
                 session.add(managed_chunk)
+            elif getattr(managed_chunk, "index_status", None) == "PURGED":
+                message = f"Cannot mutate purged RAG index row: {source_table}:{source_row_id}"
+                raise ValueError(message)
 
             _populate_rag_chunk(
                 managed_chunk,

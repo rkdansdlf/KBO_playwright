@@ -32,6 +32,24 @@ class TestGetPgEngine:
                     assert result2 is mock_engine
                     assert mock_create.call_count == 1
 
+    def test_get_pg_engine_uses_nullpool_and_keepalives(self, tmp_path: Path) -> None:
+        from sqlalchemy.pool import NullPool
+
+        lock = ProcessLock("test_nullpool", lock_dir=str(tmp_path))
+        with patch.object(ProcessLock, "_pg_engines", {}):
+            with patch.object(ProcessLock, "_pg_engines_lock"):
+                mock_engine = MagicMock()
+                with patch("sqlalchemy.create_engine", return_value=mock_engine) as mock_create:
+                    lock._get_pg_engine("postgresql://localhost/db")
+                    assert mock_create.call_count == 1
+                    parsed_url = mock_create.call_args.args[0]
+                    assert mock_create.call_args.kwargs.get("poolclass") is NullPool
+                    assert parsed_url.query["keepalives"] == "1"
+                    assert parsed_url.query["keepalives_idle"] == "60"
+                    assert parsed_url.query["keepalives_interval"] == "10"
+                    assert parsed_url.query["keepalives_count"] == "5"
+                    assert "connect_timeout" in parsed_url.query
+
 
 class TestAcquirePgLockBlocking:
     def test_pg_lock_blocking_success(self, tmp_path: Path) -> None:
@@ -63,7 +81,7 @@ class TestAcquirePgLockBlocking:
             assert result is True
             assert lock.db_connection is mock_conn
 
-    def test_pg_lock_nonblocking_falls_back(self, tmp_path: Path) -> None:
+    def test_pg_lock_nonblocking_refuses_when_held_by_other_process(self, tmp_path: Path) -> None:
         mock_conn = MagicMock()
         mock_conn.execute.return_value.scalar.return_value = False
         mock_engine = MagicMock()
@@ -75,7 +93,7 @@ class TestAcquirePgLockBlocking:
         ):
             lock = ProcessLock("test_pg_fall", lock_dir=str(tmp_path), blocking=False)
             result = lock._acquire_pg_lock(effective_blocking=False)
-            assert result is True
+            assert result is False
             assert lock.db_connection is None
             mock_conn.close.assert_called_once()
 
@@ -93,6 +111,33 @@ class TestAcquirePgLockBlocking:
             result = lock._acquire_pg_lock(effective_blocking=True)
             assert result is True
             assert lock.db_connection is None
+            mock_conn.invalidate.assert_called_once()
+            mock_conn.close.assert_called_once()
+
+    @pytest.mark.parametrize("env_name", ["production", "staging"])
+    def test_pg_lock_fails_closed_on_db_error_in_strict_env(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        env_name: str,
+    ) -> None:
+        monkeypatch.setenv("ENVIRONMENT", env_name)
+        mock_conn = MagicMock()
+        mock_conn.execute.side_effect = RuntimeError("DB unreachable")
+        mock_engine = MagicMock()
+        mock_engine.connect.return_value = mock_conn
+
+        with (
+            patch.object(ProcessLock, "_get_postgres_url", return_value="postgresql://localhost/db"),
+            patch.object(ProcessLock, "_get_pg_engine", return_value=mock_engine),
+        ):
+            lock = ProcessLock(f"test_pg_strict_{env_name}", lock_dir=str(tmp_path), blocking=False)
+            assert lock.acquire() is False
+            assert lock.db_connection is None
+            assert lock.thread_lock_acquired is False
+            assert lock.file_fd is None
+            mock_conn.invalidate.assert_called_once()
+            mock_conn.close.assert_called_once()
 
 
 class TestAcquirePgLockReturnsFalse:
@@ -107,8 +152,10 @@ class TestAcquirePgLockReturnsFalse:
             patch.object(ProcessLock, "_get_pg_engine", return_value=mock_engine),
         ):
             lock = ProcessLock("test_pg_held", lock_dir=str(tmp_path), blocking=False)
-            result = lock._acquire_pg_lock(effective_blocking=False)
-            assert result is True
+            assert lock.acquire() is False
+            assert lock.thread_lock_acquired is False
+            assert lock.file_fd is None
+            assert lock.db_connection is None
 
 
 @pytest.mark.skipif(not HAS_FCNTL, reason="fcntl file-lock behavior is unavailable on Windows")
@@ -186,6 +233,8 @@ class TestReleasePgLock:
             lock.acquire()
             lock.release()
             assert lock.db_connection is None
+            mock_conn.invalidate.assert_called_once()
+            mock_conn.close.assert_called_once()
 
 
 @pytest.mark.skipif(not HAS_FCNTL, reason="fcntl file-lock behavior is unavailable on Windows")

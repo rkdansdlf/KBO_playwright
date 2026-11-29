@@ -145,11 +145,12 @@ class ConfigManager:
 
         db_url = os.getenv("DATABASE_URL", "")
 
-        if target in (EnvironmentType.PRODUCTION, EnvironmentType.CI):
+        if target in (EnvironmentType.PRODUCTION, EnvironmentType.STAGING, EnvironmentType.CI):
             if not db_url:
                 missing.append("DATABASE_URL")
-            elif "sqlite" in db_url and target == EnvironmentType.PRODUCTION:
-                warnings.append("DATABASE_URL is configured for SQLite in production environment.")
+            elif "sqlite" in db_url.lower() and target in (EnvironmentType.PRODUCTION, EnvironmentType.STAGING):
+                missing.append("DATABASE_URL (non-SQLite required)")
+                warnings.append(f"DATABASE_URL is configured for SQLite in {target.value} environment.")
 
             if "oracle" in db_url and not os.getenv("TNS_ADMIN"):
                 warnings.append("Oracle dialect detected but TNS_ADMIN environment variable is unset.")

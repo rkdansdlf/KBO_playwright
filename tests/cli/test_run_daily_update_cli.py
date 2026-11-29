@@ -32,7 +32,7 @@ def test_main_forwards_cli_options_and_releases_lock(monkeypatch):
     async def fake_run_update(target_date: str, options: cli.DailyUpdateOptions | None = None):
         calls["target_date"] = target_date
         calls["options"] = options
-        return 0
+        return {"phase": "postgame_finalize", "target_date": target_date, "derived_refresh": ["standings"]}
 
     monkeypatch.setattr(lock_module, "ProcessLock", _FakeLock)
     monkeypatch.setattr(cli, "run_update", fake_run_update)
@@ -107,3 +107,53 @@ def test_main_rejects_invalid_date_before_lock(monkeypatch):
 
     assert exc_info.value.code == 1
     assert _FakeLock.events == []
+
+
+def test_execute_cli_returns_structured_dict_and_none_on_lock_contention(monkeypatch):
+    _FakeLock.acquired = True
+    _FakeLock.events = []
+
+    async def fake_run_update(target_date: str, options: cli.DailyUpdateOptions | None = None):
+        return {"phase": "postgame_finalize", "target_date": target_date, "derived_refresh": ["standings"]}
+
+    monkeypatch.setattr(lock_module, "ProcessLock", _FakeLock)
+    monkeypatch.setattr(cli, "run_update", fake_run_update)
+
+    summary = cli.execute_cli(["--date", "20260618"])
+    assert isinstance(summary, dict)
+    assert summary["target_date"] == "20260618"
+    assert summary["derived_refresh"] == ["standings"]
+
+    _FakeLock.acquired = False
+    assert cli.execute_cli(["--date", "20260618"]) is None
+
+
+def test_cli_wrapper_exits_zero_in_subprocess_when_run_update_returns_dict():
+    """Subprocess regression test: sys.exit(main()) must exit 0 even though run_update() returns a dict."""
+    import subprocess
+    import sys
+
+    probe = (
+        "import runpy\n"
+        "import src.cli.pipelines.run_daily_update as mod\n"
+        "import src.utils.lock as lock_mod\n"
+        "class _Lock:\n"
+        "    def __init__(self, *a, **kw): pass\n"
+        "    def acquire(self): return True\n"
+        "    def release(self): pass\n"
+        "async def _fake_run(target_date, options=None):\n"
+        "    return {'phase': 'postgame_finalize', 'target_date': target_date, 'derived_refresh': []}\n"
+        "lock_mod.ProcessLock = _Lock\n"
+        "mod.run_update = _fake_run\n"
+        "import sys\n"
+        "sys.argv = ['src.cli.run_daily_update', '--date', '20260618']\n"
+        "runpy.run_module('src.cli.run_daily_update', run_name='__main__')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"expected exit 0, got {proc.returncode}; stderr={proc.stderr!r}"
+    assert "postgame_finalize" not in proc.stderr

@@ -17,6 +17,7 @@ from src.repositories.vector_search_repository import VectorSearchRepository
 from src.services.rag_index_identity import chunk_content_hash, current_index_version
 from src.services.rag_vector_reactivation import (
     CLEANUP_TOMBSTONE_META_KEY,
+    apply_vector_tombstone_columns,
     reactivate_cleanup_tombstoned_keys,
 )
 
@@ -210,6 +211,7 @@ def _bulk_upsert_sparse(session: Session, payloads: list[dict[str, Any]], index_
         statement.on_conflict_do_update(
             index_elements=[RagChunk.source_table, RagChunk.source_row_id],
             set_=update_columns,
+            where=(RagChunk.index_status != "PURGED"),
         )
     )
 
@@ -258,6 +260,7 @@ def _bulk_upsert_vector(session: Session, payloads: list[dict[str, Any]], index_
         statement.on_conflict_do_update(
             index_elements=[RagChunkVector.source_table, RagChunkVector.source_row_id],
             set_=update_columns,
+            where=(RagChunkVector.index_status != "PURGED"),
         )
     )
 
@@ -455,6 +458,9 @@ def propagate_index_delete(
     if vector_row is not None:
         vector_row.index_status = "DELETED"
     primary_session.commit()
+    if vector_row is not None and not purge:
+        vector_session.flush()
+        apply_vector_tombstone_columns(vector_session, [(source_table, source_row_id)])
     vector_session.commit()
 
     if purge:

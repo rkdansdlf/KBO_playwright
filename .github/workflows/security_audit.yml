@@ -8,6 +8,8 @@ on:
       - '.github/security-audit-allowlist.txt'
       - 'Dockerfile'
       - 'Dockerfile.playwright'
+      - 'src/**'
+      - 'scripts/**'
       - '.github/workflows/security_audit.yml'
   push:
     branches: [main]
@@ -107,3 +109,59 @@ jobs:
           status: ${{ job.status }}
           workflow: 'Dependency Security Audit'
           channels: telegram
+
+  bandit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install Bandit and Ruff
+        run: pip install bandit ruff==0.17.2
+      - name: Run Ruff security rules (S)
+        run: ruff check --select S src/ scripts/
+      - name: Run Bandit SAST report and high-severity gate
+        run: |
+          set -euo pipefail
+          bandit -r src/ scripts/ -ll -f txt -o bandit-report.txt --exit-zero
+          bandit -r src/ scripts/ -lll --confidence-level medium
+      - name: Upload Bandit report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bandit-report-${{ github.run_number }}
+          path: bandit-report.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install Gitleaks
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL --retry 3 -o "${RUNNER_TEMP}/gitleaks.tar.gz" "${url}"
+          mkdir -p "${RUNNER_TEMP}/gitleaks"
+          tar -xzf "${RUNNER_TEMP}/gitleaks.tar.gz" -C "${RUNNER_TEMP}/gitleaks" gitleaks
+          echo "${RUNNER_TEMP}/gitleaks" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/gitleaks/gitleaks" version
+      - name: Scan Git history with Gitleaks
+        run: gitleaks detect --source . --redact --report-format json --report-path gitleaks-report.json
+      - name: Upload Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitleaks-report-${{ github.run_number }}
+          path: gitleaks-report.json
+          if-no-files-found: ignore
+          retention-days: 30

@@ -57,11 +57,37 @@ CLEANUP_TOMBSTONE_META_KEY: str = "kbo_cleanup_tombstoned"
 
 _COLUMNS_CACHE: weakref.WeakKeyDictionary[Any, set[str]] = weakref.WeakKeyDictionary()
 _TOMBSTONE_COLUMNS = frozenset({"is_active", "valid_to"})
+_INSPECTED_COLUMNS = frozenset({"is_active", "valid_to", "meta"})
 
 
 def clear_reactivation_columns_cache() -> None:
     """Clear the cached table column inspection per bind (for tests)."""
     _COLUMNS_CACHE.clear()
+
+
+def _get_inspected_columns(session: Session) -> set[str]:
+    """Inspect and return relevant tombstone/meta columns present in rag_chunks."""
+    try:
+        bind = session.get_bind()
+        if bind in _COLUMNS_CACHE:
+            return _COLUMNS_CACHE[bind]
+    except TypeError, SQLAlchemyError:
+        bind = None
+
+    try:
+        conn = session.connection()
+        inspector = inspect(conn)
+        columns = {col["name"] for col in inspector.get_columns("rag_chunks")}
+        inspected_cols = columns.intersection(_INSPECTED_COLUMNS)
+    except (SQLAlchemyError, NoSuchTableError, NoInspectionAvailable) as exc:
+        logger.debug("Could not inspect rag_chunks columns for reactivation: %s", exc)
+        inspected_cols = set()
+
+    if bind is not None:
+        with contextlib.suppress(TypeError):
+            _COLUMNS_CACHE[bind] = inspected_cols
+
+    return inspected_cols
 
 
 def get_reactivation_columns(session: Session) -> set[str]:
@@ -75,27 +101,61 @@ def get_reactivation_columns(session: Session) -> set[str]:
         (subset of {'is_active', 'valid_to'}).
 
     """
+    return _get_inspected_columns(session).intersection(_TOMBSTONE_COLUMNS)
+
+
+def apply_vector_tombstone_columns(session: Session, keys: Sequence[tuple[str, str]]) -> int:
+    """Set downstream retriever tombstone columns when present on vector ``rag_chunks``.
+
+    Downstream retrievers (e.g. ``bega_AI``) filter active chunks using
+    ``is_active`` and ``valid_to`` rather than ``index_status``. Updating those
+    physical columns alongside ``index_status = 'DELETED'`` ensures retired rows
+    immediately drop out of vector retrieval, while stamping
+    ``CLEANUP_TOMBSTONE_META_KEY`` into ``meta`` lets future re-ingestion
+    cleanly reactivate the row via :func:`reactivate_cleanup_tombstoned_keys`.
+
+    No-op when ``rag_chunks`` lacks ``is_active`` / ``valid_to`` columns.
+    """
+    if not keys:
+        return 0
+
+    inspected_cols = _get_inspected_columns(session)
+    target_cols = inspected_cols.intersection(_TOMBSTONE_COLUMNS)
+    if not target_cols:
+        return 0
+
+    set_clauses: list[str] = []
+    if "is_active" in target_cols:
+        set_clauses.append("is_active = false")
+    if "valid_to" in target_cols:
+        set_clauses.append("valid_to = COALESCE(valid_to, CURRENT_TIMESTAMP)")
+
+    dialect_name = ""
     try:
         bind = session.get_bind()
-        if bind in _COLUMNS_CACHE:
-            return _COLUMNS_CACHE[bind]
+        dialect_name = str(getattr(getattr(bind, "dialect", None), "name", ""))
     except TypeError, SQLAlchemyError:
-        bind = None
+        dialect_name = ""
 
-    try:
-        conn = session.connection()
-        inspector = inspect(conn)
-        columns = {col["name"] for col in inspector.get_columns("rag_chunks")}
-        reactivation_cols = columns.intersection(_TOMBSTONE_COLUMNS)
-    except (SQLAlchemyError, NoSuchTableError, NoInspectionAvailable) as exc:
-        logger.debug("Could not inspect rag_chunks columns for reactivation: %s", exc)
-        reactivation_cols = set()
+    if "meta" in inspected_cols:
+        if dialect_name == "postgresql":
+            set_clauses.append(
+                f"meta = COALESCE(meta, '{{}}'::jsonb) || jsonb_build_object('{CLEANUP_TOMBSTONE_META_KEY}', true)"
+            )
+        else:
+            set_clauses.append(
+                f"meta = json_set(COALESCE(meta, '{{}}'), '$.{CLEANUP_TOMBSTONE_META_KEY}', json('true'))"
+            )
 
-    if bind is not None:
-        with contextlib.suppress(TypeError):
-            _COLUMNS_CACHE[bind] = reactivation_cols
+    key_list = [(str(t), str(r)) for t, r in keys]
+    stmt = text(
+        f"UPDATE rag_chunks SET {', '.join(set_clauses)} "  # noqa: S608
+        "WHERE (source_table, source_row_id) IN :keys "
+        "AND index_status = 'DELETED'"
+    ).bindparams(bindparam("keys", expanding=True))
 
-    return reactivation_cols
+    res = session.execute(stmt, {"keys": key_list})
+    return int(res.rowcount or 0)
 
 
 def reactivate_cleanup_tombstoned_keys(session: Session, keys: Sequence[tuple[str, str]]) -> int:

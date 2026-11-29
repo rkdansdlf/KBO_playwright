@@ -25,6 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  ENVIRONMENT: production
   PYTHONPATH: ${{ github.workspace }}
   TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
   TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -130,10 +131,17 @@ jobs:
 
       - name: "[Layer 2] Run Daily Update Pipeline"
         run: |
+          set +e
           set -o pipefail
           python3 -m src.cli.run_daily_update \
             --date "${{ needs.polling_gate.outputs.target_date }}" 2>&1 | tee daily_update.log
-          exit "${PIPESTATUS[0]}"
+          RUN_EXIT="${PIPESTATUS[0]}"
+          set -e
+          if [ "${RUN_EXIT}" -eq 2 ]; then
+            echo "::warning::run_daily_update exited 2 (core ingestion succeeded; optional step partial/degraded) — continuing to integrity_check"
+            exit 0
+          fi
+          exit "${RUN_EXIT}"
 
       - name: Commit and Push Updated Data
         if: success()

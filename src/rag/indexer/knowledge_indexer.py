@@ -13,6 +13,12 @@ from src.models.player_milestone import PlayerMilestone
 from src.models.player_splits_stat import PlayerSplitsStat
 from src.rag.dto import RagDocument
 from src.repositories.rag_chunk_repository import RagChunkRepository
+from src.services.rag_index_identity import (
+    stable_futures_source_row_id,
+    stable_milestone_source_row_id,
+    stable_press_release_source_row_id,
+    stable_splits_source_row_id,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -41,13 +47,14 @@ class KnowledgeIndexer:
         chunks: list[dict[str, Any]] = []
         for r in releases:
             content = f"[{r.published_date}] KBO 공식 공시: {r.title}\n카테고리: {r.category}\n출처: {r.source_url}"
+            row_id = stable_press_release_source_row_id(r.notice_id)
             doc = RagDocument(
-                chunk_id=f"press_release_{r.id}",
+                chunk_id=f"press_release_{row_id}",
                 title=f"KBO 공시 - {r.title}",
                 content=content,
                 category="press_release",
                 source_table="kbo_press_release",
-                source_row_id=str(r.id),
+                source_row_id=row_id,
                 published_at=str(r.published_date) if r.published_date else None,
                 source_url=r.source_url,
                 metadata={"notice_id": r.notice_id, "category": r.category},
@@ -93,6 +100,11 @@ class KnowledgeIndexer:
                     "content": content,
                     "meta": {
                         "category": "milestone",
+                        "source_row_id": stable_milestone_source_row_id(
+                            m.season,
+                            m.player_id,
+                            m.milestone_category,
+                        ),
                         "player_name": m.player_name,
                         "team_code": m.team_code,
                         "milestone_category": m.milestone_category,
@@ -129,6 +141,7 @@ class KnowledgeIndexer:
                     "content": content,
                     "meta": {
                         "category": "futures_schedule",
+                        "source_row_id": stable_futures_source_row_id(g.game_id or str(g.id)),
                         "game_date": str(g.game_date) if g.game_date else None,
                         "away_team": g.away_team,
                         "home_team": g.home_team,
@@ -165,6 +178,12 @@ class KnowledgeIndexer:
                     "content": content,
                     "meta": {
                         "category": "player_splits",
+                        "source_row_id": stable_splits_source_row_id(
+                            s.season,
+                            s.player_id,
+                            s.split_type,
+                            s.split_key,
+                        ),
                         "season": s.season,
                         "player_name": s.player_name,
                         "team_code": s.team_code,

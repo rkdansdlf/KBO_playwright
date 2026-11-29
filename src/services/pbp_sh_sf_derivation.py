@@ -188,15 +188,19 @@ def apply_sh_sf_to_batting_stats(session: Session, game_id: str) -> int:
         exec_result: Any = session.execute(sql, params)
         updated += cast("int", exec_result.rowcount) or 0
 
-        # Also update player_game_batting if it has SH/SF columns
+        # Also update player_game_batting if it has SH/SF columns.
+        # Isolate in a SAVEPOINT so a missing table/column or SQL error on
+        # PostgreSQL does not abort the enclosing transaction and discard the
+        # game_batting_stats update above.
         try:
-            sql2 = text(f"""
-                UPDATE player_game_batting
-                SET {set_clause}
-                WHERE game_id = :game_id
-                  AND {where_clause}
-            """)  # noqa: S608
-            session.execute(sql2, params)
+            with session.begin_nested():
+                sql2 = text(f"""
+                    UPDATE player_game_batting
+                    SET {set_clause}
+                    WHERE game_id = :game_id
+                      AND {where_clause}
+                """)  # noqa: S608
+                session.execute(sql2, params)
         except SQLAlchemyError, RuntimeError:
             pass  # player_game_batting may not exist in all environments
 

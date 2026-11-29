@@ -175,7 +175,7 @@ class RagKnowledgeIndexer:
 
         if chunks:
             self._embed_chunks(chunks)
-            count = self.rag_repo.upsert_chunks(self.session, chunks)
+            count = self.rag_repo.upsert_chunks(chunks)
             logger.info("Indexed %d futures schedule RAG chunks for season %d.", count, season)
             return count
         return 0
@@ -219,7 +219,7 @@ class RagKnowledgeIndexer:
 
         if chunks:
             self._embed_chunks(chunks)
-            count = self.rag_repo.upsert_chunks(self.session, chunks)
+            count = self.rag_repo.upsert_chunks(chunks)
             logger.info("Indexed %d player splits RAG chunks for season %d.", count, season)
             return count
         return 0

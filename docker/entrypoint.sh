@@ -22,9 +22,19 @@ if [ "$(id -u)" = '0' ]; then
     TARGET_UID=${TARGET_UID:-1000}
     TARGET_GID=${TARGET_GID:-1000}
 
+    # Explicit UID/GID validation: require positive numeric IDs and refuse root (0).
+    if [[ ! "$TARGET_UID" =~ ^[0-9]+$ ]] || [[ ! "$TARGET_GID" =~ ^[0-9]+$ ]]; then
+        echo "❌ ERROR: PUID ($TARGET_UID) and PGID ($TARGET_GID) must be numeric." >&2
+        exit 1
+    fi
+    if [ "$TARGET_UID" -eq 0 ] || [ "$TARGET_GID" -eq 0 ]; then
+        echo "❌ ERROR: Refusing to run container process as root (PUID=$TARGET_UID, PGID=$TARGET_GID)." >&2
+        exit 1
+    fi
+
     echo "🐳 Setting appuser to UID $TARGET_UID, GID $TARGET_GID"
 
-    # appuser의 GID 수정 (그룹이 이미 있으면 변경, 충돌 시 무시)
+    # appuser의 GID 수정 (그룹이 이미 있으면 변경, 충돌 시 기존 그룹 허용)
     if getent group appuser >/dev/null; then
         groupmod -g "$TARGET_GID" appuser || true
     else
@@ -88,15 +98,22 @@ if [ "$(id -u)" = '0' ]; then
     # 호스트 볼륨 소유자 권한으로 실행되도록 보장한다.
     if command -v gosu >/dev/null 2>&1; then
         exec gosu "${TARGET_UID}:${TARGET_GID}" "$0" "$@"
-    else
+    elif command -v runuser >/dev/null 2>&1; then
         echo "⚠️ gosu not found, falling back to runuser"
         exec runuser -u appuser -- "$0" "$@"
+    else
+        echo "❌ ERROR: Neither gosu nor runuser is available to drop root privileges." >&2
+        exit 1
     fi
 fi
 
 # ========================================================
 # 2. 비루트(appuser) 진입 시 실행되는 영역 (Privileges Dropped)
 # ========================================================
+if [ "$(id -u)" -eq 0 ]; then
+    echo "❌ ERROR: Privilege drop failed; refusing to execute as root." >&2
+    exit 1
+fi
 echo "🐳 Running as user $(id -un) ($(id -u):$(id -g))"
 
 # 쓰기 권한 테스트

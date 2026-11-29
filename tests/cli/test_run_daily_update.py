@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import src.cli.run_daily_update as daily
-from src.cli.run_daily_update import DailyUpdateOptions, main
+from src.cli.run_daily_update import DailyUpdateOptions, execute_cli, main
 from src.models.game import Game
 from src.services.game_write_contract import GameWriteContract
 from src.services.recovery_manager import RecoveryManager
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.integration
 class TestRunDailyUpdateCLI:
     def test_main_default_date(self):
         with (
-            patch("src.cli.run_daily_update.run_update", new_callable=AsyncMock) as mock_update,
+            patch("src.cli.run_daily_update.run_update", new_callable=AsyncMock, return_value={}) as mock_update,
             patch("src.cli.run_daily_update.datetime") as mock_dt,
         ):
             mock_now = MagicMock()
@@ -33,18 +33,22 @@ class TestRunDailyUpdateCLI:
             mock_dt.timedelta = MagicMock(return_value=MagicMock())
             mock_dt.strptime = __import__("datetime").datetime.strptime
 
-            result = main([], acquire_lock=False)
-            assert result == mock_update.return_value
+            exit_code = main([], acquire_lock=False)
+            assert exit_code == 0
             mock_update.assert_called_once()
+            structured = execute_cli([], acquire_lock=False)
+            assert structured == mock_update.return_value
 
     def test_main_with_date(self):
-        with patch("src.cli.run_daily_update.run_update", new_callable=AsyncMock) as mock_update:
-            result = main(["--date", "20251015"], acquire_lock=False)
-            assert result == mock_update.return_value
+        with patch("src.cli.run_daily_update.run_update", new_callable=AsyncMock, return_value={}) as mock_update:
+            exit_code = main(["--date", "20251015"], acquire_lock=False)
+            assert exit_code == 0
             mock_update.assert_called_once_with(
                 "20251015",
                 DailyUpdateOptions(),
             )
+            structured = execute_cli(["--date", "20251015"], acquire_lock=False)
+            assert structured == mock_update.return_value
 
     def test_main_acquires_inner_lock_by_default(self):
         """Direct CLI invocation keeps the self-guard (acquire_lock defaults True)."""
@@ -57,13 +61,14 @@ class TestRunDailyUpdateCLI:
             return inner_lock
 
         with (
-            patch("src.cli.run_daily_update.run_update", new_callable=AsyncMock) as mock_update,
+            patch("src.cli.run_daily_update.run_update", new_callable=AsyncMock, return_value={}) as mock_update,
             patch("src.utils.lock.ProcessLock", side_effect=_fake_process_lock),
         ):
-            result = main(["--date", "20251015"])
+            exit_code = main(["--date", "20251015"])
 
-        assert result == mock_update.return_value
+        assert exit_code == 0
         assert created == ["daily_update"]
+        mock_update.assert_called_once()
         inner_lock.acquire.assert_called_once_with()
 
     def test_main_skips_inner_lock_when_acquire_lock_false(self):
@@ -77,12 +82,13 @@ class TestRunDailyUpdateCLI:
             raise AssertionError("inner ProcessLock should not be created when acquire_lock=False")
 
         with (
-            patch("src.cli.run_daily_update.run_update", new_callable=AsyncMock) as mock_update,
+            patch("src.cli.run_daily_update.run_update", new_callable=AsyncMock, return_value={}) as mock_update,
             patch("src.utils.lock.ProcessLock", side_effect=_fake_process_lock),
         ):
-            result = main(["--date", "20251015"], acquire_lock=False)
+            exit_code = main(["--date", "20251015"], acquire_lock=False)
 
-        assert result == mock_update.return_value
+        assert exit_code == 0
+        mock_update.assert_called_once()
         assert created == []
 
     def test_main_no_crash_when_acquire_lock_false_releases_nothing(self):
@@ -95,10 +101,26 @@ class TestRunDailyUpdateCLI:
         the genuine None-lock path (no ProcessLock patch) so the original bug
         would fail loudly here.
         """
-        with patch("src.cli.run_daily_update.run_update", new_callable=AsyncMock) as mock_update:
-            result = main(["--date", "20251015"], acquire_lock=False)
+        with patch("src.cli.run_daily_update.run_update", new_callable=AsyncMock, return_value={}) as mock_update:
+            exit_code = main(["--date", "20251015"], acquire_lock=False)
 
-        assert result == mock_update.return_value
+        assert exit_code == 0
+        mock_update.assert_called_once()
+
+    def test_main_returns_exit_code_1_on_required_failure_and_2_on_optional_partial(self):
+        with patch(
+            "src.cli.run_daily_update.run_update",
+            new_callable=AsyncMock,
+            return_value={"failed_steps": ["step_2_detail_crawl"], "partial_steps": [], "blocked_steps": []},
+        ):
+            assert main(["--date", "20251015"], acquire_lock=False) == 1
+
+        with patch(
+            "src.cli.run_daily_update.run_update",
+            new_callable=AsyncMock,
+            return_value={"failed_steps": [], "partial_steps": ["step_7_season_stats"], "blocked_steps": []},
+        ):
+            assert main(["--date", "20251015"], acquire_lock=False) == 2
 
 
 def _build_run_context(tmp_path, *, target_date: str, today_kst: date) -> daily._RunContext:

@@ -24,6 +24,7 @@ on:
           - playoff
           - korean_series
 env:
+  ENVIRONMENT: production
   PYTHONPATH: ${{ github.workspace }}
   DATABASE_URL: ${{ secrets.DATABASE_URL }}
   ORACLE_WALLET_B64: ${{ secrets.ORACLE_WALLET_B64 }}

@@ -153,3 +153,79 @@ class TestApply:
         assert report.error is not None
         assert report.previous_status == "ACTIVE"
         assert fixture.status_of("awards", "1") == "ACTIVE"
+
+    def test_retires_bega_ai_activity_columns_and_reactivation_restores_them(self) -> None:
+        """Vector tombstones must set is_active=false and valid_to so bega_AI excludes them immediately."""
+        import json
+
+        from src.models.rag_chunk import RagChunk
+        from src.models.rag_chunk_vector import RagChunkVector
+        from src.services.rag_index_propagation import publish_index_batch
+        from src.services.rag_vector_reactivation import (
+            CLEANUP_TOMBSTONE_META_KEY,
+            clear_reactivation_columns_cache,
+        )
+
+        clear_reactivation_columns_cache()
+        sparse_engine = create_engine("sqlite:///:memory:")
+        RagChunk.__table__.create(sparse_engine)
+        vector_engine = create_engine("sqlite:///:memory:")
+        RagChunkVector.__table__.create(vector_engine)
+        with vector_engine.begin() as conn:
+            conn.execute(text("ALTER TABLE rag_chunks ADD COLUMN is_active BOOLEAN DEFAULT 1"))
+            conn.execute(text("ALTER TABLE rag_chunks ADD COLUMN valid_to TIMESTAMP"))
+            conn.execute(
+                text(
+                    "INSERT INTO rag_chunks (id, source_table, source_row_id, title, content, index_status, is_active, valid_to, meta) "
+                    "VALUES (1, 'awards', '2025_mvp', 'MVP', 'Content', 'ACTIVE', 1, NULL, '{}')"
+                )
+            )
+
+        with Session(vector_engine) as vector_session:
+            (report,) = tombstone_vector_rows(vector_session, ("awards:2025_mvp",))
+
+        assert report.final_status == "DELETED"
+        with vector_engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT index_status, is_active, valid_to, meta FROM rag_chunks "
+                    "WHERE source_table = 'awards' AND source_row_id = '2025_mvp'"
+                )
+            ).fetchone()
+            assert row is not None
+            assert row[0] == "DELETED"
+            assert row[1] in (0, False)
+            assert row[2] is not None
+            parsed_meta = json.loads(row[3]) if isinstance(row[3], str) else row[3]
+            assert parsed_meta.get(CLEANUP_TOMBSTONE_META_KEY) is True
+
+            # Exact retrieval predicate used by bega_AI/app/core/retrieval.py (no index_status filter)
+            visible_count = conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM rag_chunks "
+                    "WHERE COALESCE(is_active, 1) = 1 "
+                    "AND (valid_to IS NULL OR valid_to > CURRENT_TIMESTAMP)"
+                )
+            ).scalar()
+            assert visible_count == 0
+
+        # Subsequent authoritative re-publish reactivates cleanly for bega_AI.
+        with Session(sparse_engine) as sparse_session, Session(vector_engine) as vector_session:
+            publish_index_batch(
+                sparse_session,
+                vector_session,
+                [{"source_table": "awards", "source_row_id": "2025_mvp", "title": "MVP", "content": "Updated"}],
+            )
+        with vector_engine.connect() as conn:
+            restored = conn.execute(
+                text(
+                    "SELECT index_status, is_active, valid_to, meta FROM rag_chunks "
+                    "WHERE source_table = 'awards' AND source_row_id = '2025_mvp'"
+                )
+            ).fetchone()
+            assert restored is not None
+            assert restored[0] == "ACTIVE"
+            assert restored[1] in (1, True)
+            assert restored[2] is None
+            restored_meta = json.loads(restored[3]) if isinstance(restored[3], str) else restored[3]
+            assert CLEANUP_TOMBSTONE_META_KEY not in restored_meta

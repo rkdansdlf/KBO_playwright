@@ -15,6 +15,7 @@ from src.utils.game_status import (
     GAME_STATUS_CANCELLED,
     GAME_STATUS_POSTPONED,
     GAME_STATUS_SCHEDULED,
+    GAME_STATUS_UNRESOLVED,
     LIVE_GAME_STATUSES,
     normalize_game_status,
 )
@@ -243,9 +244,10 @@ def is_detail_candidate_game(game: Mapping[str, Any], *, today: date | None = No
     if status in COMPLETED_LIKE_GAME_STATUSES or status in LIVE_GAME_STATUSES:
         return True
 
-    # Older schedule rows may still be marked SCHEDULED even after first pitch.
-    # Keep current/past scheduled rows eligible so detail recovery is not skipped.
-    if status == GAME_STATUS_SCHEDULED:
+    # Older schedule rows may still be marked SCHEDULED (or UNRESOLVED_MISSING when
+    # an external source emits an unrecognized status label) after first pitch.
+    # Keep current/past rows eligible so detail recovery is not skipped.
+    if status in {GAME_STATUS_SCHEDULED, GAME_STATUS_UNRESOLVED}:
         return today is None or game_date <= today
 
     return False

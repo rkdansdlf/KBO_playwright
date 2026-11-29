@@ -18,6 +18,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.db.engine import Engine
+from src.db.url_sanitizer import sanitize_database_url
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ def main(_argv: list[str] | None = None) -> None:
     dialect = Engine.url.get_backend_name()
 
     logger.info("\n=== DB Healthcheck ===")
-    logger.info("URL: %s", Engine.url.render_as_string(hide_password=True))
+    logger.info("URL: %s", sanitize_database_url(Engine.url.render_as_string(hide_password=False)))
     logger.info("Dialect: %s", dialect)
 
     # 1. 데이터베이스 연결 테스트

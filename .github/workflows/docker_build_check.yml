@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - 'Dockerfile'
+      - 'Dockerfile.playwright'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'docker/**'
@@ -29,3 +30,59 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build Docker image (no push)
         run: docker build -f Dockerfile -t kbo-playwright:ci .
+      - name: Build Playwright Docker image (no push)
+        run: docker build -f Dockerfile.playwright -t kbo-playwright-pw:ci .
+      - name: Verify non-root execution, PUID/PGID rejection, and volume permissions
+        run: |
+          set -euo pipefail
+          for image in kbo-playwright:ci kbo-playwright-pw:ci; do
+            echo "=== Verifying runtime security for ${image} ==="
+            if docker run --rm -e PUID=0 -e PGID=1000 "${image}" id; then
+              echo "::error::${image} allowed PUID=0"
+              exit 1
+            fi
+            if docker run --rm -e PUID=1000 -e PGID=0 "${image}" id; then
+              echo "::error::${image} allowed PGID=0"
+              exit 1
+            fi
+            actual_uid="$(docker run --rm -e PUID=1001 -e PGID=1001 "${image}" id -u)"
+            if [ "${actual_uid}" != "1001" ]; then
+              echo "::error::${image} ran as UID ${actual_uid}, expected 1001"
+              exit 1
+            fi
+            vol_dir="${RUNNER_TEMP}/vol_${image//[:\/-]/_}"
+            mkdir -p "${vol_dir}"
+            chmod 777 "${vol_dir}"
+            docker run --rm \
+              -e PUID=1001 \
+              -e PGID=1001 \
+              -e CHOWN_BIND_MOUNTS=0 \
+              -v "${vol_dir}:/app/data" \
+              "${image}" \
+              sh -c 'touch /app/data/.perm_ok && test -w /app/data/.perm_ok'
+            test -f "${vol_dir}/.perm_ok"
+          done
+      - name: Install Trivy
+        env:
+          TRIVY_VERSION: "0.76.2"
+        run: |
+          set -euo pipefail
+          url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSfL --retry 3 -o "${RUNNER_TEMP}/trivy.tar.gz" "${url}"
+          mkdir -p "${RUNNER_TEMP}/trivy"
+          tar -xzf "${RUNNER_TEMP}/trivy.tar.gz" -C "${RUNNER_TEMP}/trivy" trivy
+          echo "${RUNNER_TEMP}/trivy" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/trivy/trivy" --version
+      - name: Scan container images with Trivy
+        run: |
+          set -euo pipefail
+          trivy image --severity HIGH,CRITICAL --ignore-unfixed --format table kbo-playwright:ci | tee trivy-report.txt
+          trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 kbo-playwright:ci
+      - name: Upload Trivy report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: trivy-report-${{ github.run_number }}
+          path: trivy-report.txt
+          if-no-files-found: ignore
+          retention-days: 30

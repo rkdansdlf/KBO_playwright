@@ -19,8 +19,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 from src.cli.pipelines.daily_preview_batch import run_preview_batch
+from src.cli.pipelines.run_daily_update import execute_cli as run_daily_update_main
 from src.cli.pipelines.run_daily_update import format_stability_alert_summary
-from src.cli.pipelines.run_daily_update import main as run_daily_update_main
 from src.config.historical_backfill_policy import (
     HistoricalBackfillPolicy,
     load_historical_backfill_policy,
@@ -191,10 +191,24 @@ def _run_legacy_daily_update(
         logger.info("Auto-remediation disabled (DAILY_AUTO_REMEDIATION=0)")
 
     update_result = run_main(args, acquire_lock=False)
+    if update_result is None:
+        alert_warn("crawl_daily_games", f"target_date={target_date} skipped: lock contention")
+        return
 
     summary = fmt_fn(update_result) or ""
-    logger.info("=== Daily Games Crawl Completed Successfully ===")
-    alert_succ("crawl_daily_games", summary)
+    has_step_issues = False
+    if isinstance(update_result, dict):
+        failed_steps = update_result.get("failed_steps") or []
+        blocked_steps = update_result.get("blocked_steps") or []
+        partial_steps = update_result.get("partial_steps") or []
+        has_step_issues = bool(failed_steps or blocked_steps or partial_steps)
+
+    if has_step_issues:
+        logger.warning("=== Daily Games Crawl Completed With Step Issues: %s ===", summary)
+        alert_warn("crawl_daily_games", summary)
+    else:
+        logger.info("=== Daily Games Crawl Completed Successfully ===")
+        alert_succ("crawl_daily_games", summary)
 
     if isinstance(update_result, dict):
         stability = update_result.get("stability", {})
@@ -203,7 +217,7 @@ def _run_legacy_daily_update(
         detail_counts = detail.get("failure_counts", {}) if isinstance(detail, dict) else {}
         repeated_failures = detail_recovery.get("escalation_game_ids") if isinstance(detail_recovery, dict) else []
         total_failures = sum(detail_counts.values()) if isinstance(detail_counts, dict) else 0
-        if repeated_failures or total_failures > 0:
+        if not has_step_issues and (repeated_failures or total_failures > 0):
             alert_warn("crawl_daily_games", fmt_fn(update_result) or "")
 
 

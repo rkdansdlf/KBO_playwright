@@ -140,6 +140,20 @@ class TestIsDetailCandidateGame:
         today = date(2025, 4, 16)
         assert is_detail_candidate_game({"game_date": "20250415", "game_status": "SCHEDULED"}, today=today) is True
 
+    def test_past_unresolved_game_is_candidate(self):
+        today = date(2025, 4, 16)
+        assert (
+            is_detail_candidate_game({"game_date": "20250415", "game_status": "UNRESOLVED_MISSING"}, today=today)
+            is True
+        )
+
+    def test_future_unresolved_game_is_not_candidate(self):
+        today = date(2025, 4, 10)
+        assert (
+            is_detail_candidate_game({"game_date": "20250415", "game_status": "UNRESOLVED_MISSING"}, today=today)
+            is False
+        )
+
     def test_invalid_game_date_not_candidate(self):
         today = date(2025, 4, 15)
         assert is_detail_candidate_game({"game_date": "invalid"}, today=today) is False

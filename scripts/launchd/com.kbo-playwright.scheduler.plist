@@ -18,6 +18,8 @@
 
   <key>EnvironmentVariables</key>
   <dict>
+    <key>ENVIRONMENT</key>
+    <string>production</string>
     <key>PYTHONUNBUFFERED</key>
     <string>1</string>
     <key>PATH</key>

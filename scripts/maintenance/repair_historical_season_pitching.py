@@ -213,7 +213,9 @@ def repair_pitching_season_records(
         session_factory = sessionmaker(bind=engine)
         session = session_factory()
     except SQLAlchemyError, RuntimeError, OSError, ValueError, TypeError:
-        logger.exception("Could not open repair database: %s", target_url)
+        from src.db.url_sanitizer import sanitize_database_url
+
+        logger.exception("Could not open repair database: %s", sanitize_database_url(target_url))
         raise
 
     try:

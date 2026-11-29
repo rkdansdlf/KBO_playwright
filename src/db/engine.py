@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus, unquote, urlsplit
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
 from sqlalchemy import Engine as SQLAlchemyEngine
 from sqlalchemy import create_engine, event, inspect
@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.config.env_loader import load_project_env
 from src.db.sqlite_integrity import is_sqlite_corruption_error
+from src.db.url_sanitizer import sanitize_database_url
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -32,9 +33,75 @@ logger = logging.getLogger(__name__)
 
 load_project_env()
 
+DEFAULT_SQLITE_URL = "sqlite:///./data/kbo_dev.db"
+STRICT_NON_SQLITE_ENVIRONMENTS = frozenset({"production", "prod", "staging", "stage"})
+EXPLICIT_TEST_ENVIRONMENTS = frozenset({"test", "testing"})
+SQLITE_FALLBACK_ENVIRONMENTS = frozenset({"", "development", "dev", "local", "ci"})
+
+
+class DatabaseConfigurationError(RuntimeError):
+    """Raised when database configuration violates the active environment policy."""
+
+
+def resolve_database_url(env: Mapping[str, str] | None = None) -> str:
+    """Resolve ``DATABASE_URL`` while blocking unsafe SQLite fallback in strict/unknown environments.
+
+    Policy by ``ENVIRONMENT`` (falling back to ``KBO_ENV``):
+    - ``production`` / ``prod`` / ``staging`` / ``stage``: require an explicit
+      non-SQLite ``DATABASE_URL``.
+    - ``test`` / ``testing``: require an explicit ``DATABASE_URL`` or
+      ``RAG_TEST_DB_URL`` (no implicit fallback to ``data/kbo_dev.db``).
+    - ``development`` / ``dev`` / ``local`` / ``ci`` / unset: allow the local
+      SQLite development fallback.
+    - Any other unrecognized non-empty value (e.g. a typo like ``prodution``):
+      fail closed with :class:`DatabaseConfigurationError`.
+    """
+    source = os.environ if env is None else env
+    environment = (source.get("ENVIRONMENT") or source.get("KBO_ENV") or "").strip().lower()
+    raw_database_url = (source.get("DATABASE_URL") or "").strip()
+    raw_test_db_url = (source.get("RAG_TEST_DB_URL") or "").strip()
+
+    if environment in STRICT_NON_SQLITE_ENVIRONMENTS:
+        if not raw_database_url:
+            msg = (
+                f"DATABASE_URL must be explicitly set when ENVIRONMENT={environment!r}; "
+                "refusing implicit SQLite fallback."
+            )
+            raise DatabaseConfigurationError(msg)
+        if _is_sqlite(raw_database_url):
+            msg = f"SQLite DATABASE_URL is not allowed when ENVIRONMENT={environment!r}."
+            raise DatabaseConfigurationError(msg)
+        return raw_database_url
+
+    if environment in EXPLICIT_TEST_ENVIRONMENTS:
+        explicit = raw_database_url or raw_test_db_url
+        if not explicit:
+            msg = (
+                f"DATABASE_URL or RAG_TEST_DB_URL must be explicitly set when ENVIRONMENT={environment!r}; "
+                "refusing implicit fallback to data/kbo_dev.db."
+            )
+            raise DatabaseConfigurationError(msg)
+        return explicit
+
+    if environment not in SQLITE_FALLBACK_ENVIRONMENTS:
+        msg = (
+            f"Unrecognized ENVIRONMENT={environment!r}; "
+            "refusing implicit SQLite fallback. Use one of production, staging, test, development, local, or ci."
+        )
+        raise DatabaseConfigurationError(msg)
+
+    return raw_database_url or raw_test_db_url or DEFAULT_SQLITE_URL
+
+
+def _is_sqlite(url: str | None) -> bool:
+    if not url:
+        return False
+    return url.startswith("sqlite:")
+
+
 # DATABASE_URL is always the application primary/target database. A separate
 # RAG_SOURCE_DB_URL is opened only by the explicit source-read path below.
-DATABASE_URL: str = os.getenv("DATABASE_URL") or os.getenv("RAG_TEST_DB_URL") or "sqlite:///./data/kbo_dev.db"
+DATABASE_URL: str = resolve_database_url()
 DISABLE_SQLITE_WAL = os.getenv("DISABLE_SQLITE_WAL", "0") == "1"
 DB_SESSION_EXCEPTIONS = (SQLAlchemyError, RuntimeError, ValueError, TypeError)
 
@@ -69,12 +136,6 @@ def normalize_oracle_url(url: str) -> str:
         return parts._replace(netloc=netloc).geturl()
     except ValueError, IndexError, TypeError:
         return url
-
-
-def _is_sqlite(url: str | None) -> bool:
-    if not url:
-        return False
-    return url.startswith("sqlite:")
 
 
 def _normalize_sqlite_synchronous(value: str | None) -> str:
@@ -866,4 +927,8 @@ def init_db() -> None:
     _ensure_game_status_column()
     _ensure_game_identity_columns()
     _ensure_stat_recalc_view()
-    logger.info("[DB] Database initialized: %s", DATABASE_URL)
+    logger.info(
+        "[DB] Database initialized (dialect=%s, target=%s)",
+        get_database_type(),
+        sanitize_database_url(DATABASE_URL),
+    )

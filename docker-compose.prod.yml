@@ -1,4 +1,4 @@
-# Production stack.
+# Production stack (PostgreSQL primary).
 #
 # Differences from docker-compose.dev.yml, and why:
 #
@@ -8,18 +8,22 @@
 #     production reaching them is a network decision, not a compose one.
 #   * Grafana anonymous access is off and the admin password is required. The
 #     dev default of `admin` plus anonymous Viewer must never survive a deploy.
-#   * No PostgreSQL service. Oracle Autonomous Database is the production store;
-#     the postgres image only ever existed for local acceptance.
-#   * No pgvector service. Dense embeddings live in Oracle's native VECTOR.
+#   * No local PostgreSQL/pgvector containers. Operational data and vectors live
+#     on the dedicated PostgreSQL host reached over Tailscale via DATABASE_URL
+#     (and optional PGVECTOR_URL).
+#   * Legacy Oracle Autonomous Database wallet mounts live in the opt-in
+#     override file `docker-compose.oracle.yml` so PostgreSQL deployments never
+#     fail on missing Oracle wallet paths.
 #   * The API is published because it is the only ingress; bind it to a reverse
 #     proxy or a VPN rather than exposing it directly.
 #
 # Required environment:
-#   DATABASE_URL            Oracle Autonomous Database URL
-#   ORACLE_WALLET_HOST_PATH  Host path to the Oracle Wallet
+#   DATABASE_URL            Operational PostgreSQL URL (with keepalives)
 #   GRAFANA_ADMIN_PASSWORD  Grafana admin password (no default)
 #
 #   docker compose -f docker-compose.prod.yml up -d
+#   # Legacy Oracle override:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.oracle.yml up -d
 #
 # Every image is pinned to a digest; see Docs/references/COMPOSE_IMAGE_LOCK.md.
 
@@ -38,14 +42,12 @@ services:
     env_file:
       - .env
     environment:
+      ENVIRONMENT: production
       TZ: Asia/Seoul
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must point to the Oracle Autonomous Database}
-      TNS_ADMIN: /run/oracle-wallet
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must point to the operational PostgreSQL database}
       RUN_INIT_DB: "1"
       CHOWN_BIND_MOUNTS: "0"
       SQLITE_STARTUP_GUARD: "0"
-      SQLITE_CORRUPT_ACTION: ${SQLITE_CORRUPT_ACTION:-quarantine}
-      SQLITE_SYNCHRONOUS: ${SQLITE_SYNCHRONOUS:-FULL}
       PLAYWRIGHT_WS_ENDPOINT: ws://browserless:3000/chromium/playwright
     depends_on:
       browserless:
@@ -53,7 +55,6 @@ services:
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
-      - ${ORACLE_WALLET_HOST_PATH:?ORACLE_WALLET_HOST_PATH must point to the Oracle Wallet}:/run/oracle-wallet:ro
     networks:
       - kbo-internal
     healthcheck:
@@ -76,16 +77,15 @@ services:
     env_file:
       - .env
     environment:
+      ENVIRONMENT: production
       TZ: Asia/Seoul
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must point to the Oracle Autonomous Database}
-      TNS_ADMIN: /run/oracle-wallet
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must point to the operational PostgreSQL database}
       RUN_INIT_DB: "1"
       CHOWN_BIND_MOUNTS: "0"
       SQLITE_STARTUP_GUARD: "0"
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
-      - ${ORACLE_WALLET_HOST_PATH:?ORACLE_WALLET_HOST_PATH must point to the Oracle Wallet}:/run/oracle-wallet:ro
     ports:
       # The only published port. Put a reverse proxy or VPN in front of it.
       - "127.0.0.1:8000:8000"

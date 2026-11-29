@@ -36,7 +36,7 @@ def test_execute_daily_sync_workflow_dry_run() -> None:
     assert report.skipped_stages == 0
 
 
-@patch("src.cli.run_daily_update.main", return_value={"game_count": 5, "games": [1, 2, 3, 4, 5]})
+@patch("src.cli.run_daily_update.execute_cli", return_value={"game_count": 5, "games": [1, 2, 3, 4, 5]})
 @patch("src.cli.calculate_standings.StandingsCalculator.calculate_year")
 @patch("src.analytics.sabermetrics.SabermetricsEngine.get_league_constants")
 @patch("src.cli.calculate_rankings.rebuild_rankings")
@@ -66,7 +66,7 @@ def test_execute_daily_sync_workflow_mocked(
 
 
 @patch(
-    "src.cli.run_daily_update.main",
+    "src.cli.run_daily_update.execute_cli",
     return_value={
         "game_count": 5,
         "games": [1, 2, 3, 4, 5],
@@ -112,7 +112,7 @@ def test_derived_stats_are_not_recomputed_when_ingestion_did_them(
     assert analytics.artifacts.get("skipped_reason") == "already_refreshed_by_ingestion"
 
 
-@patch("src.cli.run_daily_update.main", return_value={"game_count": 5, "games": [1, 2, 3, 4, 5]})
+@patch("src.cli.run_daily_update.execute_cli", return_value={"game_count": 5, "games": [1, 2, 3, 4, 5]})
 @patch("src.cli.calculate_standings.StandingsCalculator.calculate_year")
 @patch("src.analytics.sabermetrics.SabermetricsEngine.get_league_constants")
 @patch("src.cli.calculate_rankings.rebuild_rankings")

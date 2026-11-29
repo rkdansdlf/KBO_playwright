@@ -9,6 +9,7 @@ from src.utils.game_status import (
     GAME_STATUS_POSTPONED,
     GAME_STATUS_SCHEDULED,
     GAME_STATUS_SUSPENDED,
+    GAME_STATUS_UNRESOLVED,
 )
 
 
@@ -46,8 +47,35 @@ class TestNormalizeScheduleStatus:
         assert ScheduleCrawler._normalize_schedule_status("순연") == GAME_STATUS_POSTPONED
         assert ScheduleCrawler._normalize_schedule_status("연기") == GAME_STATUS_POSTPONED
 
-    def test_unknown_returns_scheduled(self):
-        assert ScheduleCrawler._normalize_schedule_status("UNKNOWN") == GAME_STATUS_SCHEDULED
+    def test_scheduled_variants(self):
+        assert ScheduleCrawler._normalize_schedule_status("경기전") == GAME_STATUS_SCHEDULED
+        assert ScheduleCrawler._normalize_schedule_status("예정") == GAME_STATUS_SCHEDULED
+        assert ScheduleCrawler._normalize_schedule_status("경기예정") == GAME_STATUS_SCHEDULED
+
+    def test_unknown_returns_unresolved(self, caplog):
+        with caplog.at_level("WARNING"):
+            assert ScheduleCrawler._normalize_schedule_status("UNKNOWN") == GAME_STATUS_UNRESOLVED
+            assert ScheduleCrawler._normalize_schedule_status("특수중단") == GAME_STATUS_UNRESOLVED
+        assert "UNKNOWN" in caplog.text
+        assert "특수중단" in caplog.text
+
+    def test_naver_unknown_status_preserves_raw_status_as_unresolved(self):
+        crawler = ScheduleCrawler()
+        payload = crawler._naver_game_to_payload(
+            {
+                "awayTeamCode": "LG",
+                "homeTeamCode": "SS",
+                "gameDate": "2026-05-10",
+                "statusCode": "MYSTERY_CODE",
+                "gameDateTime": "2026-05-10T18:30:00",
+            },
+            year=2026,
+            month=5,
+            dh_counts={},
+        )
+        assert payload is not None
+        assert payload["game_status"] == GAME_STATUS_UNRESOLVED
+        assert payload["raw_game_status"] == "MYSTERY_CODE"
 
     def test_already_normalized(self):
         assert ScheduleCrawler._normalize_schedule_status("COMPLETED") == GAME_STATUS_COMPLETED

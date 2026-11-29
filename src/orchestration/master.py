@@ -37,9 +37,9 @@ def _run_ingestion(ctx: dict[str, Any]) -> StageExecutionResult:
     auto_remediation = ctx.get("auto_remediation", True)
 
     try:
-        from src.cli.pipelines.run_daily_update import main as default_run_daily_update_main
+        from src.cli.pipelines.run_daily_update import execute_cli as default_run_daily_update_execute
 
-        run_main = ctx.get("run_main") or default_run_daily_update_main
+        run_main = ctx.get("run_main") or default_run_daily_update_execute
 
         args: list[str] = []
         if target_date:
@@ -50,25 +50,52 @@ def _run_ingestion(ctx: dict[str, Any]) -> StageExecutionResult:
             args.append("--fix")
         args.append("--seed-tomorrow-preview")
 
+        from src.cli.pipelines.daily_update.models import REQUIRED_DAILY_STEPS
+
         result = run_main(args, acquire_lock=False)
+        if result is None:
+            return StageExecutionResult(
+                stage_id="ingestion",
+                status=StageExecutionStatus.FAILED,
+                records_processed=0,
+                error_message="run_daily_update skipped due to lock contention",
+            )
         game_count = 0
+        failed_steps: tuple[str, ...] = ()
+        partial_steps: tuple[str, ...] = ()
+        blocked_steps: tuple[str, ...] = ()
         if isinstance(result, dict):
             game_count = len(result.get("games", [])) if "games" in result else result.get("game_count", 0)
+            failed_steps = tuple(result.get("failed_steps") or ())
+            partial_steps = tuple(result.get("partial_steps") or ())
+            blocked_steps = tuple(result.get("blocked_steps") or ())
+
+        artifacts = {
+            "ingestion_result": result,
+            # Forwarded to the downstream stages by execute_workflow. step 8 of
+            # run_daily_update already computes these from the same day's data;
+            # an absent list means that step was skipped or failed, so the DAG
+            # keeps its own computation as the fallback.
+            "derived_refresh_completed": tuple(result.get("derived_refresh") or ()) if isinstance(result, dict) else (),
+            "failed_steps": failed_steps,
+            "partial_steps": partial_steps,
+            "blocked_steps": blocked_steps,
+        }
+        required_failures = sorted((set(failed_steps) | set(blocked_steps)) & REQUIRED_DAILY_STEPS)
+        if required_failures:
+            return StageExecutionResult(
+                stage_id="ingestion",
+                status=StageExecutionStatus.FAILED,
+                records_processed=game_count,
+                error_message=f"Required ingestion steps failed/blocked: {', '.join(required_failures)}",
+                artifacts=artifacts,
+            )
 
         return StageExecutionResult(
             stage_id="ingestion",
             status=StageExecutionStatus.COMPLETED,
             records_processed=game_count or 1,
-            artifacts={
-                "ingestion_result": result,
-                # Forwarded to the downstream stages by execute_workflow. step 8 of
-                # run_daily_update already computes these from the same day's data;
-                # an absent list means that step was skipped or failed, so the DAG
-                # keeps its own computation as the fallback.
-                "derived_refresh_completed": tuple(result.get("derived_refresh") or ())
-                if isinstance(result, dict)
-                else (),
-            },
+            artifacts=artifacts,
         )
     except Exception as exc:
         logger.exception("Ingestion stage failed")

@@ -31,11 +31,10 @@ class DatabaseConfig:
     def to_dict(self, *, mask: bool = False) -> dict[str, Any]:
         """Convert database configuration to dictionary with optional secret masking."""
         display_url = self.url
-        if mask and ("@" in self.url):
-            # Mask password in connection URI
-            parts = self.url.split("@")
-            prefix = parts[0].split("://")[0]
-            display_url = f"{prefix}://***@{parts[1]}"
+        if mask:
+            from src.db.url_sanitizer import sanitize_database_url
+
+            display_url = sanitize_database_url(self.url, credential_placeholder="***")
         return {
             "url": display_url,
             "dialect": self.dialect,

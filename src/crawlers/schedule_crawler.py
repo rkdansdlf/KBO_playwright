@@ -36,6 +36,7 @@ from src.utils.game_status import (
     GAME_STATUS_POSTPONED,
     GAME_STATUS_SCHEDULED,
     GAME_STATUS_SUSPENDED,
+    GAME_STATUS_UNRESOLVED,
     normalize_game_status,
 )
 from src.utils.playwright_pool import AsyncPlaywrightPool
@@ -709,16 +710,24 @@ class ScheduleCrawler(BasePlaywrightCrawler):
         dh_counts[dh_key] = dh_no + 1
 
         game_id = f"{game_date}{away_code}{home_code}{dh_no}"
-        status_code = str(raw.get("statusCode") or "").upper()
+        raw_status_code = str(raw.get("statusCode") or "").strip()
+        status_code = raw_status_code.upper()
         if bool(raw.get("suspended")):
             status = GAME_STATUS_SUSPENDED
         elif bool(raw.get("cancel")) or status_code == "CANCEL":
             status = GAME_STATUS_CANCELLED
+        elif not status_code:
+            status = GAME_STATUS_SCHEDULED
+        elif status_code in NAVER_STATUS_TO_GAME_STATUS:
+            status = NAVER_STATUS_TO_GAME_STATUS[status_code]
         else:
-            status = NAVER_STATUS_TO_GAME_STATUS.get(
-                status_code,
-                GAME_STATUS_SCHEDULED,
+            logger.warning(
+                "Unknown Naver schedule statusCode=%r for %s; classifying as %s",
+                raw_status_code,
+                game_id,
+                GAME_STATUS_UNRESOLVED,
             )
+            status = GAME_STATUS_UNRESOLVED
         game_time = None
         date_time = str(raw.get("gameDateTime") or "")
         if len(date_time) >= NAVER_DATETIME_MIN_LEN:
@@ -742,6 +751,8 @@ class ScheduleCrawler(BasePlaywrightCrawler):
             "game_time": game_time,
             "stadium": KBO_HOME_STADIUM_BY_TEAM.get(home_code),
         }
+        if status == GAME_STATUS_UNRESOLVED and raw_status_code:
+            schedule_game["raw_game_status"] = raw_status_code
         is_valid, failure_reason = validate_schedule_game_payload(
             schedule_game,
             expected_year=year,
@@ -869,11 +880,18 @@ class ScheduleCrawler(BasePlaywrightCrawler):
 
     @staticmethod
     def _normalize_schedule_status(status: object) -> str:
-        normalized = normalize_game_status(str(status or "").strip())
+        text = str(status or "").strip()
+        if not text:
+            return GAME_STATUS_SCHEDULED
+
+        normalized = normalize_game_status(text)
         if normalized:
             return normalized
 
         labels = {
+            "경기전": GAME_STATUS_SCHEDULED,
+            "예정": GAME_STATUS_SCHEDULED,
+            "경기예정": GAME_STATUS_SCHEDULED,
             "경기종료": GAME_STATUS_COMPLETED,
             "종료": GAME_STATUS_COMPLETED,
             "경기중": GAME_STATUS_LIVE,
@@ -887,8 +905,16 @@ class ScheduleCrawler(BasePlaywrightCrawler):
             "순연": GAME_STATUS_POSTPONED,
             "연기": GAME_STATUS_POSTPONED,
         }
-        text = str(status or "").strip()
-        return labels.get(text, GAME_STATUS_SCHEDULED)
+        mapped = labels.get(text)
+        if mapped is not None:
+            return mapped
+
+        logger.warning(
+            "Unknown schedule status label %r; classifying as %s instead of SCHEDULED",
+            text,
+            GAME_STATUS_UNRESOLVED,
+        )
+        return GAME_STATUS_UNRESOLVED
 
     async def _extract_games(
         self,
@@ -1126,27 +1152,7 @@ class ScheduleCrawler(BasePlaywrightCrawler):
                         constructed_id = f"{g['game_date']}{kbo_away_code}{kbo_home_code}{dh}"
                         g["game_id"] = constructed_id
 
-                game_season_type, season_type_confirmed = self._kbo_page_season_type(
-                    g.get("season_type"),
-                    g["game_date"],
-                )
-                schedule_game = {
-                    "game_id": normalize_kbo_game_id(g["game_id"]),
-                    "game_date": g["game_date"],
-                    "season_year": g["season_year"],
-                    "season_type": game_season_type,
-                    "season_type_confirmed": season_type_confirmed,
-                    "away_team_code": away_code,
-                    "home_team_code": home_code,
-                    "doubleheader_no": g["doubleheader_no"],
-                    "game_status": ScheduleCrawler._normalize_schedule_status(g.get("game_status")),
-                    "crawl_status": g["crawl_status"],
-                    "game_time": g.get("game_time"),
-                    "stadium": g.get("stadium"),
-                    "url": f"https://www.koreabaseball.com{g['url_suffix']}"
-                    if g.get("url_suffix") and g["url_suffix"].startswith("/")
-                    else g.get("url_suffix"),
-                }
+                schedule_game = self._build_extracted_game_payload(g, away_code, home_code)
                 is_valid, failure_reason = validate_schedule_game_payload(
                     schedule_game,
                     expected_year=year,
@@ -1192,6 +1198,41 @@ class ScheduleCrawler(BasePlaywrightCrawler):
                     logger.info("Debug evaluate failed")
 
         return games
+
+    def _build_extracted_game_payload(
+        self,
+        raw_game: dict[str, Any],
+        away_code: str,
+        home_code: str,
+    ) -> dict[str, Any]:
+        """Build a normalized schedule payload from one JS-extracted table row."""
+        game_season_type, season_type_confirmed = self._kbo_page_season_type(
+            raw_game.get("season_type"),
+            raw_game["game_date"],
+        )
+        raw_status = raw_game.get("game_status")
+        normalized_status = ScheduleCrawler._normalize_schedule_status(raw_status)
+        url_suffix = raw_game.get("url_suffix")
+        schedule_game: dict[str, Any] = {
+            "game_id": normalize_kbo_game_id(raw_game["game_id"]),
+            "game_date": raw_game["game_date"],
+            "season_year": raw_game["season_year"],
+            "season_type": game_season_type,
+            "season_type_confirmed": season_type_confirmed,
+            "away_team_code": away_code,
+            "home_team_code": home_code,
+            "doubleheader_no": raw_game["doubleheader_no"],
+            "game_status": normalized_status,
+            "crawl_status": raw_game["crawl_status"],
+            "game_time": raw_game.get("game_time"),
+            "stadium": raw_game.get("stadium"),
+            "url": f"https://www.koreabaseball.com{url_suffix}"
+            if url_suffix and url_suffix.startswith("/")
+            else url_suffix,
+        }
+        if normalized_status == GAME_STATUS_UNRESOLVED and str(raw_status or "").strip():
+            schedule_game["raw_game_status"] = str(raw_status).strip()
+        return schedule_game
 
     @staticmethod
     def _kbo_series_season_type(series_value: str) -> str | None:

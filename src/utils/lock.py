@@ -32,6 +32,19 @@ except ImportError:
 
 _thread_locks: dict[str, threading.Lock] = {}
 _thread_locks_lock = threading.Lock()
+_STRICT_PG_LOCK_ENVIRONMENTS = frozenset({"production", "prod", "staging", "stage"})
+_PG_KEEPALIVE_DEFAULTS = {
+    "keepalives": "1",
+    "keepalives_idle": "60",
+    "keepalives_interval": "10",
+    "keepalives_count": "5",
+}
+
+
+def _is_strict_environment() -> bool:
+    """Return True when running in a strict environment where lock failures must fail closed."""
+    environment = (os.getenv("ENVIRONMENT") or os.getenv("KBO_ENV") or "").strip().lower()
+    return environment in _STRICT_PG_LOCK_ENVIRONMENTS
 
 
 class LockAcquisitionError(Exception):
@@ -153,84 +166,108 @@ class ProcessLock:
             if url not in cls._pg_engines:
                 from sqlalchemy import create_engine
                 from sqlalchemy.engine import make_url
+                from sqlalchemy.pool import NullPool
 
                 parsed = make_url(url)
                 if parsed.get_backend_name().startswith("postgres"):
                     timeout = os.getenv("DB_CONNECT_TIMEOUT_SECONDS", "10")
-                    parsed = parsed.set(query={**dict(parsed.query), "connect_timeout": timeout})
-                cls._pg_engines[url] = create_engine(parsed, pool_pre_ping=True)
+                    query = dict(parsed.query)
+                    query["connect_timeout"] = timeout
+                    for key, default_value in _PG_KEEPALIVE_DEFAULTS.items():
+                        query.setdefault(key, default_value)
+                    parsed = parsed.set(query=query)
+                # Use NullPool so closing a lock connection always closes the
+                # physical PostgreSQL session and never returns a session that
+                # could still hold an unreleased session-scoped advisory lock.
+                cls._pg_engines[url] = create_engine(parsed, poolclass=NullPool)
             return cls._pg_engines[url]
+
+    def _cleanup_pg_connection(self, *, invalidate: bool = False) -> None:
+        """Close (and optionally invalidate) the thread's PostgreSQL lock connection."""
+        conn = self._state.db_connection
+        if conn is None:
+            return
+        if invalidate:
+            with contextlib.suppress(Exception):
+                conn.invalidate()
+        with contextlib.suppress(Exception):
+            conn.close()
+        self._state.db_connection = None
+
+    def _acquire_pg_lock_on_conn(
+        self,
+        conn: Connection,
+        lock_id: int,
+        *,
+        effective_blocking: bool,
+        timeout: float | None,
+    ) -> bool:
+        """Execute PostgreSQL advisory lock acquisition on an open connection."""
+        from sqlalchemy import text
+
+        if effective_blocking and timeout is not None:
+            deadline = time.monotonic() + timeout
+            while True:
+                if conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": lock_id}).scalar():
+                    return True
+                if time.monotonic() >= deadline:
+                    logger.warning("PostgreSQL advisory lock timed out for %s after %.1fs", self.name, timeout)
+                    self._cleanup_pg_connection()
+                    return False
+                time.sleep(0.05)
+        if effective_blocking:
+            conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": lock_id})
+            return True
+        if conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": lock_id}).scalar():
+            logger.debug("Successfully acquired PostgreSQL advisory lock for: %s", self.name)
+            return True
+        logger.warning(
+            "PostgreSQL advisory lock is already held by another process for %s; refusing fallback",
+            self.name,
+        )
+        self._cleanup_pg_connection()
+        return False
 
     def _acquire_pg_lock(self, *, effective_blocking: bool, timeout: float | None = None) -> bool:
         """Acquire PostgreSQL advisory lock if configured.
 
         Returns True if lock acquired or not needed.
-        Returns False only if lock is held by another process (or not acquired
-        within ``timeout``) and the caller should NOT fall back.
+        Returns False when lock is held by another process, timed out, or
+        cannot be acquired due to DB failure in a strict environment.
         """
         pg_url = self._get_postgres_url()
         if not pg_url:
             return True
 
-        from sqlalchemy import text
         from sqlalchemy.engine import Connection
         from sqlalchemy.exc import SQLAlchemyError
 
-        success = False
         try:
             engine = self._get_pg_engine(pg_url)
-
             conn = engine.connect() if not isinstance(engine, Connection) else engine  # type: ignore[attr-defined]
-
             self._state.db_connection = conn
-            lock_id = self._get_lock_id()
-
-            if effective_blocking and timeout is not None:
-                deadline = time.monotonic() + timeout
-                while True:
-                    res = conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": lock_id}).scalar()
-                    if res:
-                        success = True
-                        break
-                    if time.monotonic() >= deadline:
-                        logger.warning(
-                            "PostgreSQL advisory lock timed out for %s after %.1fs",
-                            self.name,
-                            timeout,
-                        )
-                        conn.close()
-                        self._state.db_connection = None
-                        return False
-                    time.sleep(0.05)
-            elif effective_blocking:
-                conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": lock_id})
-                success = True
-            else:
-                res = conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": lock_id}).scalar()
-                if res:
-                    logger.debug("Successfully acquired PostgreSQL advisory lock for: %s", self.name)
-                    success = True
-                else:
-                    logger.warning(
-                        "PostgreSQL advisory lock held by another process for %s, falling back to file lock",
-                        self.name,
-                    )
-                    conn.close()
-                    self._state.db_connection = None
-                    return True
+            acquired = self._acquire_pg_lock_on_conn(
+                conn,
+                self._get_lock_id(),
+                effective_blocking=effective_blocking,
+                timeout=timeout,
+            )
         except (SQLAlchemyError, OSError, RuntimeError) as e:
+            self._cleanup_pg_connection(invalidate=True)
+            if _is_strict_environment():
+                logger.exception(
+                    "Failed to acquire PostgreSQL advisory lock for %s in strict environment; failing closed",
+                    self.name,
+                )
+                return False
             logger.warning(
                 "Failed to acquire PostgreSQL advisory lock for %s, falling back to local lock: %s",
                 self.name,
                 e,
             )
-            if self._state.db_connection is not None:
-                with contextlib.suppress(Exception):
-                    self._state.db_connection.close()
-                self._state.db_connection = None
-            success = True
-
-        return success
+            return True
+        else:
+            return acquired
 
     def acquire(self, *, blocking: bool | None = None, timeout: float | None = None) -> bool:
         """Acquire the lock.
@@ -381,6 +418,8 @@ class ProcessLock:
                 logger.debug("Released PostgreSQL advisory lock for: %s", self.name)
             except (OSError, RuntimeError, SQLAlchemyError) as e:
                 logger.warning("Error releasing PostgreSQL advisory lock for %s: %s", self.name, e)
+                with contextlib.suppress(Exception):
+                    self._state.db_connection.invalidate()
             finally:
                 with contextlib.suppress(Exception):
                     self._state.db_connection.close()

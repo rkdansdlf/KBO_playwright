@@ -60,11 +60,30 @@ def _check_lock_status(lock_name: str) -> bool:
 
 
 def _async_run_daily_update(job_id: str) -> None:
+    from src.cli.pipelines.daily_update.models import EXIT_CODE_PARTIAL
     from src.cli.pipelines.run_daily_update import main as run_daily_update_main
 
     logger.info("[API] Starting background daily update crawl for job %s...", job_id)
     try:
-        run_daily_update_main([])
+        exit_code = run_daily_update_main([])
+        if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+            if exit_code == EXIT_CODE_PARTIAL:
+                api_cache.clear()
+                job_tracker.complete_job(job_id, {"status": "partial", "exit_code": exit_code})
+                logger.warning(
+                    "[API] Background daily update finished with partial optional failures (exit %d) for job %s.",
+                    exit_code,
+                    job_id,
+                )
+                return
+            if exit_code != 0:
+                job_tracker.fail_job(job_id, f"run_daily_update exited with code {exit_code}")
+                logger.error(
+                    "[API] Background daily update crawl failed with exit code %d for job %s.",
+                    exit_code,
+                    job_id,
+                )
+                return
         api_cache.clear()
         job_tracker.complete_job(job_id, {"status": "success"})
         logger.info("[API] Background daily update crawl completed for job %s.", job_id)

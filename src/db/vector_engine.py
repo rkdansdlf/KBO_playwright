@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 from src.config.env_loader import load_project_env
+from src.db.url_sanitizer import sanitize_database_url
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,7 @@ def _create_vector_engine() -> Engine | None:
             echo=False,
         )
     except _VECTOR_ENGINE_EXCEPTIONS:
-        logger.exception("Failed to create pgvector engine from PGVECTOR_URL=%r", PGVECTOR_URL[:30])
+        logger.exception("Failed to create pgvector engine from PGVECTOR_URL=%s", sanitize_database_url(PGVECTOR_URL))
         return None
 
 
