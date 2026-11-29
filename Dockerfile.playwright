@@ -44,7 +44,7 @@ COPY --from=uv-bin /uv /uvx /bin/
 # pyproject.toml / uv.lock이 변경되지 않으면 이 레이어는 캐시됨
 COPY pyproject.toml uv.lock README.md ./
 RUN uv export --frozen --no-dev --extra postgres --no-emit-project -o /tmp/requirements.txt && \
-    uv pip install --system --no-cache --no-deps --require-hashes -r /tmp/requirements.txt && \
+    uv pip install --no-config --system --no-cache --no-deps --require-hashes -r /tmp/requirements.txt && \
     rm /tmp/requirements.txt
 
 # Chromium과 그 런타임 라이브러리. `--with-deps`가 이 베이스 이미지에 맞는 apt

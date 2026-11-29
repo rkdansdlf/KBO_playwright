@@ -27,7 +27,7 @@ COPY pyproject.toml uv.lock README.md ./
 # builds an image that crashes on startup with `No module named 'psycopg'`.
 RUN --mount=type=cache,id=uv-cache-v2,target=/root/.cache/uv \
     uv export --frozen --no-dev --extra postgres --no-emit-project -o /tmp/requirements.txt && \
-    uv pip install --system --no-deps --require-hashes -r /tmp/requirements.txt && \
+    uv pip install --no-config --system --no-deps --require-hashes -r /tmp/requirements.txt && \
     rm /tmp/requirements.txt
 # NOTE: the `kbo-playwright` project itself is intentionally NOT installed
 # here. Its setuptools build hangs indefinitely under this host's buildkit

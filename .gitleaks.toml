@@ -1,0 +1,25 @@
+title = "KBO_playwright gitleaks allowlist"
+
+[extend]
+useDefault = true
+
+# Reviewed 2026-11-29 (1,638 commits scanned):
+# All 3 historical matches are verified non-secrets (internal hash tie-breaker
+# literal and third-party public robots.txt captures). Keep rules strict for
+# every other file and commit.
+
+[[allowlists]]
+description = "Static non-secret tie-breaker constant in rag_vector_tombstone.py"
+paths = [
+  '''^src/services/rag_vector_tombstone\.py$''',
+]
+regexes = [
+  '''01VECTOR_TOMBSTONE_TIE_KEY''',
+]
+
+[[allowlists]]
+description = "Captured third-party public robots.txt snapshots from www.ncdinos.com (2026-10-12)"
+paths = [
+  '''^Docs/robots/www\.ncdinos\.com/robots_20261012_010238\.txt$''',
+  '''^Docs/robots/www\.ncdinos\.com/robots_20261012_010346\.txt$''',
+]

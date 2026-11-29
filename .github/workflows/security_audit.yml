@@ -6,6 +6,7 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/security-audit-allowlist.txt'
+      - '.gitleaks.toml'
       - 'Dockerfile'
       - 'Dockerfile.playwright'
       - 'src/**'
@@ -17,6 +18,7 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/security-audit-allowlist.txt'
+      - '.gitleaks.toml'
       - 'Dockerfile'
       - 'Dockerfile.playwright'
   schedule:
@@ -57,7 +59,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export UV_PROJECT_ENVIRONMENT="$(python3 -c 'import sys; print(sys.prefix)')"
+          UV_PROJECT_ENVIRONMENT="$(python3 -c 'import sys; print(sys.prefix)')"
+          export UV_PROJECT_ENVIRONMENT
           uv sync --frozen --no-dev
 
       - name: Install pip-audit
