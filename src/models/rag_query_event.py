@@ -67,8 +67,21 @@ class RagQueryEvent(Base):
     structured_candidates: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     fallback_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Version stamp: a hundred events are only one population if the system
+    # that produced them did not change while they were collected. Nullable so
+    # rows written before this contract existed remain readable and visibly
+    # unstamped rather than being silently grouped into the current version.
+    pipeline_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    router_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    classification_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    structured_sources_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    router_signals_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    retrieval_config_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    measurement_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     __table_args__ = (
         Index("idx_rag_query_events_created_at", "created_at"),
         Index("idx_rag_query_events_outcome_created_at", "outcome", "created_at"),
+        Index("idx_rag_query_events_measurement_version", "measurement_version"),
     )

@@ -502,6 +502,29 @@ recorder 진입·커밋·탈락·실패·기록 시간을 각각
 실패 생성. 전체 스위트 **15,896 passed, 9 skipped**. 이 신호는 **측정 장치의 건전성**
 만 말하며, 아직 SQL 확장이나 검색기 교체 근거는 아니다.
 
+### D.8 측정 버전 스탬프 (P0-3, 2026-12-01)
+
+같은 100건도 그동안 시스템이 바뀌었다면 한 집단이 아니다. 실제로 수집 기간 중
+라우터 신호가 늘었고, `StructuredRetriever` 테이블이 늘었고, 별도 세션이
+ivfflat 인덱스를 다시 만들었다. 그래서 각 행에 스탬프를 남긴다:
+
+- 명시 라벨 `pipeline_version`·`router_version`·`classification_version` — 의미가
+  바뀔 때 사람이 올린다. 포맷팅만 바뀌면 모집단이 쪼개지지 않는다.
+- 유도 해시 `structured_sources_hash`·`router_signals_hash`·`retrieval_config_hash`
+  — `STRUCTURED_SOURCE_TABLES`, 라우터 신호 상수, `ANN_PROBES`/`ANN_EF_SEARCH`를
+  **소유 모듈에서 import**해 만든다. 목록을 복사하면 사본이 낡고, 그건 과거
+  포스트시즌 누락과 같은 종류의 사고다.
+- `embedding_model` — `EMBEDDING_MODEL` 환경값 또는 소유 모듈의 기본값.
+- `measurement_version` — 위 전체의 짧은 지문. 버전이 섞였는지 이 값으로만 보면 된다.
+
+PG `071`, SQLite `072`로 컬럼을 추가하고, 이전 행은 **NULL로 남겨 현재 버전으로
+추정하지 않는다**. `kbo rag traffic`은 창 안의 `measurement_versions`와
+`unstamped` 건수를 함께 출력하고, 버전이 2개 이상이면 분리 비교를 권고한다.
+스탬프 획득 실패는 P0-2의 기록 실패 카운터로 노출된다 — 추측으로 채우지 않는다.
+
+검증: 뮤테이션 5건(stamp 누락·목록 복사·ANN 무시·versions 미보고·마이그레이션
+컬럼 누락) 전부 실패 생성, 전체 스위트 **15,907 passed, 9 skipped**.
+
 ---
 
 ## 관련 문서

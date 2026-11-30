@@ -40,6 +40,7 @@ from src.models.rag_query_event import (
     RagQueryEvent,
 )
 from src.services.query_router import STRUCTURED_SOURCE_TABLES
+from src.services.rag_measurement import measurement_stamp
 from src.utils.metrics import (
     record_rag_query_log_attempt,
     record_rag_query_log_drop,
@@ -258,6 +259,7 @@ class RagQueryEventRecorder:
         moment = recorded_at or datetime.now(UTC).replace(tzinfo=None)
         started = time.perf_counter()
         try:
+            stamp = measurement_stamp()
             with self._session_factory() as session:
                 session.add(
                     RagQueryEvent(
@@ -272,6 +274,7 @@ class RagQueryEventRecorder:
                         structured_candidates=draft.structured_candidates,
                         fallback_used=draft.fallback_used,
                         latency_ms=latency_ms,
+                        **stamp,
                     ),
                 )
                 session.commit()

@@ -55,6 +55,8 @@ class TrafficReport:
     min_events: int
     verdict: NecessityVerdict
     undetermined_reason: str | None = None
+    versions: tuple[str, ...] = ()
+    unstamped: int = 0
 
     @property
     def unknown(self) -> int:
@@ -104,6 +106,8 @@ class TrafficReport:
             "verdict": self.verdict.value,
             "undetermined_reason": self.undetermined_reason,
             "min_events": self.min_events,
+            "measurement_versions": list(self.versions),
+            "unstamped": self.unstamped,
         }
 
 
@@ -130,6 +134,11 @@ def collect_traffic(
     distinct_queries = int(
         session.execute(select(func.count(distinct(RagQueryEvent.query_hash))).where(window)).scalar_one()
     )
+    version_rows = session.execute(select(RagQueryEvent.measurement_version).where(window).distinct()).all()
+    versions = tuple(sorted(str(row[0]) for row in version_rows if row[0] is not None))
+    unstamped = int(
+        session.execute(select(func.count()).where(window, RagQueryEvent.measurement_version.is_(None))).scalar_one()
+    )
     total = sum(counts.values())
 
     verdict = decide_verdict(
@@ -152,6 +161,8 @@ def collect_traffic(
         min_events=min_events,
         verdict=verdict,
         undetermined_reason=reason,
+        versions=versions,
+        unstamped=unstamped,
     )
 
 
@@ -161,9 +172,14 @@ def _render_summary(report: TrafficReport) -> str:
         f"RAG traffic (last {report.days}d, since {report.since.isoformat()})",
         f"  total={report.total}  distinct_queries={report.distinct_queries}",
         f"  verdict={report.verdict.value}  basis=served_chunks",
+        f"  measurement_versions={list(report.versions) or ['(none)']}  unstamped={report.unstamped}",
     ]
     if report.undetermined_reason:
         lines.append(f"  reason={report.undetermined_reason}")
+    if len(report.versions) > 1:
+        lines.append("  note: several system versions are mixed in this window; compare them separately.")
+    if report.unstamped:
+        lines.append("  note: unstamped rows predate the version contract and are not attributed to any version.")
     for outcome, count in sorted(report.counts.items()):
         lines.append(f"  {outcome}: {count}")
     for name, value in report.shares().items():

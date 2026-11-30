@@ -22,6 +22,7 @@ from src.models.rag_query_event import (
     RagQueryEvent,
 )
 from src.services.query_router import STRUCTURED_SOURCE_TABLES
+from src.services.rag_measurement import measurement_stamp
 from src.services.rag_query_log import (
     QueryEventDraft,
     RagQueryEventRecorder,
@@ -213,6 +214,19 @@ def test_a_committed_row_counts_attempt_success_and_duration(
     success.assert_called_once_with()
     duration.assert_called_once()
     assert duration.call_args.args[0] >= 0
+
+
+def test_recorder_stamps_the_measurement_version(factory: sessionmaker) -> None:
+    draft = QueryEventDraft("DOCUMENT", None, RAG_QUERY_OUTCOME_DOCUMENT_PROSE, "markdown_docs", 1, 0, False)
+    assert RagQueryEventRecorder(factory).record("규정 질문", draft)
+    stamp = measurement_stamp()
+
+    with factory() as session:
+        row = session.scalars(select(RagQueryEvent)).one()
+    assert row.measurement_version == stamp["measurement_version"]
+    assert row.pipeline_version == stamp["pipeline_version"]
+    assert row.structured_sources_hash == stamp["structured_sources_hash"]
+    assert row.embedding_model == stamp["embedding_model"]
 
 
 def test_a_skipped_event_counts_its_reason_not_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
