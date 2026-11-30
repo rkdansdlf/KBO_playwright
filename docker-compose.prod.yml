@@ -118,6 +118,7 @@ services:
       - ./monitoring/prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
       - ./monitoring/prometheus/alert_rules_crawler.yml:/etc/prometheus/alert_rules_crawler.yml:ro
       - ./monitoring/prometheus/alert_rules_notifications.yml:/etc/prometheus/alert_rules_notifications.yml:ro
+      - ./monitoring/prometheus/alert_rules_rag.yml:/etc/prometheus/alert_rules_rag.yml:ro
       - prometheus-data:/prometheus
     depends_on:
       - scheduler

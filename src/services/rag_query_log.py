@@ -20,6 +20,7 @@ import hashlib
 import logging
 import os
 import secrets
+import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -39,7 +40,13 @@ from src.models.rag_query_event import (
     RagQueryEvent,
 )
 from src.services.query_router import STRUCTURED_SOURCE_TABLES
-from src.utils.metrics import record_rag_query_log_failure
+from src.utils.metrics import (
+    record_rag_query_log_attempt,
+    record_rag_query_log_drop,
+    record_rag_query_log_duration,
+    record_rag_query_log_failure,
+    record_rag_query_log_success,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -213,14 +220,26 @@ class RagQueryEventRecorder:
         self._enabled = enabled
         self._sample_rate = sample_rate
 
-    def _should_record(self) -> bool:
+    def _skip_reason(self) -> str | None:
+        """Return why this event must not be written, or ``None`` to proceed.
+
+        Keeping the reason as data rather than collapsing it into a bool is what
+        makes a silent sampling drop observable: the caller counts the reason
+        instead of reporting a failure the API never saw.
+        """
         if self._enabled is False or not _enabled():
-            return False
+            return "disabled"
         rate = self._sample_rate if self._sample_rate is not None else _sample_rate()
         rate = min(1.0, max(0.0, rate))
         if rate <= 0.0:
-            return False
-        return rate >= 1.0 or secrets.randbelow(_SAMPLE_STEPS) < int(rate * _SAMPLE_STEPS)
+            return "sampled"
+        if rate < 1.0 and secrets.randbelow(_SAMPLE_STEPS) >= int(rate * _SAMPLE_STEPS):
+            return "sampled"
+        return None
+
+    def _should_record(self) -> bool:
+        """Whether this event will be written; kept for the recorder's callers."""
+        return self._skip_reason() is None
 
     def record(
         self,
@@ -231,10 +250,13 @@ class RagQueryEventRecorder:
         recorded_at: datetime | None = None,
     ) -> bool:
         """Write one row, returning whether it was persisted. Never raises."""
-        if not self._should_record():
+        skip_reason = self._skip_reason()
+        if skip_reason is not None:
+            record_rag_query_log_drop(skip_reason)
             return False
         # Naive UTC, matching the rest of the operational ledger.
         moment = recorded_at or datetime.now(UTC).replace(tzinfo=None)
+        started = time.perf_counter()
         try:
             with self._session_factory() as session:
                 session.add(
@@ -257,7 +279,11 @@ class RagQueryEventRecorder:
             record_rag_query_log_failure()
             logger.exception("RAG query-event audit write failed; the answer is preserved")
             return False
-        return True
+        else:
+            record_rag_query_log_success()
+            return True
+        finally:
+            record_rag_query_log_duration(time.perf_counter() - started)
 
 
 _default_recorder = RagQueryEventRecorder()
@@ -272,6 +298,7 @@ def record_query_request(
     recorder: RagQueryEventRecorder | None = None,
 ) -> bool:
     """Classify and log one ``rag_ask`` call; failures never escape."""
+    record_rag_query_log_attempt()
     try:
         route = str(getattr(getattr(plan, "route", None), "value", "DOCUMENT"))
         intent_obj = getattr(plan, "intent", None)

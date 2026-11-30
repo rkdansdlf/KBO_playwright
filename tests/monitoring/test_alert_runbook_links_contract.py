@@ -41,7 +41,12 @@ PROM_DIR = ROOT / "monitoring" / "prometheus"
 #: renamed file must fail here rather than quietly reduce the scan to nothing.
 #: Same reasoning as `test_alert_rule_fixtures.py`, which lists them for the
 #: same reason.
-RULE_FILES = ("alert_rules.yml", "alert_rules_crawler.yml", "alert_rules_notifications.yml")
+RULE_FILES = (
+    "alert_rules.yml",
+    "alert_rules_crawler.yml",
+    "alert_rules_notifications.yml",
+    "alert_rules_rag.yml",
+)
 
 
 def _declared_links() -> list[tuple[str, str, str]]:

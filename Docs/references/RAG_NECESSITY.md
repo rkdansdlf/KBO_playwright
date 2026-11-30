@@ -475,6 +475,33 @@ L3의 목적은 100건 도달 후 **한 번** 판정하는 것이고, 추세가 
 벡터 인덱스도 같은 날 `lists=100` ivfflat으로 재생성 성공 → `audit_rag_index`
 exit 0. D.5의 보류 문장은 그 시점 기록이다.
 
+### D.7 캡처율 신호와 경보 (P0-2, 2026-12-01)
+
+원장은 best-effort라서 **기록 실패나 의도적 표본 축소가 사용자 답변에는 아무 영향도 주지 않는다.**
+그건 올바른 설계지만, 원장만 보면 "선택적으로 비어 있는 측정"과 "조용한 시간대"가
+구분되지 않는다. 그래서 `rag_ask` 진입점에서 `kbo_rag_requests_total`을 세고,
+recorder 진입·커밋·탈락·실패·기록 시간을 각각
+`kbo_rag_query_log_attempts_total` / `..._success_total` / `..._dropped_total{reason}` /
+`..._failures_total` / `..._duration_seconds`로 노출한다.
+
+`monitoring/prometheus/alert_rules_rag.yml`의 4개 경보가 이 신호를 읽는다:
+
+| 경보 | 조건 |
+| --- | --- |
+| `RagQueryLogCaptureRateLow` | 성공/시도 < 0.95 (15분 최소 5건) |
+| `RagQueryLogCoverageGap` | 요청 > recorder 도달 건 (15분 최소 5건) |
+| `RagQueryLogFailureBurst` | 기록 실패 > 0 이면서 `kbo_db_available == 1` |
+| `RagQueryLogSamplingDrop` | `dropped_total` 증가(사유 라벨 유지) |
+
+`kbo_db_available` 가드가 있는 이유는 DB 장애를 `KBODatabaseUnavailable`이 이미
+말하고 있기 때문이다 — 여기서는 **DB는 살아 있는데 기록만 실패**하는 경우만 남긴다.
+지연 히스토그램은 SLO 작업이 별개라 예외 사유와 함께 남긴다.
+
+검증: `promtool check rules` + `promtool test rules`(발화/침묵 케이스 9개),
+계약 테스트, 뮤테이션 5건(요청 카운트·시도·탈락·성공·룰 파일 등록 제거) 전부
+실패 생성. 전체 스위트 **15,896 passed, 9 skipped**. 이 신호는 **측정 장치의 건전성**
+만 말하며, 아직 SQL 확장이나 검색기 교체 근거는 아니다.
+
 ---
 
 ## 관련 문서

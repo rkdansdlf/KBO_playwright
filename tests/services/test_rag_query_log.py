@@ -191,6 +191,73 @@ def test_record_query_request_reads_the_plan_and_trace(factory: sessionmaker) ->
     assert row.latency_ms == 12.5
 
 
+def test_a_committed_row_counts_attempt_success_and_duration(
+    factory: sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = MagicMock()
+    success = MagicMock()
+    duration = MagicMock()
+    monkeypatch.setattr(module, "record_rag_query_log_attempt", attempt)
+    monkeypatch.setattr(module, "record_rag_query_log_success", success)
+    monkeypatch.setattr(module, "record_rag_query_log_duration", duration)
+
+    plan = SimpleNamespace(route=SimpleNamespace(value="STRUCTURED"), intent=None)
+    assert record_query_request(
+        "2025 MVP 수상자",
+        plan=plan,
+        results=[_chunk(source_table="awards", structured=True)],
+        retrieval={"structured_candidates": 1, "fallback_used": False},
+        recorder=RagQueryEventRecorder(factory),
+    )
+    attempt.assert_called_once_with()
+    success.assert_called_once_with()
+    duration.assert_called_once()
+    assert duration.call_args.args[0] >= 0
+
+
+def test_a_skipped_event_counts_its_reason_not_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    drop = MagicMock()
+    success = MagicMock()
+    failure = MagicMock()
+    monkeypatch.setattr(module, "record_rag_query_log_drop", drop)
+    monkeypatch.setattr(module, "record_rag_query_log_success", success)
+    monkeypatch.setattr(module, "record_rag_query_log_failure", failure)
+    draft = QueryEventDraft("DOCUMENT", None, RAG_QUERY_OUTCOME_EMPTY, None, 0, 0, False)
+
+    recorder = RagQueryEventRecorder(MagicMock(), enabled=False)
+    assert recorder.record("질문", draft) is False
+    drop.assert_called_once_with("disabled")
+    success.assert_not_called()
+    failure.assert_not_called()
+
+    drop.reset_mock()
+    assert RagQueryEventRecorder(MagicMock(), sample_rate=0.0).record("질문", draft) is False
+    drop.assert_called_once_with("sampled")
+
+
+def test_a_classification_error_counts_attempt_and_failure_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempt = MagicMock()
+    failure = MagicMock()
+    success = MagicMock()
+    monkeypatch.setattr(module, "record_rag_query_log_attempt", attempt)
+    monkeypatch.setattr(module, "record_rag_query_log_failure", failure)
+    monkeypatch.setattr(module, "record_rag_query_log_success", success)
+
+    assert (
+        record_query_request(
+            "질문",
+            plan=SimpleNamespace(route=SimpleNamespace(value="STRUCTURED"), intent=None),
+            results=[],
+            retrieval={"structured_candidates": object()},  # int() raises TypeError
+            recorder=MagicMock(),
+        )
+        is False
+    )
+    attempt.assert_called_once_with()
+    failure.assert_called_once_with()
+    success.assert_not_called()
+
+
 def test_prune_removes_only_old_rows(factory: sessionmaker) -> None:
     now = datetime.now(UTC).replace(tzinfo=None)
     draft = QueryEventDraft("DOCUMENT", None, RAG_QUERY_OUTCOME_EMPTY, None, 0, 0, False)

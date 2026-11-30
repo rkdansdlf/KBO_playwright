@@ -75,6 +75,24 @@ def test_rag_ask_uses_hybrid_results_and_structured_sources() -> None:
     assert "**올스타전**" in data["sources"][0]["snippet"]
 
 
+def test_rag_ask_counts_every_invocation_before_retrieval() -> None:
+    """The coverage-gap alert needs a denominator that survives a failed retrieval."""
+    with (
+        patch("src.api.routers.rag.get_db_session") as get_db,
+        patch("src.api.routers.rag.HybridRetriever.retrieve", side_effect=RuntimeError("retrieval down")),
+        patch("src.api.routers.rag.record_rag_request") as counted,
+    ):
+        get_db.return_value.__enter__.return_value = MagicMock()
+        response = client.post(
+            "/api/v1/rag/ask",
+            headers=AUTH_HEADERS,
+            json={"query": "올스타전 일정", "top_k": 1},
+        )
+
+    assert response.status_code == 500
+    counted.assert_called_once_with()
+
+
 def test_rag_ask_routes_stat_question_to_structured_retrieval() -> None:
     """Expose a structured route and analysis trace for authoritative facts."""
     plan = QueryPlan(

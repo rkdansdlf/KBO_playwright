@@ -1,0 +1,151 @@
+# Rule-level tests for the L3 query-ledger capture alerts in
+# monitoring/prometheus/alert_rules_rag.yml.
+#
+#   promtool test rules monitoring/prometheus/tests/rag_alert_capture_test.yml
+#
+# `promtool check rules` only proves the expressions parse. These cases prove
+# the capture alerts fire on the data they should and stay quiet on a healthy
+# ledger. The volume guards are pinned on purpose: a quiet instance must not
+# page because one write failed.
+#
+# promtool does not accept a per-test `evaluation_interval`, so the sample
+# interval must match the global interval.
+rule_files:
+  - ../alert_rules_rag.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ── RagQueryLogCaptureRateLow ───────────────────────────────────────
+  # Audit writes succeed four times out of five with real volume: the sample
+  # would be missing one fifth of its traffic, so this is the case the rule
+  # exists for.
+  - interval: 1m
+    input_series:
+      - series: 'kbo_rag_query_log_attempts_total'
+        values: '0+10x30'
+      - series: 'kbo_rag_query_log_success_total'
+        values: '0+8x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RagQueryLogCaptureRateLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "RAG 질의 원장 기록 성공률이 낮음"
+              description: "최근 15분 기록 시도 대비 커밋 성공률이 80%입니다. 원장이 선택적으로 비어 있으면 실사용 분포가 왜곡되므로 스키마·권한·DB 부하를 확인하세요."
+
+  # A healthy ledger: every attempt commits.
+  - interval: 1m
+    input_series:
+      - series: 'kbo_rag_query_log_attempts_total'
+        values: '0+10x30'
+      - series: 'kbo_rag_query_log_success_total'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RagQueryLogCaptureRateLow
+        exp_alerts: []
+
+  # A single failed write on an otherwise idle instance must not page: the
+  # volume guard is what separates a measurement gap from normal quiet.
+  - interval: 1m
+    input_series:
+      - series: 'kbo_rag_query_log_attempts_total'
+        values: '0x20 1x5'
+      - series: 'kbo_rag_query_log_success_total'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RagQueryLogCaptureRateLow
+        exp_alerts: []
+
+  # ── RagQueryLogCoverageGap ──────────────────────────────────────────
+  # Requests die before the recorder is reached: the ledger cannot see them.
+  - interval: 1m
+    input_series:
+      - series: 'kbo_rag_requests_total'
+        values: '0+10x30'
+      - series: 'kbo_rag_query_log_attempts_total'
+        values: '0+8x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RagQueryLogCoverageGap
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "RAG 요청 중 원장 기록에 도달하지 못한 건이 있음"
+              description: "최근 15분 rag_ask 요청이 원장 기록 시도보다 많습니다. 검색 실패로 관측 기회가 사라지고 있으므로 API 로그와 라우터 오류를 확인하세요."
+
+  # No gap: requests and attempts advance together.
+  - interval: 1m
+    input_series:
+      - series: 'kbo_rag_requests_total'
+        values: '0+10x30'
+      - series: 'kbo_rag_query_log_attempts_total'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RagQueryLogCoverageGap
+        exp_alerts: []
+
+  # ── RagQueryLogFailureBurst ─────────────────────────────────────────
+  # DB answers SELECT 1 but the audit write fails: nothing else can report it.
+  - interval: 1m
+    input_series:
+      - series: 'kbo_rag_query_log_failures_total'
+        values: '0x20 1x5'
+      - series: 'kbo_db_available'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RagQueryLogFailureBurst
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "RAG 질의 원장 기록이 실패 중 (DB 연결은 정상)"
+              description: "최근 15분간 1 건의 원장 기록이 실패했습니다. DB는 응답하므로 권한·스키마·트랜잭션 충돌을 확인하세요. 실패 구간의 질의는 원장에 남지 않습니다."
+
+  # A real DB outage belongs to KBODatabaseUnavailable, not to this rule.
+  - interval: 1m
+    input_series:
+      - series: 'kbo_rag_query_log_failures_total'
+        values: '0+1x30'
+      - series: 'kbo_db_available'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RagQueryLogFailureBurst
+        exp_alerts: []
+
+  # ── RagQueryLogSamplingDrop ─────────────────────────────────────────
+  # Sampling was reduced or the recorder was muted: the reason label is part
+  # of the alert so the operator knows which control changed.
+  - interval: 1m
+    input_series:
+      - series: 'kbo_rag_query_log_dropped_total{reason="sampled"}'
+        values: '0+1x45'
+    alert_rule_test:
+      # `for: 15m` becomes satisfied at 35m, not at 25m.
+      - eval_time: 40m
+        alertname: RagQueryLogSamplingDrop
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              reason: sampled
+            exp_annotations:
+              summary: "RAG 질의 원장이 의도적으로 표본을 줄이고 있음 (sampled)"
+              description: "최근 15분간 15 건이 기록되지 않았습니다(사유: sampled). 캡처율이 떨어진 상태에서는 traffic 판정을 신뢰할 수 없습니다."
+
+  # Default state: nothing is dropped.
+  - interval: 1m
+    input_series:
+      - series: 'kbo_rag_query_log_dropped_total{reason="sampled"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: RagQueryLogSamplingDrop
+        exp_alerts: []

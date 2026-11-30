@@ -18,6 +18,7 @@ from src.services.hybrid_retriever import HybridRetriever
 from src.services.query_router import QueryRouter, RetrievalRoute
 from src.services.rag_query_log import record_query_request
 from src.services.structured_retriever import StructuredRetriever
+from src.utils.metrics import record_rag_request
 
 if TYPE_CHECKING:
     from src.services.rag_answer_service import RagAnswerService
@@ -204,6 +205,10 @@ def _build_rag_answer(
 )
 def rag_ask(request: RagSearchRequest) -> dict[str, Any]:
     """자연어 질문에 대해 관련 지식 청크를 추출하고 답변 요약 및 소스 URL을 반환합니다."""
+    # Counted at the very top: a request that fails in retrieval must still be
+    # visible in the denominator, otherwise a selective failure looks like a
+    # quiet measurement window rather than a broken measurement.
+    record_rag_request()
     try:
         request_started = time.perf_counter()
         with get_db_session() as session:

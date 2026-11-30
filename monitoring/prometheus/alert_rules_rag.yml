@@ -1,0 +1,86 @@
+# Alerts for the L3 query-ledger measurement path.
+#
+# The ledger is append-only and best-effort: a failed or deliberately skipped
+# audit write must never change the answer the API returned. That design makes
+# the gap invisible from inside the request -- a selective write failure looks
+# exactly like low traffic. These rules read the capture counters exported by
+# `src/utils/metrics.py` so the *measurement itself* can be trusted before its
+# distribution is used to decide anything about the search stack.
+#
+# `kbo_rag_query_log_duration_seconds` is intentionally not thresholded here:
+# latency SLO work is a separate track. Its exemption lives in
+# tests/monitoring/test_crawler_alert_rules_contract.py with that reason.
+#
+# Contract tests: tests/monitoring/test_rag_alert_rules_contract.py
+# Rule-level firing tests: monitoring/prometheus/tests/rag_alert_capture_test.yml
+groups:
+  - name: kbo_rag_measurement_alerts
+    rules:
+      # success/attempts is the audit path's own success rate. It is distinct
+      # from end-to-end coverage below: a request that failed in retrieval
+      # never reaches the recorder, which is a different fault.
+      # The volume guard stops a single failed write on a quiet instance from
+      # paging; both sides use the same 15m window.
+      - alert: RagQueryLogCaptureRateLow
+        expr: |
+          (
+            sum(rate(kbo_rag_query_log_success_total[15m]))
+            /
+            sum(rate(kbo_rag_query_log_attempts_total[15m]))
+          ) < 0.95
+          and
+          sum(increase(kbo_rag_query_log_attempts_total[15m])) >= 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "RAG 질의 원장 기록 성공률이 낮음"
+          description: "최근 15분 기록 시도 대비 커밋 성공률이 {{ $value | humanizePercentage }}입니다. 원장이 선택적으로 비어 있으면 실사용 분포가 왜곡되므로 스키마·권한·DB 부하를 확인하세요."
+
+      # requests is counted at the top of rag_ask, attempts at the entry of the
+      # recorder. A persistent gap means requests died before the routing
+      # decision was recorded -- retrieval/router failures are invisible to the
+      # ledger and would silently shrink the sample.
+      - alert: RagQueryLogCoverageGap
+        expr: |
+          sum(increase(kbo_rag_requests_total[15m]))
+          >
+          sum(increase(kbo_rag_query_log_attempts_total[15m]))
+          and
+          sum(increase(kbo_rag_requests_total[15m])) >= 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "RAG 요청 중 원장 기록에 도달하지 못한 건이 있음"
+          description: "최근 15분 rag_ask 요청이 원장 기록 시도보다 많습니다. 검색 실패로 관측 기회가 사라지고 있으므로 API 로그와 라우터 오류를 확인하세요."
+
+      # Persistence errors are swallowed so the answer survives. The
+      # min(kbo_db_available) guard keeps this from double-paging during a DB
+      # outage, which `KBODatabaseUnavailable` already owns; what is left is a
+      # DB that answers SELECT 1 while the audit write still fails.
+      - alert: RagQueryLogFailureBurst
+        expr: |
+          sum(increase(kbo_rag_query_log_failures_total[15m])) > 0
+          and
+          min(kbo_db_available) == 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "RAG 질의 원장 기록이 실패 중 (DB 연결은 정상)"
+          description: "최근 15분간 {{ $value | humanize }} 건의 원장 기록이 실패했습니다. DB는 응답하므로 권한·스키마·트랜잭션 충돌을 확인하세요. 실패 구간의 질의는 원장에 남지 않습니다."
+
+      # Sampling and the enable flag are legitimate controls, but a reduced
+      # sample must not be silent: every verdict from this ledger assumes the
+      # whole API traffic was represented. Keeping `reason` as a label tells
+      # the operator whether the process was muted or only sampled.
+      - alert: RagQueryLogSamplingDrop
+        expr: |
+          sum by (reason) (increase(kbo_rag_query_log_dropped_total[15m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "RAG 질의 원장이 의도적으로 표본을 줄이고 있음 ({{ $labels.reason }})"
+          description: "최근 15분간 {{ $value | humanize }} 건이 기록되지 않았습니다(사유: {{ $labels.reason }}). 캡처율이 떨어진 상태에서는 traffic 판정을 신뢰할 수 없습니다."

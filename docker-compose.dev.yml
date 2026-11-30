@@ -127,6 +127,7 @@ services:
       - ./monitoring/prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
       - ./monitoring/prometheus/alert_rules_crawler.yml:/etc/prometheus/alert_rules_crawler.yml:ro
       - ./monitoring/prometheus/alert_rules_notifications.yml:/etc/prometheus/alert_rules_notifications.yml:ro
+      - ./monitoring/prometheus/alert_rules_rag.yml:/etc/prometheus/alert_rules_rag.yml:ro
       - prometheus-data:/prometheus
     ports:
       - "${KBO_BIND_ADDR:-127.0.0.1}:9090:9090"

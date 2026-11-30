@@ -42,6 +42,7 @@ RULE_FILES = (
     BASE_RULES,
     CRAWLER_RULES,
     PROM_DIR / "alert_rules_notifications.yml",
+    PROM_DIR / "alert_rules_rag.yml",
 )
 
 #: Prefixes owned by another contract, mapped to the test that must cover them.
@@ -137,11 +138,9 @@ UNREFERENCED_METRIC_EXEMPTIONS = {
         "in BUG-002, which had no incident at all, a rule here would page a second time for one "
         "condition -- see BH0_CONTRACTS.md BUG-001 section"
     ),
-    "kbo_rag_query_log_failures_total": (
-        "query-event logging is best-effort by contract: a failed audit write must never change the "
-        "answer the API returned. The counter exists for `kbo incidents metrics` style investigation "
-        "and for the read-only traffic report's blind spot; paging on it would alert on the "
-        "measurement, not on the RAG behaviour it measures"
+    "kbo_rag_query_log_duration_seconds": (
+        "latency SLO work is a separate track; the capture alerts read the ratio counters, and a "
+        "slow audit write is reported by the duration histogram rather than paged here"
     ),
 }
 

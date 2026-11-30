@@ -31,7 +31,12 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 PROM_DIR = ROOT / "monitoring" / "prometheus"
 FIXTURE_DIR = PROM_DIR / "tests"
-RULE_FILES = ("alert_rules.yml", "alert_rules_crawler.yml", "alert_rules_notifications.yml")
+RULE_FILES = (
+    "alert_rules.yml",
+    "alert_rules_crawler.yml",
+    "alert_rules_notifications.yml",
+    "alert_rules_rag.yml",
+)
 
 PROMTOOL = shutil.which("promtool")
 

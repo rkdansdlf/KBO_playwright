@@ -170,6 +170,36 @@ KBO_RAG_QUERY_LOG_FAILURES_TOTAL = Counter(
     "Total count of RAG query-event audit writes that failed (the answer is unaffected)",
 )
 
+#: Capture reliability for the L3 query ledger. The ledger itself is append-only
+#: and best-effort, so without these series a silent drop (disabled flag, sample
+#: rate below 1, or a write failure selective to one route) looks exactly like
+#: low traffic. ``requests`` is the true denominator and is counted at the top
+#: of ``rag_ask``; ``attempts`` counts calls that reached the recorder;
+#: ``success`` counts committed rows. The ratios are intentionally separate:
+#: success/attempts measures the audit path, requests-attempts measures calls
+#: that never reached it.
+KBO_RAG_REQUESTS_TOTAL = Counter(
+    "kbo_rag_requests_total",
+    "Total rag_ask invocations, including ones that failed before retrieval",
+)
+KBO_RAG_QUERY_LOG_ATTEMPTS_TOTAL = Counter(
+    "kbo_rag_query_log_attempts_total",
+    "Total calls that reached the query-event recorder",
+)
+KBO_RAG_QUERY_LOG_SUCCESS_TOTAL = Counter(
+    "kbo_rag_query_log_success_total",
+    "Total query-event rows committed to the L3 ledger",
+)
+KBO_RAG_QUERY_LOG_DROPPED_TOTAL = Counter(
+    "kbo_rag_query_log_dropped_total",
+    "Total query events deliberately not recorded, by reason",
+    ["reason"],
+)
+KBO_RAG_QUERY_LOG_DURATION_SECONDS = Histogram(
+    "kbo_rag_query_log_duration_seconds",
+    "Time spent writing one query-event row, including commit",
+)
+
 
 # Dead letter queue metrics: gauges are a projection of current DB state and are
 # refreshed after each worker/recovery/operator batch; counters accumulate events.
@@ -269,6 +299,31 @@ def record_notification_delivery_audit_failure() -> None:
 def record_rag_query_log_failure() -> None:
     """Record a failed query-event audit write (the API answer is preserved)."""
     KBO_RAG_QUERY_LOG_FAILURES_TOTAL.inc()
+
+
+def record_rag_request() -> None:
+    """Count one ``rag_ask`` invocation, whatever its outcome."""
+    KBO_RAG_REQUESTS_TOTAL.inc()
+
+
+def record_rag_query_log_attempt() -> None:
+    """Count one call that reached the query-event recorder."""
+    KBO_RAG_QUERY_LOG_ATTEMPTS_TOTAL.inc()
+
+
+def record_rag_query_log_success() -> None:
+    """Count one committed L3 query-event row."""
+    KBO_RAG_QUERY_LOG_SUCCESS_TOTAL.inc()
+
+
+def record_rag_query_log_drop(reason: str) -> None:
+    """Count one deliberately skipped event; ``reason`` is ``disabled`` or ``sampled``."""
+    KBO_RAG_QUERY_LOG_DROPPED_TOTAL.labels(reason=reason).inc()
+
+
+def record_rag_query_log_duration(seconds: float) -> None:
+    """Observe the wall time of one query-event write."""
+    KBO_RAG_QUERY_LOG_DURATION_SECONDS.observe(seconds)
 
 
 def record_incident_apply_failure() -> None:
