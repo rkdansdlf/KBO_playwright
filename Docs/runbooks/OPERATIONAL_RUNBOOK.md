@@ -436,9 +436,18 @@ docker compose -f docker-compose.dev.yml -f docker-compose.local.yml --profile l
 오염된다.
 
 ```powershell
-curl.exe -s -o NUL -w "health=%{http_code}`n"  http://100.108.105.65:8000/health
-curl.exe -s -o NUL -w "nokey=%{http_code}`n"   -X POST http://100.108.105.65:8000/api/v1/rag/search -H "Content-Type: application/json" -d '{\"query\":\"test\"}'
-curl.exe -s -o NUL -w "withkey=%{http_code}`n" -X POST http://100.108.105.65:8000/api/v1/rag/search -H "Content-Type: application/json" -H "X-API-Key: $key" -d '{\"query\":\"test\"}'
+# PowerShell 단일 인용 문자열은 리터럴이므로 JSON에 백슬래시를 넣지 않는다.
+# `{\"query\":...}`처럼 쓰면 curl이 역슬래시를 그대로 보내 422가 된다.
+$body = '{"query":"test"}'
+curl.exe -s -o NUL -w "health=%{http_code}`n"   http://100.108.105.65:8000/health
+curl.exe -s -o NUL -w "nokey=%{http_code}`n"    -X POST http://100.108.105.65:8000/api/v1/rag/search -H "Content-Type: application/json" -d $body
+curl.exe -s -o NUL -w "withkey=%{http_code}`n"  -X POST http://100.108.105.65:8000/api/v1/rag/search -H "Content-Type: application/json" -H "X-API-Key: $key" -d $body
+curl.exe -s -o NUL -w "live_nokey=%{http_code}`n"  http://100.108.105.65:8000/api/v1/live/circuit-status
+curl.exe -s -o NUL -w "live_withkey=%{http_code}`n" http://100.108.105.65:8000/api/v1/live/circuit-status -H "X-API-Key: $key"
 ```
 
-기대: `health=200`, `nokey=403`, `withkey=200`.
+기대: `health=200`, `nokey=403`, `withkey=200`, `live_nokey=403`, `live_withkey=200`.
+
+`live_nokey`가 200이면 **컨테이너가 아직 새 코드를 읽지 않은 것**이다(`./src`는
+바인드 마운트라 파일은 이미 최신이지만, 파이썬은 기동 시 임포트한 모듈을 다시 읽지
+않는다). `git pull` 후 `api-server`를 재기동해야 반영된다.
