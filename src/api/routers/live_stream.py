@@ -7,9 +7,10 @@ import json
 import logging
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
+from src.api.auth import get_api_key
 from src.api.circuit_breaker import AsyncCircuitBreaker
 from src.api.live_stream_dto import (
     CircuitActionResponse,
@@ -116,7 +117,14 @@ async def _handle_multi_channel_message(websocket: WebSocket, data_text: str) ->
 
 @router.websocket("/ws/live/multi")
 async def websocket_multi_game_endpoint(websocket: WebSocket) -> None:
-    """WebSocket endpoint for subscribing to multiple games simultaneously with dynamic JSON actions."""
+    """WebSocket endpoint for subscribing to multiple games simultaneously with dynamic JSON actions.
+
+    Deliberately not behind ``get_api_key``: a browser ``WebSocket`` cannot attach the
+    ``X-API-Key`` header during the handshake, so requiring it here would only block the
+    legitimate client while any non-browser caller could still set the header. The socket is
+    read-only (it pushes stream events and never mutates server state); the mutating HTTP
+    endpoints on this router are guarded instead.
+    """
     await ws_manager.connect(websocket)
     try:
         await websocket.send_json(
@@ -199,6 +207,7 @@ async def _run_simulation_task(game_id: str, req: SimulateGameRequest) -> None:
 
 @router.post(
     "/api/v1/live/{game_id}/simulate",
+    dependencies=[Depends(get_api_key)],
     summary="Trigger interactive live game simulation stream",
     description="Spawns a background simulation generating synthetic play events broadcast via WebSocket.",
 )
@@ -235,6 +244,7 @@ async def trigger_live_simulation(
 @router.get(
     "/api/v1/live/stats",
     response_model=LiveStreamStatsResponse,
+    dependencies=[Depends(get_api_key)],
     summary="Get active WebSocket stream statistics",
 )
 def get_live_stream_stats() -> LiveStreamStatsResponse:
@@ -254,6 +264,7 @@ def get_live_stream_stats() -> LiveStreamStatsResponse:
 @router.get(
     "/api/v1/live/channels",
     response_model=list[LiveChannelStatsDTO],
+    dependencies=[Depends(get_api_key)],
     summary="List all active game streaming channels and viewer counts",
 )
 def get_live_channels() -> list[LiveChannelStatsDTO]:
@@ -264,6 +275,7 @@ def get_live_channels() -> list[LiveChannelStatsDTO]:
 @router.get(
     "/api/v1/live/circuit-status",
     response_model=list[CircuitStatusDTO],
+    dependencies=[Depends(get_api_key)],
     summary="Inspect live stream circuit breaker telemetry and state",
 )
 def get_circuit_status() -> list[CircuitStatusDTO]:
@@ -274,6 +286,7 @@ def get_circuit_status() -> list[CircuitStatusDTO]:
 @router.post(
     "/api/v1/live/circuit/reset",
     response_model=CircuitActionResponse,
+    dependencies=[Depends(get_api_key)],
     summary="Manually reset circuit breaker to CLOSED state",
 )
 async def reset_circuit() -> CircuitActionResponse:
@@ -292,6 +305,7 @@ async def reset_circuit() -> CircuitActionResponse:
 @router.post(
     "/api/v1/live/circuit/trip",
     response_model=CircuitActionResponse,
+    dependencies=[Depends(get_api_key)],
     summary="Manually trip circuit breaker to OPEN state (Admin / Isolation)",
 )
 async def trip_circuit(req: ManualTripRequest | None = None) -> CircuitActionResponse:

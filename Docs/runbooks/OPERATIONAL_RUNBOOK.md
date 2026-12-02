@@ -374,3 +374,71 @@ exit 1은 실제 불일치다. **`cmd | tail`의 exit code는 `tail`의 것이�
 호스트에서는 감사가 `CONTENT_HASH_MISSING`/`INDEX_VERSION_MISSING`을 보고할 수
 있는데, 이는 불일치가 아니라 결측이다 — 같은 스크립트로 채운다
 (`--dry-run`이 기본, `--apply`가 쓰기).
+
+## 9. API 인증 계약 (`REST_API_KEY`)
+
+### 1) 동작
+
+`src/api/auth.py:get_api_key`는 `REST_API_KEY`가 **비어 있으면 통과**한다. 이는
+개발·테스트에서 키 없이 돌리기 위한 의도된 계약이고 `tests/api/test_api_pure.py`가
+고정한다. 따라서 **"키를 설정하지 않은 배포"는 무인증 배포**이며, 코드가 아니라
+환경이 결정한다.
+
+값이 있으면 `X-API-Key` 헤더를 `hmac.compare_digest`로 비교하고, 없거나 틀리면
+403을 반환한다. 헤더 이름은 `API_KEY_HEADER_NAME`으로 바꿀 수 있다.
+
+### 2) 보호 범위 (2026-12-02 실측)
+
+| 범위 | 상태 |
+|---|---|
+| `rag`·`games`·`players`·`stadiums`·`analytics`·`pipeline`·`notices`·`milestones`·`futures` | 전 엔드포인트 보호 |
+| `live_stream` HTTP 6개 (simulate, stats, channels, circuit-status, circuit/reset, circuit/trip) | 보호 |
+| `GET /health`·`GET /api/v1/health`·`GET /metrics` | 개방 (프로브·Prometheus 스크레이프, 쓰기 없음) |
+| `WS /ws/live/multi`·`WS /ws/live/{game_id}` | 개방 (아래 3항) |
+
+`live_stream`의 `POST /circuit/trip`·`POST /circuit/reset`은 전역
+`live_relay_breaker`를 조작한다. 인증이 없으면 tailnet에 닿는 누구나 **라이브 수집을
+멈추거나 보호를 우회**할 수 있었고, 2026-12-02에 닫았다.
+
+### 3) WebSocket을 왜 열어 두는가
+
+브라우저 `WebSocket` 생성자는 핸드셰이크에 `X-API-Key`를 붙일 수 없다. 소켓까지
+헤더로 막으면 정상 클라이언트만 차단되고, 비브라우저 호출자는 헤더를 계속 넣을 수
+있어 실효가 없다. 소켓은 **push 전용**이라 상태를 바꾸지 않으므로, 이 라우터의
+**상태 변경 HTTP 엔드포인트**를 막는 쪽을 택했다. 소켓에도 인증이 필요해지면
+`?api_key=` 쿼리 파라미터 방식으로 별도 구현해야 한다(헤더 재사용 불가).
+
+### 4) 회귀 방지
+
+`tests/api/test_route_auth_contract.py`가 `src/api/routers/*.py`를 AST로 훑어
+**모든 `POST`/`PUT`/`PATCH`/`DELETE`가 `get_api_key`를 요구**하는지 검사하고,
+개방된 읽기 전용 라우트는 사유와 함께 목록으로 고정한다. 새 라우터를 인증 없이
+추가하면 이 테스트가 실패한다. 라우터 단위·`app.include_router` 단위 가드도 인정하되,
+**가드가 `get_api_key`인지**까지 본다(다른 의존성으로 바꾸면 실패).
+
+### 5) 키를 설정·변경할 때
+
+```powershell
+# 값은 화면에 출력하지 않고 .env에만 쓴다
+$bytes = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$key = [Convert]::ToHexString($bytes)
+$lines = Get-Content .env
+if ($lines -match '^REST_API_KEY=') { $lines = $lines -replace '^REST_API_KEY=.*', "REST_API_KEY=$key" }
+else { $lines += "REST_API_KEY=$key" }
+$lines | Set-Content .env -Encoding utf8
+
+docker compose -f docker-compose.dev.yml -f docker-compose.local.yml --profile local-db `
+  up -d --no-deps --force-recreate api-server
+```
+
+검증은 **쓰기 없는 경로**로 한다 — `/api/v1/rag/ask`를 검증에 쓰면 측정 원장이
+오염된다.
+
+```powershell
+curl.exe -s -o NUL -w "health=%{http_code}`n"  http://100.108.105.65:8000/health
+curl.exe -s -o NUL -w "nokey=%{http_code}`n"   -X POST http://100.108.105.65:8000/api/v1/rag/search -H "Content-Type: application/json" -d '{\"query\":\"test\"}'
+curl.exe -s -o NUL -w "withkey=%{http_code}`n" -X POST http://100.108.105.65:8000/api/v1/rag/search -H "Content-Type: application/json" -H "X-API-Key: $key" -d '{\"query\":\"test\"}'
+```
+
+기대: `health=200`, `nokey=403`, `withkey=200`.

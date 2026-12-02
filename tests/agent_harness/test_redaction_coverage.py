@@ -11,7 +11,7 @@ from tools.agent_harness.evidence import EvidenceStore
 from tools.agent_harness.permissions import PermissionPolicy
 from tools.agent_harness.registry import project_root
 
-SECRET_SUFFIXES = ("_PASSWORD", "_SECRET", "_TOKEN", "_API_KEY", "_DSN", "_DB_URL")
+SECRET_SUFFIXES = ("_PASSWORD", "_SECRET", "_TOKEN", "_API_KEY", "_DSN", "_DB_URL", "_HMAC_KEY")
 SECRET_EXACT_NAMES = {"DATABASE_URL", "KBO_USER_ID", "KBO_USER_PWD", "SLACK_WEBHOOK_URL"}
 
 
