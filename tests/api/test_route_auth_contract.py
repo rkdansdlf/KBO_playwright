@@ -17,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 ROUTERS_DIR = Path("src/api/routers")
+API_DIR = Path("src/api")
 APP_FILE = Path("src/api/app.py")
 
 MUTATING_METHODS = frozenset({"post", "put", "patch", "delete"})
@@ -43,6 +44,32 @@ class Route:
     method: str
     path: str
     guarded: bool
+
+
+ROUTE_DECORATOR_NAMES = frozenset({"get", "post", "put", "patch", "delete", "websocket", "api_route"})
+
+
+def _route_decorators_outside_routers() -> list[str]:
+    """Routes attached straight to the app would be invisible to the router scan.
+
+    ``app.py`` is the only place that could do it today, and it does not; this guard exists so a
+    later ``@app.post("/admin/...")`` cannot slip past every assertion above.
+    """
+    offenders: list[str] = []
+    for path in sorted(API_DIR.rglob("*.py")):
+        if ROUTERS_DIR in path.parents:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for decorator in node.decorator_list:
+                if not isinstance(decorator, ast.Call):
+                    continue
+                func = decorator.func
+                if isinstance(func, ast.Attribute) and func.attr in ROUTE_DECORATOR_NAMES:
+                    offenders.append(f"{path}:{node.name}")
+    return offenders
 
 
 def _mentions_api_key(node: ast.AST) -> bool:
@@ -118,6 +145,12 @@ def test_the_scan_finds_the_routers() -> None:
     routes = _collect_routes()
     assert len(routes) >= 40, f"only {len(routes)} routes parsed"
     assert {route.module for route in routes} >= {"rag", "live_stream", "games", "health"}
+
+
+def test_every_route_is_declared_inside_the_routers_directory() -> None:
+    """The router scan is only exhaustive if nothing attaches routes to the app directly."""
+    offenders = _route_decorators_outside_routers()
+    assert offenders == [], f"routes declared outside {ROUTERS_DIR}: {offenders}"
 
 
 def test_every_state_changing_route_requires_the_api_key() -> None:
