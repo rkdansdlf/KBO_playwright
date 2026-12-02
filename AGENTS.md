@@ -206,6 +206,7 @@ These modules are operational or diagnostic entrypoints that are less frequently
   - `CRAWL_EVIDENCE_DIR` — evidence root for content-addressed artifacts; replay rejects any stored path outside it (default `data/crawl_evidence`). A wrong root surfaces as `success=false` for every snapshot, **not** as drift.
   - Stale thresholds: `DLQ_STALE_RETRYING_SECONDS` (1800), `DLQ_RUN_STALE_SECONDS` (3600). Snapshot drift gate: `SNAPSHOT_DRIFT_SAMPLE_LIMIT` (100), `SNAPSHOT_DRIFT_MAX` (0), `SNAPSHOT_DRIFT_FAIL_MAX` (5).
 - Operational procedures for these commands live in `Docs/runbooks/DATA_RELIABILITY.md`.
+- **`REST_API_KEY` is the API auth switch, and it is off when unset.** `src/api/auth.py:get_api_key` passes through an empty value on purpose (dev/test ergonomics, pinned by `tests/api/test_api_pure.py`), so **an unset key is an unauthenticated deployment** — the environment decides, not the code. `tests/api/test_route_auth_contract.py` enforces the other half: every `POST`/`PUT`/`PATCH`/`DELETE` route under `src/api/routers/` must depend on `get_api_key`, and the read-only openings (`/health`, `/api/v1/health`, `/metrics`, the two push-only WebSockets) are listed with their reasons. Contract and procedure: `Docs/runbooks/OPERATIONAL_RUNBOOK.md` §9.
 
 ## Concurrency & Scheduling
 - Automated tasks (`scripts/scheduler.py`) use a **3-stage locking mechanism** to prevent concurrent execution conflicts:
