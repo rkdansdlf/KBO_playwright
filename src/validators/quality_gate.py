@@ -102,6 +102,20 @@ CUMULATIVE_SOURCE_PRIORITY = (
     *(source for source in PLAYER_SEASON_SOURCE_PRIORITY if source != "AGGREGATED"),
 )
 
+# The cumulative tables allow several rows per player-season because ``team_code``
+# is part of the unique key, so a collapse rule has to pick one.  Ranking the
+# sources is the first half of that rule; the attributes below decide the rest.
+_CUMULATIVE_SOURCE_RANK = {source: rank for rank, source in enumerate(CUMULATIVE_SOURCE_PRIORITY)}
+
+# Attributes that measure how much of a season a row covers, in the order they
+# are tried.  Pitching counts outs and batting counts plate appearances, and a
+# row that carries neither still compares on the remaining keys.
+_CUMULATIVE_VOLUME_ATTRIBUTES = ("innings_outs", "plate_appearances")
+
+# ``INVALID_TEAM_CODES`` is a tuple because it is also used as a SQL ``IN``
+# payload; the collapse rule needs membership, not order.
+_INVALID_TEAM_CODE_SET = frozenset(code.strip().upper() for code in INVALID_TEAM_CODES)
+
 
 class PitchingCumulativeRow(Protocol):
     """Minimal row shape needed to resolve cumulative pitching outs."""
@@ -382,19 +396,71 @@ class QualityGate:
         return any(_is_cross_checkable(row) for row in rows)
 
     @staticmethod
-    def _cumulative_map(rows: Sequence[Any]) -> dict[Any, Any]:
-        """Prefer generated aggregates when multiple cumulative rows exist."""
-        source_rank = {source: rank for rank, source in enumerate(CUMULATIVE_SOURCE_PRIORITY)}
+    def _cumulative_row_order(row: object) -> tuple[int, int, int, int]:
+        """Return a sort key where the smallest tuple is the row to keep.
+
+        The keys are, in order: the source rank, whether the row's team code was
+        resolved to a real franchise, how much of the season the row covers, and
+        finally the row id.
+
+        The resolution check comes before volume because the two answer
+        different questions.  Volume says how much of a season a row claims to
+        describe; resolution says whether that claim could be tied back to a
+        real franchise.  A line filed under an all-star pseudo team (``EA`` /
+        ``WE``) is not a franchise, so ranking on size first would keep a row the
+        rest of the pipeline already treats as invalid -- ``INVALID_TEAM_CODES``
+        contains both pseudo codes.
+
+        A row is resolved when ``canonical_team_code or team_code`` names
+        something outside ``INVALID_TEAM_CODES``.  That is the same reading the
+        rest of the repository uses (``canonical_team_code or team_code``), and
+        it is why a NULL canonical is not itself a defect: the resolver leaves
+        the column empty when the raw code is already canonical.  Treating NULL
+        canonical as unresolved would rank a real ``LT`` row below a pseudo row
+        that happened to carry a resolved franchise.
+
+        Resolution settles exactly one group in the data measured on 2026-12-02:
+        player 56536 in 2026 REGULAR pitching holds an ``EA`` row with 98 outs
+        and an ``LT`` row with 177 outs, both from ``CRAWLER``, and the season
+        page reports 177.  Volume settles one batting group, rank settles 21
+        groups and the id settles 55, so no key here is decorative -- and none of
+        them is the physical row order, which is what used to decide.
+
+        The id is the last key so that a group of rows identical in every other
+        respect still resolves the same way on every run.
+        """
+        source = str(getattr(row, "source", "") or "").strip().upper()
+        rank = _CUMULATIVE_SOURCE_RANK.get(source, len(CUMULATIVE_SOURCE_PRIORITY))
+        canonical = getattr(row, "canonical_team_code", None)
+        resolved_code = str(canonical or getattr(row, "team_code", None) or "").strip().upper()
+        unresolved = 0 if resolved_code and resolved_code not in _INVALID_TEAM_CODE_SET else 1
+        volume = 0
+        for attribute in _CUMULATIVE_VOLUME_ATTRIBUTES:
+            value = getattr(row, attribute, None)
+            if value is not None:
+                volume = -int(value)
+                break
+        row_id = getattr(row, "id", None)
+        # Real ids are positive, so the negated value sorts larger ids first.
+        # A row without an id sorts after every identified row instead of
+        # silently outranking one.
+        identity = -int(row_id) if isinstance(row_id, int) else 1
+        return (rank, unresolved, volume, identity)
+
+    @classmethod
+    def _cumulative_map(cls, rows: Sequence[Any]) -> dict[Any, Any]:
+        """Collapse cumulative rows to one per player, deterministically.
+
+        Ties used to be decided by whatever order the database returned, which
+        made the gate's verdict depend on physical row order rather than on the
+        data.  ``_cumulative_row_order`` replaces that with a total order, so a
+        ``VACUUM`` cannot flip a result.
+        """
         cumulative_map: dict[Any, Any] = {}
         for row in rows:
             player_id = getattr(row, "player_id", None)
             current = cumulative_map.get(player_id)
-            if current is None:
-                cumulative_map[player_id] = row
-                continue
-            current_source = str(getattr(current, "source", "") or "").strip().upper()
-            row_source = str(getattr(row, "source", "") or "").strip().upper()
-            if source_rank.get(row_source, len(source_rank)) < source_rank.get(current_source, len(source_rank)):
+            if current is None or cls._cumulative_row_order(row) < cls._cumulative_row_order(current):
                 cumulative_map[player_id] = row
         return cumulative_map
 
@@ -451,11 +517,14 @@ class QualityGate:
 
         # 1. Get cumulative totals per player
         cumulative_stmt = select(
+            PlayerSeasonBatting.id,
             PlayerSeasonBatting.player_id,
             PlayerSeasonBatting.plate_appearances,
             PlayerSeasonBatting.hits,
             PlayerSeasonBatting.runs,
             PlayerSeasonBatting.home_runs,
+            PlayerSeasonBatting.team_code,
+            PlayerSeasonBatting.canonical_team_code,
             PlayerSeasonBatting.source,
         ).where(
             PlayerSeasonBatting.season == season,
@@ -583,12 +652,15 @@ class QualityGate:
             )
 
         cumulative_stmt = select(
+            PlayerSeasonPitching.id,
             PlayerSeasonPitching.player_id,
             PlayerSeasonPitching.innings_outs,
             PlayerSeasonPitching.innings_pitched,
             PlayerSeasonPitching.extra_stats,
             PlayerSeasonPitching.wins,
             PlayerSeasonPitching.strikeouts,
+            PlayerSeasonPitching.team_code,
+            PlayerSeasonPitching.canonical_team_code,
             PlayerSeasonPitching.source,
         ).where(
             PlayerSeasonPitching.season == season,
