@@ -1,0 +1,242 @@
+# 2026-12 데이터 수리 기록 — 승인된 5단계와 남은 결함
+
+작성: 2026-12-04 · 대상 DB: `bega_prod` (PostgreSQL 16.16, `bega_prod_user`)
+
+이 문서는 승인된 우선순위 5단계의 **실행 결과**와, 그 과정에서 드러난 **미수정 기존 결함**을
+분리해 기록한다. 수리한 것과 발견만 한 것을 섞지 않는 것이 이 문서의 목적이다.
+
+전역 자동 교정은 사용하지 않았다 — `DAILY_AUTO_REMEDIATION=0`, baseline 갱신 없음
+(`--write-baseline` 미실행).
+
+---
+
+## 1. 요약
+
+| # | 항목 | 결과 | 검증 |
+|---|------|------|------|
+| ① | NULL `player_id` 134행 | **해소** — 121 + 13 | 별도 연결: 2026 NULL = 0 |
+| ② | 미해결 투수 4명 13행 | **해소** — `resolve_null_player_ids_conservative` | 별도 연결: pitching NULL = 0 |
+| ③ | KS 2경기 상태 | **해소** — `UNRESOLVED_MISSING → CANCELLED` | 별도 연결: DB 전체 `UNRESOLVED_MISSING` = 0 |
+| ④ | KS 투구 누적 누락 | **해소** — 25행 / 276아웃 | 별도 연결: 게임 레벨과 diff 0 |
+| ⑤ | EA/WE 유령 행 | **보고만** — 삭제 없음 | 판정 CSV 42행 |
+
+모든 단계는 **백업 → 쓰기 → 별도 연결에서 검증** 순서로 닫았다.
+
+---
+
+## 2. 단계별 상세
+
+### ① NULL `player_id` 134행
+
+백업 `data/repair_backups/null_pid_*_20261202T165215.csv` (134행) →
+`scripts.maintenance.backfill_player_ids --year 2026` → `Resolved 121 | Failed 13 | Skipped 0`.
+
+대상은 5개 KS 경기의 세 테이블이었다: `game_batting_stats` 52 · `game_pitching_stats` 30 ·
+`game_lineups` 52.
+
+### ② 미해결 투수 4명 13행
+
+`backfill_player_ids`가 121/134에서 멈춘 이유는 그것이 `data/player_id_overrides.csv`를
+**읽지 않기** 때문이다. 그 CSV를 읽는 도구는 `resolve_null_player_ids_conservative`와
+`review_exact_candidates` 둘뿐이므로, ②는 전자로 처리했다.
+
+백업 `data/repair_backups/null_pid_pitching_pre_apply_20261202T165545.csv` (13행) →
+dry-run `resolved_groups=4 unresolved_groups=0 updated_rows=13` 확인 →
+`--years 2026 --tables game_pitching_stats --apply` → 동일 결과.
+
+| 선수 | 팀 | `player_id` | 행 | 경로 |
+|------|----|------------|----|------|
+| 김정운 | KT | 53029 | 4 | overrides CSV |
+| 김태훈 | SS | 62360 | 4 | `existing_game_group` |
+| 이승민 | SS | 50464 | 3 | overrides CSV |
+| 장찬희 | SS | 56460 | 2 | overrides CSV |
+
+검증(별도 연결): 2026 `game_batting_stats` / `game_pitching_stats` / `game_lineups`
+NULL `player_id` **각 0**.
+
+### ③ KS 미개최 2경기
+
+`20261110SSKT0` · `20261111SSKT0`. 2026 KS는 11-08 종료(SS 4-1)되어 11-10/11-11은
+개최되지 않았으나 `UNRESOLVED_MISSING`으로 남아 있었다.
+
+목표 상태를 `CANCELLED`로 정한 근거는 **동일 시즌 포스트시즌 선례 6건**이다
+(`UNRESOLVED_MISSING -> CANCELLED` / `refresh_game_status` / conf 1.0 — 예: 감사 행
+id=9080 `20261028SSHT0`, id=9102 `20261031HTSS0`). 선례 6건 모두
+`home_score=NULL, away_score=NULL, lifecycle=NULL`이다.
+
+백업 `data/repair_backups/ks_unplayed_games_pre_20261203T145131.csv` (2행) →
+dry-run에서 두 건 모두 `UNRESOLVED_MISSING → CANCELLED` 1건·skip 0 확인 →
+`refresh_game_status_for_date`로 적용.
+
+검증(별도 연결): 두 경기 `CANCELLED`, score/lifecycle NULL, 감사 행
+id=23630/23631 (reason `refresh:20261110` / `refresh:20261111`, conf 1.0).
+**DB 전체 `UNRESOLVED_MISSING` = 0건.**
+
+2026 포스트시즌 최종 분포:
+
+| 단계 | CANCELLED | COMPLETED |
+|------|-----------|-----------|
+| 와일드카드 | 1 | 1 |
+| 준플레이오프 | 2 | 3 |
+| 플레이오프 | 3 | 6 |
+| 한국시리즈 | 2 | 5 |
+
+### ④ KS 투구 누적
+
+`aggregate_pitching_season_bulk`는 KS 25명 / 276아웃을 **정상 산출**했다. 즉 집계 결함이
+아니라 **저장 누락**이었다.
+
+`python3 -m src.cli.calc.recalc_season_stats --year 2026 --series korean_series --type pitching --save`
+→ 25건 저장.
+
+검증(별도 연결): `player_season_pitching` 2026 `KOREAN_SERIES KBO1 MANUAL_RECALC`
+rows=25 outs=276. 게임 레벨(`season_id=314`) 54행 / 276아웃과 **diff 0**.
+KS 행의 NULL `team_code` / `player_id` 0.
+
+`REGULAR` CRAWLER 360행 / 40,188아웃은 저장 전과 동일하다 — 충돌 키
+`(player_id, season, league, level, team_code)`에 `league`가 포함되므로 정규시즌에
+영향이 없다.
+
+### ⑤ EA/WE 유령 행 — **삭제하지 않았다**
+
+판정 CSV: `data/repair_backups/ea_we_adjudication_20261202.csv` (42행,
+sha256 `0f3d9729c847e537…`).
+
+| 판정 | 행 |
+|------|----|
+| `all_star_line` | 25 |
+| `real_franchise_line` | 9 |
+| `stub` | 5 |
+| `unverifiable_no_game_evidence` | 2 |
+| `partial_duplicate` | 1 |
+
+**삭제하지 않은 이유**: `all_star_line` 25행은 근본 원인의 *증상*이고, 증상을 지우면
+원인이 보이지 않는다. 아래가 원인이다.
+
+**근본 원인 — 올스타전이 정규시즌으로 저장됐다.** `EA`/`WE`는 올스타전 팀 코드인데,
+2010~2023년 올스타전 12경기가 `kbo_seasons.league_type_code = 0`(정규시즌)으로
+기록돼 있다.
+
+| 시즌 | `season_id` | `league_type_code` | 경기 수 |
+|------|-------------|--------------------|---------|
+| 2010–2019 | 169,175,181,187,193,199,205,211,217,223 | 0 (정규시즌) | 각 1 |
+| 2022–2023 | 241, 247 | 0 (정규시즌) | 각 1 |
+| 2026 | 313 | 4 (플레이오프) | 1 |
+
+따라서 `EA`/`WE` 누적 행이 `REGULAR`/`FUTURES` 시즌 테이블에 섞이는 것은 데이터가
+틀린 것이 아니라 **시즌 분류가 틀린 것**이다. 올스타전은
+`SEASON_TYPE_TO_LEAGUE_NAME`에만 있고 `SEASON_TYPE_TO_LEAGUE_CODE`에 코드가 없어
+자동 복구 대상이 아니다(2026-10-27 기록과 동일한 잔여).
+
+---
+
+## 3. 이번 세션에서 발견한 기존 결함 (미수정 — 승인 대기)
+
+아래는 **제 쓰기와 무관함을 실측으로 확인한** 항목이다. 수정은 승인 후 진행한다.
+
+### 3.1 `player_season_batting`에 `walks`/`hbp`가 NULL인 행이 쓰인다 (신규)
+
+회귀 팩 `--year 2026`에서 `unreconciled_pa`가 4 → 7로 늘었는데, **제 쓰기 때문이 아니다.**
+
+- 문제 3행은 `created_at = 2026-12-02 15:07:20`, `updated_at = 15:15:21`.
+- 제 첫 쓰기는 **16:52:15**(① 백업 타임스탬프)이고, ①/②/③/④는
+  `game_batting_stats` · `game_pitching_stats` · `game_lineups` · `game` ·
+  `player_season_pitching`만 쓴다. `player_season_batting`에는 **한 행도 쓰지 않았다.**
+- 3행은 **생성(create)** 이지 갱신이 아니다 — 제 도구가 만들 수 없는 행이다.
+
+| id | `player_id` | 팀 | PA | AB | walks | hbp | diff |
+|----|------------|----|----|----|-------|-----|------|
+| 540525 | 52605 | KIA | 593 | 496 | **NULL** | **NULL** | +92 |
+| 540653 | 50820 | SSG | 332 | 298 | **NULL** | **NULL** | +32 |
+| 540658 | 50854 | SSG | 578 | 519 | **NULL** | **NULL** | +50 |
+
+잠재 2행(PA=0이라 위반은 아님): 540551, 540557.
+
+**결함의 형태**: PA·AB·SH·SF는 채우면서 `walks`·`hbp`를 NULL로 남긴다. 회귀 팩은
+`COALESCE(...,0)`으로 읽으므로 NULL이 0이 되어 PA와 92~50만큼 벌어진다.
+즉 **원천에서 값을 못 읽은 것이 아니라 쓰기 경로가 두 컬럼을 빠뜨린 것**으로 보이며,
+`CRAWLER` 345행 중 6행(1.7%)이 이 상태다.
+
+### 3.2 `Team Pitching: FAILED` — 누적 선수 행이 팀 행보다 1,960아웃 많다
+
+**부모 커밋(`10d03d5b^`)을 임시 worktree로 체크아웃해 같은 DB에 게이트를 실행**해
+확인했다: 부모는 `Pitching: FAILED`(56536 mismatch), HEAD는 `Pitching: PASSED`.
+HEAD의 `Team Pitching: FAILED`는 **부모와 상세까지 완전 동일**하다 — 제 커밋·쓰기와
+무관한 기존 결함이다.
+
+원인은 **선수 신원 이중화**다. 선수 시즌 크롤(2026-08-06 일괄)과 경기 크롤이 같은
+이름을 서로 다른 `player_id`로 해석했다.
+
+- 2026 `REGULAR` `CRAWLER` 투구 63행 / **1,808아웃**이 게임 레벨 근거가 **0**이다.
+- 그중 **57행**은 같은 이름의 **다른 `player_id`가 게임 기록을 갖고 있다.**
+
+| 선수 | 유령 `player_id` | 유령 아웃 | 실제 `player_id` | 실제 아웃 |
+|------|-----------------|-----------|------------------|-----------|
+| 왕옌청 | 900022 | 148 | 56719 | 401 |
+| 김진욱 | 237 | 141 | 51516 | 433 |
+| 김건우 | 293 | 138 | 51867 | 398 |
+| 테일러 | 71339 | 113 | 56966 | 373 |
+| 타케다 | 900037 | 100 | 56823 | 295 |
+| 장찬희 | 900042 | 79 | 56460 | 228 |
+| 양현종 | 55370 | 116 | 77637 | 374 |
+
+`validate_season_team_pitching`은 `_cumulative_map`을 쓰지 않고 `_player_source_filter`
+(PER_KEY)만 쓰며, 그 파티션에 팀 코드가 들어가므로 **같은 선수의 두 신원이 모두
+계상**된다. 팀 행은 게임 레벨 38,297아웃과 일치하고, 선수 누적 합계가 그것을 1,960아웃
+초과한다.
+
+이 결함은 ⑤의 EA/WE와 **같은 종류**다 — 시즌 테이블에 게임 레벨 근거가 없는 행이
+있고, 검증기가 그 행을 배제하지 않는다.
+
+### 3.3 그 밖의 미수정 항목
+
+| 항목 | 실측 |
+|------|------|
+| `unaccounted_pa` 7건 | 전부 `diff=+1`, PLAYOFF 4 + KS 3, `updated_at` 10-29~11-04. 희생 1건 누락 형태 |
+| `unreconciled_pa` 기존 4건 | 538656/538658(PLAYOFF, −1), 487460/487586(REGULAR, −1) — SF off-by-one |
+| `Team Batting: FAILED` | `gdp=0` |
+| stale PLAYOFF 누적 | 26행 중 PA 불일치 11 / G 불일치 7, `updated_at` 10-29~10-30인데 마지막 PO 경기는 11-01 |
+| `20260830LGLT0` 혼합 집계 | 노게임(CANCELLED)인데 볼넷만 누적 포함, PA/AB/G 제외 |
+| 김태훈 `65040` | 우익수 라벨, 투구 0행인데 누적 64아웃 |
+| 2026 이외 NULL `player_id` | `game_pitching_stats` 37행 |
+| `player_basic.position` | 라벨 오표기 다수(신뢰 불가) |
+
+---
+
+## 4. 검증 명령
+
+```bash
+# ①/② NULL player_id (3개 검사가 pass여야 한다)
+venv/bin/python -m src.cli.data_quality_regression_pack --year 2026 --require-schema --json
+
+# ③ 미개최 경기
+#   UNRESOLVED_MISSING = 0
+# ④ KS 투구 누적
+#   player_season_pitching 2026 KOREAN_SERIES = 25행 / 276아웃, 게임 레벨과 diff 0
+```
+
+`--year 2026` 스코프에서 `unaccounted_pa=7` · `unreconciled_pa=7`은 **3.1의 신규 3행 +
+기존 4행**이며, `unreconciled_pa`의 4→7 변화는 3.1로 설명된다.
+
+---
+
+## 5. 승인 대기
+
+쓰기가 필요한 항목만 나열한다. ⑤(EA/WE)는 **삭제가 승인되지 않았으므로** 여기 없다.
+
+1. **3.1** `player_season_batting`의 NULL `walks`/`hbp` 6행 — 쓰기 경로 수정 + 백필.
+   원천 게임 레벨에서 유도할 수 있는지 먼저 확인해야 한다(지어내면 안 된다).
+2. **3.2** 유령 `player_id` 57행 — 신원 통합은 되돌리기 어려우므로 별도 판정 필요.
+   최소한 검증기가 게임 레벨 근거 없는 누적 행을 배제하도록 고치는 것이 선행 조건이다.
+3. **3.3** stale PLAYOFF 누적 26행 재계산.
+
+---
+
+## 6. 관련 파일
+
+- `src/validators/quality_gate.py` — `_cumulative_row_order` 399, `_cumulative_map` 451,
+  `_player_source_filter` 313, `validate_season_team_pitching` 921
+- `src/repositories/game_status.py` — `refresh_game_status_for_date` 446 (③ 경로)
+- `src/cli/calc/recalc_season_stats.py` — `_series_list` 16, `--series/--type/--save` (④ 경로)
+- `scripts/maintenance/resolve_null_player_ids_conservative.py` — overrides CSV를 읽는 도구 (② 경로)
+- `src/validators/data_quality_regression_pack.py` — `unaccounted_pa` / `unreconciled_pa`
