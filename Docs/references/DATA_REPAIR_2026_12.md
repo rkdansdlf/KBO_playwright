@@ -154,8 +154,74 @@ sha256 `0f3d9729c847e537…`).
 
 **결함의 형태**: PA·AB·SH·SF는 채우면서 `walks`·`hbp`를 NULL로 남긴다. 회귀 팩은
 `COALESCE(...,0)`으로 읽으므로 NULL이 0이 되어 PA와 92~50만큼 벌어진다.
-즉 **원천에서 값을 못 읽은 것이 아니라 쓰기 경로가 두 컬럼을 빠뜨린 것**으로 보이며,
-`CRAWLER` 345행 중 6행(1.7%)이 이 상태다.
+`CRAWLER` 346행 중 6행이 이 상태다.
+
+#### 3.1.1 쓰기 경로 — 확정
+
+원천에서 값을 못 읽은 것이 아니다. **정규시즌 타자 크롤이 basic2 테이블을 병합하지
+않은 채 저장한다.** 게임 레벨에는 여섯 명 모두 BB·HBP·SO가 있다(예: 52605
+BB=85 HBP=7 SO=103).
+
+정규시즌 테이블은 컬럼이 둘로 갈려 있고, 두 레이아웃은 **겹치는 컬럼이 하나도 없다**:
+
+| 레이아웃 | 주는 컬럼 |
+|----------|-----------|
+| basic1 (`_build_batting_data` 241–260) | `games` `plate_appearances` `at_bats` `runs` `hits` `doubles` `triples` `home_runs` `total_bases` `rbi` `sacrifice_hits` `sacrifice_flies` |
+| basic2 (219–240) | `walks` `intentional_walks` `hbp` `strikeouts` `gdp` `slg` `obp` `ops` |
+
+두 레이아웃을 합치는 곳은 `_merge_basic2_data` **하나뿐**이고, 호출은 한 군데다:
+
+```python
+# player_batting_all_series_crawler.py:1410
+if ctx.series_key == "regular" and ctx.all_players_data and not ctx.preserve_team_splits:
+    ctx.all_players_data = _merge_basic2_data(...)
+```
+
+그런데 `preserve_team_splits`는 요청값이 아니라 **`by_team`과 OR**이다:
+
+```python
+# player_batting_all_series_crawler.py:1457
+preserve_team_splits = request.preserve_team_splits or by_team
+```
+
+즉 `by_team=True`이면 basic2 병합이 **통째로 건너뛰어진다**. 그런데 `by_team`의
+기본값이 `True`다 — 데이터클래스(1310), `crawl_all_series`(1582), CLI
+`--by-team`(약 1638, `default=True`) 모두.
+
+회귀 지점은 **`c7bba3df` (2026-10-28)** 다. 이 커밋이 `by_team: bool = False`를
+`True`로 바꿨다(`or by_team` 자체는 `8b1704a4`, 2026-07-23에 들어왔으나 그때는
+기본값이 `False`여서 무해했다).
+
+실측이 이 타임라인과 정확히 일치한다:
+
+| 생성 시점 | `REGULAR` `CRAWLER` 행 | `walks` NULL |
+|-----------|------------------------|--------------|
+| `c7bba3df` 이전 | 341 | 1 (0.3%) |
+| `c7bba3df` 이후 | 5 | **5 (100%)** |
+
+비정규시즌은 이 결함이 없다 — `_build_batting_data`의 마지막 분기(262–284)가
+단일 테이블에서 `walks`를 cell(14)로 읽으므로, 회귀 이후 생성된 `PLAYOFF` 31행 ·
+`KOREAN_SERIES` 33행은 NULL이 0이다. **결함은 `series_key == "regular"`에만 있다.**
+
+**왜 5행만인가**: `_excluded_update_dict`가 `coalesce(excluded, existing)`이므로
+갱신은 NULL로 덮어쓰지 못한다. 따라서 기존 행은 값을 유지하고 **새로 생성되는
+행만** NULL이 된다. 대량 삭제가 아니라 **느린 누수**다 — 새 선수·새 팀 분할마다
+한 행씩 늘어난다.
+
+**함께 드러난 중복**: 12-02에 생성된 5행은 전부 기존 행의 **팀 코드 이중화**다.
+충돌 키 `(player_id, season, league, level, team_code)`에 `team_code`가 들어 있어,
+기존 행이 옛 프랜차이즈 코드(`HT`·`SK`)로 남아 있는 동안 크롤이 현재 코드
+(`KIA`·`SSG`)로 새 행을 만든다. 2026 `REGULAR`에 이런 이중화가 **11명**
+(404행 / 393명) 있다. 이 5행은 `canonical_team_code`도 NULL인데, 저장소의
+`_batting_row`는 그 컬럼을 아예 쓰지 않는다 — 기존 행의 `canonical_team_code`는
+별도 백필이 채운 값이다.
+
+**수정 방향(미적용)**: 게이트를 없애는 것만으로는 부족하다. `_merge_basic2_data`가
+`player_id`만으로 dict를 만들기 때문에(1257), 팀 분할이 켜져 있으면 같은 선수의
+행 하나만 병합되고 나머지는 그대로 NULL이 된다. 올바른 순서는
+① 병합 키를 `(player_id, team_code)`로 바꾸고 ② 그 다음 게이트를 제거하는 것이다.
+basic2 행도 `team_code`를 들고 있으므로(`_build_batting_data` 223) 두 단계 모두
+가능하다. 데이터 백필은 그 뒤에 별도로 한다.
 
 ### 3.2 `Team Pitching: FAILED` — 누적 선수 행이 팀 행보다 1,960아웃 많다
 
@@ -224,8 +290,9 @@ venv/bin/python -m src.cli.data_quality_regression_pack --year 2026 --require-sc
 
 쓰기가 필요한 항목만 나열한다. ⑤(EA/WE)는 **삭제가 승인되지 않았으므로** 여기 없다.
 
-1. **3.1** `player_season_batting`의 NULL `walks`/`hbp` 6행 — 쓰기 경로 수정 + 백필.
-   원천 게임 레벨에서 유도할 수 있는지 먼저 확인해야 한다(지어내면 안 된다).
+1. **3.1** 정규시즌 타자 크롤의 basic2 병합 복구 — 코드 2단계(병합 키 → 게이트 제거),
+   그 다음 NULL 6행 백필. 원천은 게임 레벨에 있으므로(3.1.1) 지어내지 않고 채울 수
+   있으나, **크롤을 먼저 고치지 않으면 다음 실행이 같은 행을 또 만든다.**
 2. **3.2** 유령 `player_id` 57행 — 신원 통합은 되돌리기 어려우므로 별도 판정 필요.
    최소한 검증기가 게임 레벨 근거 없는 누적 행을 배제하도록 고치는 것이 선행 조건이다.
 3. **3.3** stale PLAYOFF 누적 26행 재계산.
