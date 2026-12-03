@@ -24,7 +24,7 @@ def test_aggregate_pitching_season_decisions(tmp_path):
     SessionLocal = sessionmaker(bind=engine)
 
     with SessionLocal() as session:
-        season = KboSeason(season_id=1, season_year=2025, league_type_code=1, league_type_name="KBO 정규시즌")
+        season = KboSeason(season_id=1, season_year=2025, league_type_code=0, league_type_name="정규시즌")
         session.add(season)
 
         g1 = Game(game_id="20250401OBWO0", season_id=1, game_date=dt.date(2025, 4, 1))
@@ -236,6 +236,73 @@ class TestGetLeagueNamePattern:
 
     def test_empty_string(self):
         assert SeasonStatAggregator._get_league_name_pattern("") == ""
+
+
+class TestSeriesFilterIsExactMatch:
+    """`LIKE '%플레이오프%'`가 `준플레이오프`까지 잡던 회귀(2026 PLAYOFF 오염) 방지.
+
+    시리즈 필터는 반드시 league_type_name **정확 일치**여야 한다. 부분 문자열
+    매칭은 '플레이오프' ⊂ '준플레이오프' 충돌로 준PO 경기/선수가 PO 누적에 섞인다.
+    """
+
+    def _setup_two_series(self, session):
+        _add_season(session, season_id=1, league_type_name="플레이오프")
+        _add_season(session, season_id=2, league_type_name="준플레이오프")
+        _add_game(session, game_id="20251025HTSS0", season_id=1)
+        _add_game(session, game_id="20251017LGHT0", season_id=2)
+        _add_player(session, player_id=10001, name="김테스트")
+        _add_batting_stat(session, game_id="20251025HTSS0", player_id=10001, player_name="김테스트", hits=3)
+        _add_batting_stat(session, game_id="20251017LGHT0", player_id=10001, player_name="김테스트", hits=9)
+        _add_pitching_stat(session, game_id="20251025HTSS0", player_id=20001, player_name="투수A", strikeouts=5)
+        _add_pitching_stat(session, game_id="20251017LGHT0", player_id=20001, player_name="투수A", strikeouts=11)
+
+    def test_playoff_bulk_excludes_semi_playoff(self, tmp_path):
+        SessionLocal = _create_session(tmp_path)
+        with SessionLocal() as session:
+            self._setup_two_series(session)
+            results = SeasonStatAggregator.aggregate_batting_season_bulk(session, year=2025, series="playoff")
+            assert len(results) == 1
+            assert results[0]["hits"] == 3
+
+    def test_semi_playoff_bulk_excludes_playoff(self, tmp_path):
+        SessionLocal = _create_session(tmp_path)
+        with SessionLocal() as session:
+            self._setup_two_series(session)
+            results = SeasonStatAggregator.aggregate_batting_season_bulk(session, year=2025, series="semi_playoff")
+            assert len(results) == 1
+            assert results[0]["hits"] == 9
+
+    def test_playoff_single_excludes_semi_playoff(self, tmp_path):
+        SessionLocal = _create_session(tmp_path)
+        with SessionLocal() as session:
+            self._setup_two_series(session)
+            result = SeasonStatAggregator.aggregate_batting_season(
+                session, player_id=10001, year=2025, series="playoff"
+            )
+            assert result is not None
+            assert result["hits"] == 3
+
+    def test_playoff_pitching_bulk_excludes_semi_playoff(self, tmp_path):
+        SessionLocal = _create_session(tmp_path)
+        with SessionLocal() as session:
+            self._setup_two_series(session)
+            results = SeasonStatAggregator.aggregate_pitching_season_bulk(session, year=2025, series="playoff")
+            assert len(results) == 1
+            assert results[0]["strikeouts"] == 5
+
+    def test_semi_playoff_pitching_bulk_excludes_playoff(self, tmp_path):
+        SessionLocal = _create_session(tmp_path)
+        with SessionLocal() as session:
+            self._setup_two_series(session)
+            results = SeasonStatAggregator.aggregate_pitching_season_bulk(session, year=2025, series="semi_playoff")
+            assert len(results) == 1
+            assert results[0]["strikeouts"] == 11
+
+    def test_no_substring_like_filter_remains_in_source(self):
+        import inspect
+
+        source = inspect.getsource(SeasonStatAggregator)
+        assert "league_type_name.like" not in source
 
 
 class TestAggregateBattingSeason:

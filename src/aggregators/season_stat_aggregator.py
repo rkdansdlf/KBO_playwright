@@ -90,7 +90,7 @@ class SeasonStatAggregator:
             .join(KboSeason, Game.season_id == KboSeason.season_id)
             .filter(GameBattingStat.player_id == player_id)
             .filter(KboSeason.season_year == year)
-            .filter(KboSeason.league_type_name.like(f"%{pattern}%"))
+            .filter(KboSeason.league_type_name == pattern)
         )
 
         row = query.one_or_none()
@@ -156,7 +156,7 @@ class SeasonStatAggregator:
             .join(KboSeason, Game.season_id == KboSeason.season_id)
             .filter(GameBattingStat.player_id.isnot(None))
             .filter(KboSeason.season_year == year)
-            .filter(KboSeason.league_type_name.like(f"%{pattern}%"))
+            .filter(KboSeason.league_type_name == pattern)
             .group_by(GameBattingStat.player_id)
         )
 
@@ -223,7 +223,7 @@ class SeasonStatAggregator:
             .join(KboSeason, Game.season_id == KboSeason.season_id)
             .filter(GamePitchingStat.player_id == player_id)
             .filter(KboSeason.season_year == year)
-            .filter(KboSeason.league_type_name.like(f"%{pattern}%"))
+            .filter(KboSeason.league_type_name == pattern)
         )
 
         row = query.one_or_none()
@@ -292,7 +292,7 @@ class SeasonStatAggregator:
             .join(KboSeason, Game.season_id == KboSeason.season_id)
             .filter(GamePitchingStat.player_id.isnot(None))
             .filter(KboSeason.season_year == year)
-            .filter(KboSeason.league_type_name.like(f"%{pattern}%"))
+            .filter(KboSeason.league_type_name == pattern)
             .group_by(GamePitchingStat.player_id)
         )
 
@@ -337,7 +337,7 @@ class SeasonStatAggregator:
             .join(KboSeason, Game.season_id == KboSeason.season_id)
             .filter(GameBattingStat.player_id == player_id)
             .filter(KboSeason.season_year == year)
-            .filter(KboSeason.league_type_name.like(f"%{pattern}%"))
+            .filter(KboSeason.league_type_name == pattern)
         )
 
         row = query.one_or_none()
@@ -385,7 +385,7 @@ class SeasonStatAggregator:
             .join(KboSeason, Game.season_id == KboSeason.season_id)
             .filter(GameBattingStat.player_id.isnot(None))
             .filter(KboSeason.season_year == year)
-            .filter(KboSeason.league_type_name.like(f"%{pattern}%"))
+            .filter(KboSeason.league_type_name == pattern)
             .group_by(GameBattingStat.player_id)
         )
 
@@ -429,7 +429,7 @@ class SeasonStatAggregator:
             .join(KboSeason, Game.season_id == KboSeason.season_id)
             .filter(GameLineup.player_id.isnot(None))
             .filter(KboSeason.season_year == year)
-            .filter(KboSeason.league_type_name.like(f"%{pattern}%"))
+            .filter(KboSeason.league_type_name == pattern)
             .group_by(GameLineup.player_id, GameLineup.standard_position)
         )
 
@@ -441,7 +441,7 @@ class SeasonStatAggregator:
             .join(Game, GameEvent.game_id == Game.game_id)
             .join(KboSeason, Game.season_id == KboSeason.season_id)
             .filter(KboSeason.season_year == year)
-            .filter(KboSeason.league_type_name.like(f"%{pattern}%"))
+            .filter(KboSeason.league_type_name == pattern)
             .filter(GameEvent.description.like("%실책%"))
             .all()
         )
@@ -526,7 +526,7 @@ class SeasonStatAggregator:
             .join(KboSeason, Game.season_id == KboSeason.season_id)
             .filter(GameLineup.player_id == player_id)
             .filter(KboSeason.season_year == year)
-            .filter(KboSeason.league_type_name.like(f"%{pattern}%"))
+            .filter(KboSeason.league_type_name == pattern)
             .group_by(GameLineup.standard_position)
         )
 
@@ -541,7 +541,7 @@ class SeasonStatAggregator:
                 .join(Game, GameEvent.game_id == Game.game_id)
                 .join(KboSeason, Game.season_id == KboSeason.season_id)
                 .filter(KboSeason.season_year == year)
-                .filter(KboSeason.league_type_name.like(f"%{pattern}%"))
+                .filter(KboSeason.league_type_name == pattern)
                 .filter(
                     GameEvent.game_id.in_(
                         session.query(GameLineup.game_id)
