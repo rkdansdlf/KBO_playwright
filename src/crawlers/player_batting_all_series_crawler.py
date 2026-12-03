@@ -1247,6 +1247,33 @@ def _merge_basic2_data(
     series_info: dict,
     policy: RequestPolicy,
 ) -> list[dict]:
+    """Enrich the regular-season rows with the advanced columns basic2 carries.
+
+    The two regular-season layouts share no measurement column: basic1 gives
+    games/PA/AB/runs/hits/2B/3B/HR/TB/RBI/SH/SF, basic2 gives
+    walks/IBB/HBP/SO/GDP/SLG/OBP/OPS. Without this merge every basic1 row is
+    stored with the advanced half NULL, which the PA contract reads as zero.
+
+    basic2 is collected without a team filter, so it holds **one league-wide
+    season total per player**. A ``by_team`` sweep instead keeps one row per
+    ``(player_id, team_code)``, and for a player traded mid-season each of those
+    rows holds only that team's share. Writing the league total onto such a row
+    states a number the row never had -- and because the contract is
+    ``PA = AB + BB + HBP + SH + SF``, it manufactures a violation instead of
+    removing one. Those players are therefore skipped, not guessed at, and the
+    rows are returned unchanged so the caller keeps its team splits.
+
+    Args:
+        all_players_data: The accumulated basic1 rows, modified in place.
+        page: Page positioned on the basic1 table.
+        year: Season year.
+        series_info: Series mapping entry for the season.
+        policy: Request policy used for the navigation.
+
+    Returns:
+        The same list it was given, with unambiguous rows enriched.
+
+    """
     logger.info("\n🔍 정규시즌 Basic2 추가 데이터 수집 시작...")
     basic2_data = crawl_basic2_with_headers(page, year, series_info, policy)
 
@@ -1254,24 +1281,30 @@ def _merge_basic2_data(
         logger.warning("⚠️ Basic2 데이터 수집 실패, Basic1 데이터만 사용")
         return all_players_data
 
-    basic1_dict = {p["player_id"]: p for p in all_players_data}
+    rows_by_player: dict[int, list[dict]] = {}
+    for player_row in all_players_data:
+        rows_by_player.setdefault(player_row["player_id"], []).append(player_row)
 
+    merged_count = 0
+    split_count = 0
     for player_id, basic2_player in basic2_data.items():
-        if player_id in basic1_dict:
-            for key, value in basic2_player.items():
-                if value is not None and key not in [
-                    "player_id",
-                    "player_name",
-                    "team_code",
-                    "season",
-                    "league",
-                    "level",
-                    "source",
-                ]:
-                    basic1_dict[player_id][key] = value
+        player_rows = rows_by_player.get(player_id)
+        if not player_rows:
+            continue
+        if len(player_rows) > 1:
+            split_count += 1
+            continue
+        for key, value in basic2_player.items():
+            if value is not None and key not in _BATTING_IDENTITY_FIELDS:
+                player_rows[0][key] = value
+        merged_count += 1
 
-    logger.info("✅ Basic1 + Basic2 데이터 병합 완료")
-    return list(basic1_dict.values())
+    logger.info(
+        "✅ Basic1 + Basic2 데이터 병합 완료 (%s명 병합, %s명 팀 분할로 제외)",
+        merged_count,
+        split_count,
+    )
+    return all_players_data
 
 
 def _handle_batting_fallback(
@@ -1407,7 +1440,10 @@ def _execute_batting_crawl(ctx: BattingSeriesExecutionContext) -> list[dict]:
             ),
         )
 
-        if ctx.series_key == "regular" and ctx.all_players_data and not ctx.preserve_team_splits:
+        # basic2 is a column source, not a team-split decision: the merge keeps
+        # the caller's rows and only enriches the players whose row is the whole
+        # season, so it is safe to run whether or not splits are preserved.
+        if ctx.series_key == "regular" and ctx.all_players_data:
             ctx.all_players_data = _merge_basic2_data(ctx.all_players_data, page, ctx.year, ctx.series_info, ctx.policy)
 
         logger.info("✅ %s 데이터 수집 완료", ctx.series_info["name"])

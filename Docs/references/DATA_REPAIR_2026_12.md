@@ -216,12 +216,63 @@ preserve_team_splits = request.preserve_team_splits or by_team
 `_batting_row`는 그 컬럼을 아예 쓰지 않는다 — 기존 행의 `canonical_team_code`는
 별도 백필이 채운 값이다.
 
-**수정 방향(미적용)**: 게이트를 없애는 것만으로는 부족하다. `_merge_basic2_data`가
-`player_id`만으로 dict를 만들기 때문에(1257), 팀 분할이 켜져 있으면 같은 선수의
-행 하나만 병합되고 나머지는 그대로 NULL이 된다. 올바른 순서는
-① 병합 키를 `(player_id, team_code)`로 바꾸고 ② 그 다음 게이트를 제거하는 것이다.
-basic2 행도 `team_code`를 들고 있으므로(`_build_batting_data` 223) 두 단계 모두
-가능하다. 데이터 백필은 그 뒤에 별도로 한다.
+**수정(적용, 2026-12-04)**: 게이트를 없애는 것만으로는 부족하고, 계획했던
+`(player_id, team_code)` 병합 키도 **틀렸다**. basic2는 팀 필터 없이 수집되므로
+리그 전체의 **시즌 누적 한 행**이고(`_collect_basic2_pages`가 `player_id` 단일 키로
+`all_player_data`를 만든다), `by_team` 순회가 만드는 분할 행은 **그 팀의 몫**이다.
+시즌 누적을 분할 행에 붙이면 그 행이 갖지 않은 수를 주장하게 되고, 계약이
+`PA = AB + BB + HBP + SH + SF`이므로 **위반을 지우는 게 아니라 새로 만든다**.
+
+실측이 이를 뒷받침한다. 2026 `REGULAR`에서 `player_id`가 중복된 11명 중
+
+| 유형 | 예 | 두 행의 G·PA·AB |
+|------|-----|-----------------|
+| 팀 코드 이중화(중복) | `50820` SK/SSG · `52605` HT/KIA | **완전 동일** |
+| 실제 트레이드 분할 | `62700` KIA 71G/248PA vs HH 31G/96PA | **다르다** |
+
+`62700`의 KIA 행에 시즌 누적 BB를 쓰면 `96 = 92 + BB + …`가 성립하지 않는다.
+
+그래서 병합 조건은 팀 코드가 아니라 **행 수**다. 한 선수의 basic1 행이 하나면 그 행이
+곧 시즌 전체이므로 basic2를 병합하고, 둘 이상이면 **아무것도 하지 않는다**(추측하지
+않는다). 반환값은 호출자의 리스트 그대로여서 팀 분할이 유실되지 않는다. 게이트는
+제거했다 — basic2는 팀 분할 결정이 아니라 **컬럼 공급원**이기 때문이다.
+
+회귀: `tests/crawlers/test_batting_all_series_pure.py::TestBasic2MergeRespectsTeamSplits`
+7건. 뮤테이션 5종(게이트 복원 · `player_id` 붕괴 · 새 리스트 반환 · basic2에 없는 행
+드롭 · 분할 행 강제 병합) 전부 실패를 생성했다. 전체 스위트 **15,967 passed**.
+
+**남은 백필**: NULL 6행은 이 수정으로 채워지지 않는다(그 행들은 전부 팀 코드 이중화라
+분할로 판정된다). 별도 판단이 필요하다.
+
+### 3.1.2 투수 크롤러에도 같은 회귀가 있다 (미수정)
+
+`player_pitching_all_series_crawler.py:1349`는 더 노골적이다.
+
+```python
+if series_key == "regular" and not by_team:
+    _collect_pitcher_basic2_additional(...)
+elif by_team:
+    logger.info("[info] 팀별 순회 모드에서는 Basic2(상세 지표) 수집을 건너뜁니다.")
+```
+
+`by_team` 기본값이 `True`가 된 뒤로 정규시즌 투수 basic2는 **항상 건너뛰어진다**.
+basic2가 주는 컬럼은 `intentional_walks`·`wild_pitches`·`balks`와
+`extra_stats.metrics`(CG/SHO/QS/BSV/TBF/NP/AVG/2B/3B/SAC/SF)다.
+
+실측(`player_season_pitching` 2026 `REGULAR`):
+
+| 생성 시점 | 행 | `intentional_walks` NULL | `wild_pitches` NULL | `balks` NULL |
+|-----------|-----|--------------------------|---------------------|--------------|
+| `c7bba3df` 이전 | 377 | 162 (43%) | 35 (9%) | 35 (9%) |
+| `c7bba3df` 이후 | 7 | **7 (100%)** | **7 (100%)** | **7 (100%)** |
+
+이 컬럼들은 PA 계약 밖이라 품질 게이트가 실패하지 않는다 — **조용한 열화**다.
+
+**게이트만 지우면 안 된다**: `parse_basic2_page`는 `ctx.pitchers.get(player_id)`로만
+조회하는데(`:883`), 분할 모드의 `pitchers` 키는 `(player_id, team_code)`다(`:570`).
+게이트만 제거하면 basic2 파싱이 **0행 처리**로 조용히 끝나고 페이지 로드만 낭비한다.
+수정하려면 키 조회를 분할 인식으로 바꾸고, batting과 같은 "시즌 누적은 분할 행에
+쓰지 않는다" 규칙을 적용해야 한다. 별도 승인 대상.
 
 ### 3.2 `Team Pitching: FAILED` — 누적 선수 행이 팀 행보다 1,960아웃 많다
 

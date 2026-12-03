@@ -979,6 +979,156 @@ class TestBattingPageParsers:
         assert data[0]["sacrifice_flies"] == 2
 
 
+class TestBasic2MergeRespectsTeamSplits:
+    """basic2 carries league-wide season totals, so it may only enrich a whole season.
+
+    A ``by_team=True`` crawl keeps one row per ``(player_id, team_code)``. For a
+    player traded mid-season those rows hold *that team's* share, and the basic2
+    page reports one league-wide total for the player. Writing that total onto a
+    split row states a number the row never had -- and since the PA contract is
+    ``PA = AB + BB + HBP + SH + SF``, it manufactures a quality-gate violation
+    instead of removing one.
+    """
+
+    @staticmethod
+    def _merge(basic1, basic2):
+        with patch(
+            "src.crawlers.player_batting_all_series_crawler.crawl_basic2_with_headers",
+            return_value=basic2,
+        ):
+            return _merge_basic2_data(basic1, MagicMock(), 2026, {}, MagicMock())
+
+    def test_team_split_rows_survive_the_merge(self):
+        split_rows = [
+            {"player_id": 62700, "team_code": "KIA", "plate_appearances": 248, "at_bats": 225},
+            {"player_id": 62700, "team_code": "HH", "plate_appearances": 96, "at_bats": 92},
+        ]
+
+        merged = self._merge(split_rows, {62700: {"player_id": 62700, "team_code": "HH", "walks": 30}})
+
+        assert len(merged) == 2
+        assert [row["team_code"] for row in merged] == ["KIA", "HH"]
+        assert merged[0]["plate_appearances"] == 248
+        assert merged[1]["plate_appearances"] == 96
+
+    def test_a_split_player_does_not_receive_the_league_wide_total(self):
+        split_rows = [
+            {"player_id": 62700, "team_code": "KIA", "plate_appearances": 248},
+            {"player_id": 62700, "team_code": "HH", "plate_appearances": 96},
+        ]
+
+        merged = self._merge(split_rows, {62700: {"player_id": 62700, "team_code": "HH", "walks": 30}})
+
+        assert all("walks" not in row for row in merged)
+
+    def test_a_single_row_player_still_receives_basic2(self):
+        rows = [{"player_id": 52605, "team_code": "KIA", "plate_appearances": 593}]
+
+        merged = self._merge(rows, {52605: {"player_id": 52605, "team_code": "KIA", "walks": 85}})
+
+        assert merged[0]["walks"] == 85
+
+    def test_rows_absent_from_basic2_are_not_dropped(self):
+        rows = [
+            {"player_id": 1, "team_code": "LG", "plate_appearances": 10},
+            {"player_id": 2, "team_code": "SS", "plate_appearances": 20},
+        ]
+
+        merged = self._merge(rows, {1: {"player_id": 1, "team_code": "LG", "walks": 5}})
+
+        assert [row["player_id"] for row in merged] == [1, 2]
+
+    def test_the_merge_returns_the_callers_list(self):
+        rows = [{"player_id": 1, "team_code": "LG", "plate_appearances": 10}]
+
+        merged = self._merge(rows, {1: {"player_id": 1, "team_code": "LG", "walks": 5}})
+
+        assert merged is rows
+
+    def test_basic2_is_merged_when_team_splits_are_preserved(self):
+        page = MagicMock()
+        browser = MagicMock()
+        context = MagicMock()
+        context.new_page.return_value = page
+        browser.new_context.return_value = context
+        playwright = MagicMock()
+        playwright.chromium.launch.return_value = browser
+        manager = MagicMock()
+        manager.__enter__.return_value = playwright
+        manager.__exit__.return_value = False
+
+        def _collect(ctx):
+            ctx.all_players_data.append({"player_id": 123, "player_name": "홍길동", "team_code": "LG"})
+
+        merged_rows = [{"player_id": 123, "player_name": "홍길동", "team_code": "LG", "walks": 12}]
+
+        with (
+            patch("src.crawlers.player_batting_all_series_crawler.sync_playwright", return_value=manager),
+            patch("src.crawlers.player_batting_all_series_crawler.install_sync_resource_blocking"),
+            patch("src.crawlers.player_batting_all_series_crawler.compliance") as mock_compliance,
+            patch("src.crawlers.player_batting_all_series_crawler._select_season_and_series"),
+            patch(
+                "src.crawlers.player_batting_all_series_crawler._get_team_options",
+                return_value=[{"value": "LG", "text": "LG"}],
+            ),
+            patch("src.crawlers.player_batting_all_series_crawler._collect_batting_stats_loop", side_effect=_collect),
+            patch(
+                "src.crawlers.player_batting_all_series_crawler._merge_basic2_data",
+                return_value=merged_rows,
+            ) as merge,
+            patch(
+                "src.crawlers.player_batting_all_series_crawler._finalize_batting_summary",
+                side_effect=lambda rows, _series_info: rows,
+            ),
+            patch("src.crawlers.player_batting_all_series_crawler._save_batting_if_needed"),
+        ):
+            mock_compliance.is_allowed_sync.return_value = True
+            crawl_series_batting_stats(
+                BattingSeriesCrawlRequest(year=2026, series_key="regular", headless=True, by_team=True),
+            )
+
+        merge.assert_called_once()
+
+    def test_basic2_is_not_merged_for_postseason_series(self):
+        page = MagicMock()
+        browser = MagicMock()
+        context = MagicMock()
+        context.new_page.return_value = page
+        browser.new_context.return_value = context
+        playwright = MagicMock()
+        playwright.chromium.launch.return_value = browser
+        manager = MagicMock()
+        manager.__enter__.return_value = playwright
+        manager.__exit__.return_value = False
+
+        def _collect(ctx):
+            ctx.all_players_data.append({"player_id": 123, "player_name": "홍길동", "team_code": "LG"})
+
+        with (
+            patch("src.crawlers.player_batting_all_series_crawler.sync_playwright", return_value=manager),
+            patch("src.crawlers.player_batting_all_series_crawler.install_sync_resource_blocking"),
+            patch("src.crawlers.player_batting_all_series_crawler.compliance") as mock_compliance,
+            patch("src.crawlers.player_batting_all_series_crawler._select_season_and_series"),
+            patch(
+                "src.crawlers.player_batting_all_series_crawler._get_team_options",
+                return_value=[{"value": "LG", "text": "LG"}],
+            ),
+            patch("src.crawlers.player_batting_all_series_crawler._collect_batting_stats_loop", side_effect=_collect),
+            patch("src.crawlers.player_batting_all_series_crawler._merge_basic2_data") as merge,
+            patch(
+                "src.crawlers.player_batting_all_series_crawler._finalize_batting_summary",
+                side_effect=lambda rows, _series_info: rows,
+            ),
+            patch("src.crawlers.player_batting_all_series_crawler._save_batting_if_needed"),
+        ):
+            mock_compliance.is_allowed_sync.return_value = True
+            crawl_series_batting_stats(
+                BattingSeriesCrawlRequest(year=2026, series_key="korean_series", headless=True, by_team=True),
+            )
+
+        merge.assert_not_called()
+
+
 class TestMergeBattingLayoutFields:
     """The single place that decides which reading survives a fold."""
 
