@@ -13,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 
 import src.models
 from src.cli.health_check import _table_issue_counts, run_health_check
+from src.cli.reports.health_check import _check_api_routers_health
 from src.models.base import Base
 from src.models.kbo_press_release import KboPressRelease
 from src.models.rag_chunk import RagChunk
@@ -82,3 +83,12 @@ def test_table_issue_counts_separate_optional_tables() -> None:
     ]
 
     assert _table_issue_counts(rows) == (0, 3)
+
+
+def test_check_api_routers_health_passes_rest_api_key_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When REST_API_KEY is configured, router health checks must authenticate instead of failing with 403."""
+    monkeypatch.setenv("REST_API_KEY", "health-check-secret")
+    report = _check_api_routers_health()
+    statuses = {entry["path"]: entry["status"] for entry in report["details"]}
+    assert statuses["/api/v1/health"] == 200
+    assert all(status != 403 for status in statuses.values()), statuses

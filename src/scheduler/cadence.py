@@ -81,3 +81,24 @@ def expected_interval_seconds(trigger: object) -> int:
     within_active = _MINUTES_PER_HOUR * _SECONDS_PER_MINUTE / (minutes * seconds)
     quiet_hours = max(0, _HOURS_PER_DAY - min(hours, _HOURS_PER_DAY))
     return int(quiet_hours * _MINUTES_PER_HOUR * _SECONDS_PER_MINUTE + max(within_active, 1.0))
+
+
+def cadence_label(trigger: object) -> str:
+    """Return a human-readable cadence label derived from ``trigger`` fields.
+
+    Used by scheduler registration logs so weekly or monthly jobs in a shared
+    registration loop are never misreported as ``Daily``.
+    """
+    fields = _cron_fields(trigger)
+    if not fields:
+        return "Scheduled"
+    if fields.get("day_of_week", "*") != "*":
+        return "Weekly"
+    if fields.get("day", "*") != "*":
+        return "Monthly"
+    interval = expected_interval_seconds(trigger)
+    if interval <= 0:
+        return "Scheduled"
+    if interval >= DAY_SECONDS:
+        return "Daily"
+    return "Scheduled"

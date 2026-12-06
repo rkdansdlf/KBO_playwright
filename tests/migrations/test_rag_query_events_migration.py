@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
+
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.schema import CreateTable
 
 from src.models import RagQueryEvent
 
@@ -100,3 +104,85 @@ def test_orm_columns_match_the_migration_contract() -> None:
     assert columns == EXPECTED_COLUMNS | VERSION_COLUMNS
     orm_indexes = {index.name for index in RagQueryEvent.__table__.indexes}
     assert orm_indexes >= EXPECTED_INDEXES | VERSION_INDEXES
+
+
+def _normalize_pg_type(raw: str) -> str:
+    collapsed = " ".join(raw.upper().split())
+    if collapsed in {"TIMESTAMP", "TIMESTAMP WITHOUT TIME ZONE"}:
+        return "TIMESTAMP WITHOUT TIME ZONE"
+    return collapsed
+
+
+def _parse_pg_migration_columns(*paths: Path) -> dict[str, tuple[str, bool, str | None]]:
+    """Extract ``column -> (pg_type, not_null, default)`` from PG SQL migrations."""
+    parsed: dict[str, tuple[str, bool, str | None]] = {}
+    create_col_re = re.compile(
+        r"^\s*([a-z_]+)\s+"
+        r"(BIGSERIAL|TIMESTAMP(?:\s+WITHOUT\s+TIME\s+ZONE)?|TIMESTAMPTZ|"
+        r"VARCHAR\(\d+\)|CHAR\(\d+\)|INTEGER|BOOLEAN|DOUBLE\s+PRECISION)"
+        r"(.*)$",
+        re.IGNORECASE,
+    )
+    alter_col_re = re.compile(
+        r"ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+([a-z_]+)\s+"
+        r"(VARCHAR\(\d+\)|INTEGER|BOOLEAN|DOUBLE\s+PRECISION|TIMESTAMP(?:\s+WITHOUT\s+TIME\s+ZONE)?)",
+        re.IGNORECASE,
+    )
+    for path in paths:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip().rstrip(",;")
+            if not stripped or stripped.startswith("--"):
+                continue
+            alter = alter_col_re.search(stripped)
+            if alter:
+                parsed[alter.group(1)] = (_normalize_pg_type(alter.group(2)), False, None)
+                continue
+            match = create_col_re.match(stripped)
+            if match:
+                col_name = match.group(1)
+                col_type = _normalize_pg_type(match.group(2))
+                rest = match.group(3).upper()
+                not_null = "NOT NULL" in rest or "PRIMARY KEY" in rest
+                default_match = re.search(r"DEFAULT\s+([^\s,]+)", rest)
+                default_val = default_match.group(1).lower() if default_match else None
+                parsed[col_name] = (col_type, not_null, default_val)
+    return parsed
+
+
+def _parse_orm_pg_columns() -> dict[str, tuple[str, bool, str | None]]:
+    """Compile ``RagQueryEvent`` to PostgreSQL DDL and extract physical column specs."""
+    ddl = str(CreateTable(RagQueryEvent.__table__).compile(dialect=postgresql.dialect()))
+    return _parse_pg_migration_columns_from_text(ddl)
+
+
+def _parse_pg_migration_columns_from_text(ddl: str) -> dict[str, tuple[str, bool, str | None]]:
+    parsed: dict[str, tuple[str, bool, str | None]] = {}
+    col_re = re.compile(
+        r"^\s*([a-z_]+)\s+"
+        r"(BIGSERIAL|TIMESTAMP(?:\s+WITHOUT\s+TIME\s+ZONE)?|TIMESTAMPTZ|"
+        r"VARCHAR\(\d+\)|CHAR\(\d+\)|INTEGER|BOOLEAN|DOUBLE\s+PRECISION|FLOAT)"
+        r"(.*)$",
+        re.IGNORECASE,
+    )
+    for line in ddl.splitlines():
+        stripped = line.strip().rstrip(",;")
+        match = col_re.match(stripped)
+        if not match:
+            continue
+        col_name = match.group(1)
+        col_type = _normalize_pg_type(match.group(2))
+        rest = match.group(3).upper()
+        not_null = "NOT NULL" in rest
+        default_match = re.search(r"DEFAULT\s+([^\s,]+)", rest)
+        default_val = default_match.group(1).lower() if default_match else None
+        parsed[col_name] = (col_type, not_null, default_val)
+    return parsed
+
+
+def test_orm_and_postgres_migrations_agree_on_physical_types_and_defaults() -> None:
+    """Prevent create_all vs migration physical-type drift (e.g. TIMESTAMPTZ vs TIMESTAMP, CHAR vs VARCHAR)."""
+    sql_specs = _parse_pg_migration_columns(POSTGRES_MIGRATION, POSTGRES_VERSION_MIGRATION)
+    orm_specs = _parse_orm_pg_columns()
+
+    assert set(orm_specs) == EXPECTED_COLUMNS | VERSION_COLUMNS
+    assert orm_specs == sql_specs

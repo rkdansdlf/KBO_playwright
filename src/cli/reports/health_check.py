@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.api.app import app
+from src.api.auth import API_KEY_NAME
 from src.constants import KST
 from src.db.engine import SessionLocal
 from src.models.rag_chunk import RagChunk
@@ -171,6 +172,8 @@ def _check_telegram_bot_health() -> dict[str, Any]:
 def _check_api_routers_health() -> dict[str, Any]:
     """Check 8 core FastAPI REST API router endpoints using TestClient."""
     client = TestClient(app)
+    api_key = os.getenv("REST_API_KEY", "")
+    headers = {API_KEY_NAME: api_key} if api_key else {}
     endpoints = [
         ("GET", "/api/v1/health"),
         ("GET", "/api/v1/notices"),
@@ -186,7 +189,11 @@ def _check_api_routers_health() -> dict[str, Any]:
     all_ok = True
     for method, path in endpoints:
         try:
-            res = client.get(path) if method == "GET" else client.post(path, json={"query": "올스타전", "top_k": 2})
+            res = (
+                client.get(path, headers=headers)
+                if method == "GET"
+                else client.post(path, json={"query": "올스타전", "top_k": 2}, headers=headers)
+            )
 
             status_ok = res.status_code == HTTPStatus.OK
             if not status_ok:

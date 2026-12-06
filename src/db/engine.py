@@ -894,6 +894,23 @@ def _ensure_stat_recalc_view(engine: SQLAlchemyEngine | None = None) -> None:
             raise
 
 
+def _is_migration_managed_postgres(engine: SQLAlchemyEngine) -> bool:
+    """Return True when PostgreSQL already has baseline tables and ``schema_migrations``.
+
+    Fresh PostgreSQL databases still need ``Base.metadata.create_all`` once to
+    establish the ORM baseline before ``apply_postgres_migrations`` runs. Once
+    ``schema_migrations`` exists alongside the baseline tables, incremental DDL
+    belongs to the SQL migration chain so restarts with ``RUN_INIT_DB=1`` cannot
+    create new tables ahead of migrations.
+    """
+    if engine.dialect.name != "postgresql":
+        return False
+    inspector = inspect(engine)
+    return (
+        inspector.has_table("schema_migrations") and inspector.has_table("game") and inspector.has_table("kbo_seasons")
+    )
+
+
 def init_db() -> None:
     # Import all models to ensure they are registered in Base.metadata
     """Initialize db."""
@@ -908,16 +925,22 @@ def init_db() -> None:
         with Engine.begin() as connection:
             connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
 
-    try:
-        Base.metadata.create_all(bind=Engine)
-    except SQLAlchemyError as exc:
-        if is_sqlite_corruption_error(exc):
-            logger.exception(
-                "[DB] SQLite database appears corrupt; run src.cli.sqlite_integrity_guard before init_db",
-            )
-        else:
-            logger.exception("[DB] Failed to create tables")
-        raise
+    if _is_migration_managed_postgres(Engine):
+        logger.info(
+            "[DB] Skipping Base.metadata.create_all on migration-managed PostgreSQL database; "
+            "apply incremental schema changes via src.cli.apply_postgres_migrations",
+        )
+    else:
+        try:
+            Base.metadata.create_all(bind=Engine)
+        except SQLAlchemyError as exc:
+            if is_sqlite_corruption_error(exc):
+                logger.exception(
+                    "[DB] SQLite database appears corrupt; run src.cli.sqlite_integrity_guard before init_db",
+                )
+            else:
+                logger.exception("[DB] Failed to create tables")
+            raise
 
     _ensure_player_batting_team_code_column()
     _ensure_source_capture_columns()

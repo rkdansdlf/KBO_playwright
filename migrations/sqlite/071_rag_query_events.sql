@@ -1,12 +1,12 @@
 -- 071_rag_query_events.sql
 -- PostgreSQL 070과 같은 계약이다. SQLite는 init_db의 create_all로도 이 표를 만들지만
 -- 체인을 그대로 두면 PG 서버 없이 컬럼·인덱스 계약을 검사할 수 있다.
--- 원문 질의는 저장하지 않고 sha256과 길이만 남긴다.
+-- 원문 질의는 저장하지 않고 HMAC-SHA256과 길이만 남긴다.
 
 CREATE TABLE IF NOT EXISTS rag_query_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    query_hash CHAR(64) NOT NULL,
+    query_hash VARCHAR(64) NOT NULL,
     query_chars INTEGER NOT NULL DEFAULT 0,
     route VARCHAR(16) NOT NULL,
     intent VARCHAR(32),

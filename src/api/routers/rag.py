@@ -271,21 +271,25 @@ def rag_ask(request: RagSearchRequest) -> dict[str, Any]:
                     "structured_fallback": plan.route in {RetrievalRoute.STRUCTURED, RetrievalRoute.MIXED}
                     and not structured_results,
                 }
-            # The routing decision is final at this point. Record it before answer
-            # construction so a downstream model failure cannot erase the
-            # observation; the recorder swallows its own errors by contract.
-            record_query_request(
-                request.query,
-                plan=plan,
-                results=results,
-                retrieval=retrieval,
-            )
-            return _build_rag_answer(
-                request.query,
-                results,
-                analysis=plan.to_analysis(),
-                retrieval=retrieval,
-            )
+            # The retrieval session closes here so the pool connection is returned
+            # before the independent audit write opens its own short transaction
+            # (preventing nested-checkout pool starvation under concurrency) and
+            # before answer generation calls the external LLM.
+        # The routing decision is final at this point. Record it before answer
+        # construction so a downstream model failure cannot erase the
+        # observation; the recorder swallows its own errors by contract.
+        record_query_request(
+            request.query,
+            plan=plan,
+            results=results,
+            retrieval=retrieval,
+        )
+        return _build_rag_answer(
+            request.query,
+            results,
+            analysis=plan.to_analysis(),
+            retrieval=retrieval,
+        )
     except Exception as e:
         logger.exception("RAG Q&A failed")
         raise HTTPException(status_code=500, detail="RAG 질의응답 오류") from e

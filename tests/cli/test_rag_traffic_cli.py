@@ -20,7 +20,7 @@ from src.models.rag_query_event import (
     RAG_QUERY_OUTCOME_UNKNOWN,
     RagQueryEvent,
 )
-from src.cli.rag.traffic import main
+from src.cli.rag.traffic import main, wilson_interval
 
 
 @pytest.fixture
@@ -160,3 +160,91 @@ def test_text_report_states_the_measurement_limits(
     assert "basis=served_chunks" in text
     assert "never counted as prose" in text
     assert "proxy for SQL-answerability" in text
+
+
+def test_wilson_interval_bounds_and_validation() -> None:
+    assert wilson_interval(0, 0) is None
+
+    at_10_of_100 = wilson_interval(10, 100)
+    assert at_10_of_100 is not None
+    assert 0.05 < float(at_10_of_100["low"]) < 0.06
+    assert 0.17 < float(at_10_of_100["high"]) < 0.18
+    assert at_10_of_100["n"] == 100
+
+    at_zero = wilson_interval(0, 100)
+    assert at_zero is not None
+    assert at_zero["low"] == 0.0
+    assert float(at_zero["high"]) > 0.03
+
+    at_all = wilson_interval(100, 100)
+    assert at_all is not None
+    assert at_all["high"] == 1.0
+    assert float(at_all["low"]) < 0.97
+
+    with pytest.raises(ValueError, match="invalid binomial counts"):
+        wilson_interval(5, 4)
+    with pytest.raises(ValueError, match="invalid binomial counts"):
+        wilson_interval(-1, 10)
+
+
+def test_100_events_with_10pct_prose_flags_wilson_band_crossing(
+    patch_session: sessionmaker[Session], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """100 events at 10% prose still has a 95% Wilson upper bound above 15%."""
+    _seed(
+        patch_session,
+        [RAG_QUERY_OUTCOME_STRUCTURED_ANSWERED] * 90 + [RAG_QUERY_OUTCOME_DOCUMENT_PROSE] * 10,
+    )
+    assert main(["--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["verdict"] == "sql_expansion_warranted"
+    ci = report["confidence_intervals"]
+    assert ci["method"] == "wilson"
+    assert ci["level"] == 0.95
+    assert ci["prose_share_of_classified"]["high"] > 0.15
+    assert ci["prose_ci_crosses_verdict_band"] is True
+    assert report["unknown_sensitivity"]["verdict_changes"] is False
+
+    assert main([]) == 0
+    text = capsys.readouterr().out
+    assert "prose_share_95ci (wilson, n=100):" in text
+    assert "95% Wilson CI spans multiple verdict bands" in text
+
+
+def test_unknown_sensitivity_flags_verdict_flip_when_unknown_can_cross_band(
+    patch_session: sessionmaker[Session], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """8% unknown is below the 10% tolerance, yet reassigning it flips <=15% to 18%."""
+    _seed(
+        patch_session,
+        [RAG_QUERY_OUTCOME_STRUCTURED_ANSWERED] * 82
+        + [RAG_QUERY_OUTCOME_DOCUMENT_PROSE] * 10
+        + [RAG_QUERY_OUTCOME_UNKNOWN] * 8,
+    )
+    assert main(["--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    sensitivity = report["unknown_sensitivity"]
+    assert sensitivity["prose_share_min"] == 0.1
+    assert sensitivity["prose_share_max"] == 0.18
+    assert sensitivity["verdict_if_unknown_non_prose"] == "sql_expansion_warranted"
+    assert sensitivity["verdict_if_unknown_prose"] == "decompose_by_source_table"
+    assert sensitivity["verdict_changes"] is True
+
+    assert main([]) == 0
+    text = capsys.readouterr().out
+    assert "unknown_sensitivity (prose_share bounds): [0.1, 0.18]" in text
+    assert "reassigning unknown rows can flip the verdict" in text
+
+
+def test_large_unambiguous_sample_keeps_wilson_ci_within_one_band(
+    patch_session: sessionmaker[Session], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _seed(
+        patch_session,
+        [RAG_QUERY_OUTCOME_STRUCTURED_ANSWERED] * 295 + [RAG_QUERY_OUTCOME_DOCUMENT_PROSE] * 5,
+    )
+    assert main(["--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["confidence_intervals"]["prose_share_of_classified"]["high"] <= 0.15
+    assert report["confidence_intervals"]["prose_ci_crosses_verdict_band"] is False
+    assert report["unknown_sensitivity"]["verdict_changes"] is False

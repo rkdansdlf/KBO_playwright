@@ -8,15 +8,17 @@ The recorder owns its **own short transaction**, exactly like
 * a failed audit write must never turn a successful answer into an error, so
   persistence errors are contained, counted and logged without query text.
 
-Nothing in this module stores the raw question. A whitespace-normalised sha256
-and a character count are enough to count distinct questions and to spot a
-repeating caller. Classifications are about *what was served*, never about what
-the user meant.
+Nothing in this module stores the raw question. A keyed HMAC-SHA256 over the
+whitespace-normalised question and a character count are enough to count
+distinct questions and to spot a repeating caller without leaving short,
+predictable queries vulnerable to offline dictionary reversal. Classifications
+are about *what was served*, never about what the user meant.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import os
 import secrets
@@ -69,8 +71,14 @@ AUDIT_EXCEPTIONS = (
 _ENABLE_ENV = "RAG_QUERY_LOG_ENABLED"
 _SAMPLE_ENV = "RAG_QUERY_LOG_SAMPLE_RATE"
 _RETENTION_ENV = "RAG_QUERY_LOG_RETENTION_DAYS"
+_HMAC_KEY_ENV = "RAG_QUERY_LOG_HMAC_KEY"
+_STRICT_HMAC_ENVIRONMENTS = frozenset({"production", "prod", "staging", "stage"})
 DEFAULT_RETENTION_DAYS = 90
 _SAMPLE_STEPS = 10_000
+#: Process-local random fallback key for dev/test when RAG_QUERY_LOG_HMAC_KEY is unset.
+#: Prevents unsalted SHA-256 digests from ever being emitted while preserving
+#: within-process distinct-query counting. Production/staging require an explicit key.
+_EPHEMERAL_HMAC_KEY = secrets.token_bytes(32)
 
 
 class SessionFactory(Protocol):
@@ -101,10 +109,43 @@ def default_session_factory() -> Session:
     return SessionLocal()
 
 
-def hash_query(query: str) -> str:
-    """Hash the whitespace-normalised question; the raw text is never retained."""
+def _resolve_hmac_key(explicit_key: str | bytes | None = None) -> bytes:
+    """Resolve the HMAC secret for query hashing.
+
+    In production/staging an explicit ``RAG_QUERY_LOG_HMAC_KEY`` is mandatory so
+    that restarts do not rotate keys silently and unsalted digests are never
+    written. In development/test, a process-scoped random key is used when the
+    env var is absent so hashes remain keyed HMACs rather than plain SHA-256.
+    """
+    if explicit_key is not None:
+        if isinstance(explicit_key, bytes):
+            if not explicit_key:
+                msg = "RAG query-log HMAC key must not be empty"
+                raise ValueError(msg)
+            return explicit_key
+        stripped = explicit_key.strip()
+        if not stripped:
+            msg = "RAG query-log HMAC key must not be empty"
+            raise ValueError(msg)
+        return stripped.encode("utf-8")
+
+    env_key = (os.getenv(_HMAC_KEY_ENV) or "").strip()
+    if env_key:
+        return env_key.encode("utf-8")
+
+    environment = (os.getenv("ENVIRONMENT") or os.getenv("KBO_ENV") or "").strip().lower()
+    if environment in _STRICT_HMAC_ENVIRONMENTS:
+        msg = f"{_HMAC_KEY_ENV} must be configured when ENVIRONMENT={environment!r}"
+        raise RuntimeError(msg)
+
+    return _EPHEMERAL_HMAC_KEY
+
+
+def hash_query(query: str, *, key: str | bytes | None = None) -> str:
+    """Keyed HMAC-SHA256 of the whitespace-normalised question; raw text is never retained."""
     normalised = " ".join(query.split())
-    return hashlib.sha256(normalised.encode("utf-8")).hexdigest()
+    secret = _resolve_hmac_key(key)
+    return hmac.new(secret, normalised.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def _source_table_of(result: object) -> str | None:

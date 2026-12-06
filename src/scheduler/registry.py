@@ -24,7 +24,7 @@ from apscheduler.triggers.cron import CronTrigger
 from src.cli.calc.monthly_unified_audit import crawl_monthly_unified_audit_job
 from src.crawlers.run_origin import CrawlRunOrigin, use_run_origin
 from src.monitoring.crawler_cadence import publish_crawler_cadence
-from src.scheduler.cadence import expected_interval_seconds
+from src.scheduler.cadence import cadence_label, expected_interval_seconds
 from src.scheduler.config import (
     KST,
     SCHEDULER_JOB_EXCEPTIONS,
@@ -532,7 +532,7 @@ def _start_scheduler(args: argparse.Namespace) -> None:
         scheduler.add_job(
             _scheduled_job(fn), trigger=trigger, id=job_id, name=job_id, misfire_grace_time=grace, max_instances=1
         )
-        logger.info("Registered job: %s (Daily)", job_id)
+        logger.info("Registered job: %s (%s)", job_id, cadence_label(trigger))
 
     scheduler.add_job(
         _scheduled_job(crawl_dead_letter_recovery_job),

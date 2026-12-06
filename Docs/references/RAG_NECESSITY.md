@@ -376,11 +376,11 @@ pgvector 0.8의 `hnsw.iterative_scan`이나 (팀·시즌·경기일) → ID 집�
 `notification_deliveries`가 같은 모양(append-only + 자체 트랜잭션 + 보존 잡)으로
 이 문제를 이미 풀었다.
 
-**원문 질의는 저장하지 않는다.** 공백을 정규화한 문자열의 sha256(`query_hash`)과
-길이(`query_chars`)만 남긴다. 덕분에 `COUNT(DISTINCT query_hash)`로 반복 호출을
-볼 수 있지만, 감사 표가 사용자 입력과 유출된 키를 담는 저장소가 되지는 않는다.
-이 저장소는 이미 과거에 Telegram 토큰이 `httpx` INFO 로그에 평문으로 남았던
-전례가 있고, 같은 실수를 새 표로 반복하지 않는다.
+**원문 질의는 저장하지 않는다.** 공백을 정규화한 문자열의 키 기반 HMAC-SHA256(`query_hash`,
+초기 배포 시점의 평문 SHA-256 1건 제외 — D.9·D.10 참조)과 길이(`query_chars`)만 남긴다.
+덕분에 `COUNT(DISTINCT query_hash)`로 반복 호출을 볼 수 있지만, 감사 표가 사용자 입력과
+유출된 키를 담는 저장소가 되지는 않는다. 이 저장소는 이미 과거에 Telegram 토큰이 `httpx`
+INFO 로그에 평문으로 남았던 전례가 있고, 같은 실수를 새 표로 반복하지 않는다.
 
 마이그레이션은 PostgreSQL `070`, SQLite `071`이다. **Oracle은 넣지 않는다** —
 이 표를 읽는 유일한 경로는 FastAPI고 그 프로세스는 PostgreSQL만 본다.
@@ -524,6 +524,48 @@ PG `071`, SQLite `072`로 컬럼을 추가하고, 이전 행은 **NULL로 남겨
 
 검증: 뮤테이션 5건(stamp 누락·목록 복사·ANN 무시·versions 미보고·마이그레이션
 컬럼 누락) 전부 실패 생성, 전체 스위트 **15,907 passed, 9 skipped**.
+
+### D.9 baseline 검증용 이벤트 1건 처리 결정 (P0-5, 2026-12-01)
+
+PG `071` DDL 적용 전에 기록된 검증용 실요청 1건이 `rag_query_events`에 남아 있으며
+`measurement_version IS NULL`(`unstamped=1`)이고, HMAC 전환 전 평문 SHA-256 `query_hash`를
+갖는다. **운영 삭제나 집계 필터 변경 없이 그대로 유지하고 문서화**하기로 결정했다:
+
+- 운영 DB `DELETE` 승인을 피하고 원장 append-only 불변식을 유지한다.
+- `kbo rag traffic`은 `unstamped=1`을 별도로 노출하므로 숨은 오염이 되지 않으며,
+  100건 이상 기준선 판정에 미치는 영향은 1%p 미만이다.
+- 이후 적재되는 이벤트부터는 측정 스탬프(`275024bd8abb69e7`)와 키 기반 HMAC-SHA256이 기록된다.
+
+### D.10 P1 신뢰성 보강 (2026-12-01)
+
+100건 도달 전 측정 계약·검색기·임베딩·라우터는 바꾸지 않으면서, 원장과 집계 도구의
+신뢰성 결함 5건을 보강했다:
+
+1. **HMAC-SHA256 전환 (`src/services/rag_query_log.py`)**: `hash_query()`가 평문 SHA-256 대신
+   `RAG_QUERY_LOG_HMAC_KEY` 기반 HMAC-SHA256(64자 hex, DDL 변경 없음)을 계산한다.
+   `production`/`staging`에서 키가 비어 있으면 `RuntimeError`로 fail-closed 하며, recorder가
+   예외를 삼키고 `kbo_rag_query_log_failures_total`을 올려 API 응답은 보존한 채 알람으로 노출한다.
+   개발·테스트에서는 프로세스 임시 랜덤 키를 사용해 평문 SHA-256이 기록되지 않도록 한다.
+2. **Wilson 95% 신뢰구간 + unknown 민감도 (`src/cli/rag/traffic.py`)**: `kbo rag traffic`에
+   `confidence_intervals`(Wilson 95% CI, `prose_ci_crosses_verdict_band`),
+   `unknown_sensitivity`(전체 `unknown`을 비산문/산문 극단에 배정했을 때의 `prose_share_min`·
+   `prose_share_max`와 판정 반전 여부 `verdict_changes`), `distinct_query_ratio`를 추가했다.
+   예컨대 100건 중 산문 10건(10%)이어도 Wilson 95% 상한은 17.44%(> 15%)로 밴드 경계를 걸치므로
+   100건 도달을 "결론"이 아니라 "관찰 시작"으로 읽도록 텍스트·JSON 모두에 표시한다.
+3. **recording 지연·커넥션 풀 압력 대응 (`src/api/routers/rag.py`, `tests/services/test_rag_query_log_pressure.py`)**:
+   `rag_ask`가 `with get_db_session() as session:` 블록을 **빠져나온 뒤** `record_query_request()`와
+   `_build_rag_answer()`를 호출하도록 분리했다. 기존 구조는 검색 커넥션을 잡은 채 recorder가 같은
+   풀에서 두 번째 커넥션을 체크아웃해 동시 요청이 풀 크기에 닿으면 자기 교착(self-deadlock) 위험이
+   있었고, 외부 LLM 호출 중에도 DB 커넥션을 점유했다. 크기 2 `QueuePool` 동시성 테스트, 12스레드
+   풀 압력 테스트, 지연 계측·풀 타임아웃 폴백 테스트로 검증했다.
+4. **스키마 소유권 및 물리 타입 정합성 (`src/models/rag_query_event.py`, `migrations/postgresql/070_rag_query_events.sql`, `migrations/sqlite/071_rag_query_events.sql`, `src/db/engine.py`)**:
+   ORM(`DateTime`/`String(64)`/`Double` + `server_default`)과 PG `070`(naive UTC `TIMESTAMP`/`VARCHAR(64)`/`DOUBLE PRECISION`)의
+   물리 타입·기본값 불일치를 제거하고 PG 컴파일 DDL 패리티 테스트를 추가했다. 또한 `init_db()`는
+   `schema_migrations`와 기준 테이블이 이미 존재하는 PostgreSQL에서는 `Base.metadata.create_all()`을
+   건너뛰어 운영 재기동이 마이그레이션보다 먼저 테이블을 생성하지 못하도록 가드했다.
+5. **스케줄러 주기 로그 수정 (`src/scheduler/cadence.py`, `src/scheduler/registry.py`)**:
+   `tier2_jobs` 등록 로그의 `(Daily)` 하드코딩을 `cadence_label(trigger)`로 교체해
+   `rag_query_log_retention_weekly` 등 주간 작업이 `(Weekly)`로 정확히 기록되게 했다.
 
 ---
 

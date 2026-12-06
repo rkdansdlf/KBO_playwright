@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+import hashlib
+import hmac
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -134,6 +136,56 @@ def test_hash_normalises_whitespace_without_keeping_the_text() -> None:
     assert hash_query("  ).split()  ") == hash_query(").split()")
     assert hash_query("2026  한국시리즈") == hash_query("2026 한국시리즈")
     assert hash_query("a") != hash_query("b")
+
+
+def test_hash_uses_keyed_hmac_not_plain_sha256(monkeypatch: pytest.MonkeyPatch) -> None:
+    question = "2025년 KBO MVP 수상자"
+    plain_sha256 = hashlib.sha256(question.encode("utf-8")).hexdigest()
+
+    monkeypatch.setenv("RAG_QUERY_LOG_HMAC_KEY", "test-hmac-secret-1")
+    digest_1 = hash_query(question)
+    expected_1 = hmac.new(b"test-hmac-secret-1", question.encode("utf-8"), hashlib.sha256).hexdigest()
+    assert digest_1 == expected_1
+    assert len(digest_1) == 64
+    assert digest_1 != plain_sha256
+
+    monkeypatch.setenv("RAG_QUERY_LOG_HMAC_KEY", "test-hmac-secret-2")
+    digest_2 = hash_query(question)
+    assert digest_2 != digest_1
+    assert digest_2 != plain_sha256
+
+    # Even without an env key in dev/test, never emit an unsalted plain SHA-256.
+    monkeypatch.delenv("RAG_QUERY_LOG_HMAC_KEY", raising=False)
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    dev_digest = hash_query(question)
+    assert len(dev_digest) == 64
+    assert dev_digest != plain_sha256
+    assert dev_digest == hash_query("  2025년   KBO MVP  수상자 ")
+
+
+def test_hash_requires_hmac_key_in_production_and_recorder_contains_failure(
+    factory: sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    counter = MagicMock()
+    monkeypatch.setattr(module, "record_rag_query_log_failure", counter)
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("RAG_QUERY_LOG_HMAC_KEY", "   ")
+
+    with pytest.raises(RuntimeError, match="RAG_QUERY_LOG_HMAC_KEY"):
+        hash_query("2025년 MVP")
+
+    draft = QueryEventDraft("DOCUMENT", None, RAG_QUERY_OUTCOME_DOCUMENT_PROSE, "markdown_docs", 1, 0, False)
+    assert RagQueryEventRecorder(factory).record("2025년 MVP", draft) is False
+    counter.assert_called_once_with()
+    with factory() as session:
+        assert session.scalars(select(RagQueryEvent)).all() == []
+
+
+def test_hash_rejects_empty_explicit_key() -> None:
+    with pytest.raises(ValueError, match="must not be empty"):
+        hash_query("질문", key="  ")
+    with pytest.raises(ValueError, match="must not be empty"):
+        hash_query("질문", key=b"")
 
 
 def test_recorder_uses_its_own_transaction(factory: sessionmaker) -> None:

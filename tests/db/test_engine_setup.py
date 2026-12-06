@@ -212,6 +212,38 @@ class TestInitDb:
         mock_status_col.assert_called_once()
         mock_identity.assert_called_once()
 
+    def test_init_db_skips_create_all_on_migration_managed_postgres(self):
+        pg_engine = MagicMock()
+        pg_engine.dialect.name = "postgresql"
+        inspector = MagicMock()
+        inspector.has_table.side_effect = lambda name: name in {"schema_migrations", "game", "kbo_seasons"}
+
+        with (
+            patch("src.db.engine.Engine", pg_engine),
+            patch("src.db.engine.inspect", return_value=inspector),
+            patch("src.db.engine._ensure_stat_recalc_view"),
+            patch("src.models.base.Base.metadata.create_all") as create_all,
+        ):
+            init_db()
+
+        create_all.assert_not_called()
+
+    def test_init_db_runs_create_all_on_fresh_postgres_without_schema_migrations(self):
+        pg_engine = MagicMock()
+        pg_engine.dialect.name = "postgresql"
+        inspector = MagicMock()
+        inspector.has_table.return_value = False
+
+        with (
+            patch("src.db.engine.Engine", pg_engine),
+            patch("src.db.engine.inspect", return_value=inspector),
+            patch("src.db.engine._ensure_stat_recalc_view"),
+            patch("src.models.base.Base.metadata.create_all") as create_all,
+        ):
+            init_db()
+
+        create_all.assert_called_once_with(bind=pg_engine)
+
 
 class TestModuleLevel:
     def test_engine_is_created(self):

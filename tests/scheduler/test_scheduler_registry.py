@@ -144,3 +144,44 @@ def test_notification_jobs_are_registered_on_schedule(monkeypatch):
         assert f"hour='{hour}'" in trigger, trigger
         assert f"minute='{minute}'" in trigger, trigger
         assert registered["misfire_grace_time"] >= 600
+
+
+def test_tier2_registration_logs_cadence_from_trigger(monkeypatch, caplog):
+    """Weekly tier-2 jobs must log (Weekly), not a hardcoded (Daily)."""
+    import logging
+
+    from apscheduler.triggers.cron import CronTrigger
+    import scripts.scheduler as scripts_scheduler
+
+    from src.scheduler import registry
+    from src.scheduler.cadence import cadence_label
+
+    assert cadence_label(CronTrigger(hour=1, minute=0)) == "Daily"
+    assert cadence_label(CronTrigger(day_of_week="sun", hour=3, minute=50)) == "Weekly"
+    assert cadence_label(CronTrigger(day=1, hour=4, minute=15)) == "Monthly"
+    assert cadence_label(CronTrigger(minute="*/15")) == "Scheduled"
+    assert cadence_label(object()) == "Scheduled"
+
+    class _FakeScheduler:
+        def add_job(self, fn, **kwargs):
+            return None
+
+        def add_listener(self, *args, **kwargs):
+            return None
+
+        def start(self):
+            return None
+
+    monkeypatch.setattr(scripts_scheduler, "BlockingScheduler", lambda **kwargs: _FakeScheduler())
+    monkeypatch.setattr(registry, "BlockingScheduler", lambda **kwargs: _FakeScheduler())
+    monkeypatch.setattr(registry, "_SCHEDULER_REF", None, raising=False)
+    monkeypatch.setenv("STARTUP_RUN", "0")
+
+    with caplog.at_level(logging.INFO, logger="src.scheduler.registry"), patch("signal.signal"):
+        registry._start_scheduler(registry.build_arg_parser().parse_args(["--no-startup-run"]))
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert "Registered job: compute_standings (Daily)" in messages
+    assert "Registered job: rag_query_log_retention_weekly (Weekly)" in messages
+    assert "Registered job: backup_db_weekly (Weekly)" in messages
+    assert not any("weekly (Daily)" in msg for msg in messages)
