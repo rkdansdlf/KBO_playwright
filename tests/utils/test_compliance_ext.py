@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from src.utils.compliance import ComplianceChecker
+from src.utils.compliance import ComplianceChecker, ComplianceDecision
 
 
 class TestSingleton:
@@ -153,3 +153,78 @@ class TestIsAllowedSyncExtended:
         with patch("httpx.get") as mock_get:
             checker.is_allowed_sync("https://www.koreabaseball.com/Schedule", "*")
             mock_get.assert_not_called()
+
+
+class TestDetailedPolicyDecision:
+    @pytest.mark.asyncio
+    async def test_explicit_override_applies_to_detailed_async_decisions(self, monkeypatch):
+        checker = ComplianceChecker()
+        monkeypatch.setenv("KBO_ALLOW_ROBOTS_OVERRIDE", "1")
+        monkeypatch.setattr(checker, "_ensure_loaded", AsyncMock(side_effect=AssertionError("must not fetch")))
+
+        result = await checker.check_url("https://www.koreabaseball.com/Player/Trade.aspx")
+
+        assert result.allowed
+        assert result.decision is ComplianceDecision.ALLOWED
+
+    def test_explicit_override_applies_to_detailed_sync_decisions(self, monkeypatch):
+        checker = ComplianceChecker()
+        monkeypatch.setenv("KBO_IGNORE_ROBOTS_TXT", "1")
+        monkeypatch.setattr(checker, "_ensure_loaded_sync", lambda: (_ for _ in ()).throw(AssertionError()))
+
+        result = checker.check_url_sync("https://www.koreabaseball.com/Player/Trade.aspx")
+
+        assert result.allowed
+        assert result.decision is ComplianceDecision.ALLOWED
+
+    @pytest.mark.asyncio
+    async def test_explicit_disallow_is_distinct_from_policy_fetch_failure(self, monkeypatch):
+        blocked = ComplianceChecker()
+        blocked._policy_fetch_available = True
+        blocked.parser.parse(["User-agent: *", "Disallow: /"])
+        monkeypatch.setattr(blocked, "_ensure_loaded", AsyncMock(return_value=True))
+
+        result = await blocked.check_url("https://www.koreabaseball.com/Player/Trade.aspx")
+
+        assert result.decision is ComplianceDecision.ROBOTS_BLOCKED
+        assert result.reason == "kbo_robots_blocked"
+        assert not result.allowed
+
+        unavailable = ComplianceChecker()
+        unavailable._policy_fetch_available = False
+        unavailable.parser.parse(["User-agent: *", "Disallow: /"])
+        monkeypatch.setattr(unavailable, "_ensure_loaded", AsyncMock(return_value=True))
+
+        result = await unavailable.check_url("https://www.koreabaseball.com/Player/Trade.aspx")
+
+        assert result.decision is ComplianceDecision.POLICY_UNAVAILABLE
+        assert result.reason == "robots_policy_unavailable"
+        assert not result.allowed
+
+    @pytest.mark.asyncio
+    async def test_policy_lift_is_reported_once_without_triggering_a_fetch(self, monkeypatch):
+        checker = ComplianceChecker()
+        refreshes = iter((True, True, False))
+        policies = iter(("User-agent: *\nDisallow: /", "User-agent: *\nDisallow:\n", None))
+
+        async def refresh():
+            refreshed = next(refreshes)
+            body = next(policies)
+            if body is not None:
+                checker._replace_policy(body.splitlines())
+                checker._policy_fetch_available = True
+            return refreshed
+
+        monkeypatch.setattr(checker, "_ensure_loaded", refresh)
+        url = "https://www.koreabaseball.com/Player/Trade.aspx"
+
+        initially_blocked = await checker.check_url(url)
+        policy_lifted = await checker.check_url(url)
+        cached_allowed = await checker.check_url(url)
+
+        assert initially_blocked.decision is ComplianceDecision.ROBOTS_BLOCKED
+        assert not initially_blocked.policy_resumable
+        assert policy_lifted.allowed
+        assert policy_lifted.policy_resumable
+        assert cached_allowed.allowed
+        assert not cached_allowed.policy_resumable

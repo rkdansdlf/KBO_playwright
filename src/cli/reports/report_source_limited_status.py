@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
 
+from src.constants import KBO_COLLECTED_START_YEAR, KBO_SOURCE_LIMITED_START_YEAR
 from src.models.game import (
     Game,
     GameBattingStat,
@@ -53,10 +54,10 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 #: Oldest season with no published boxscore bodies. Measured 2026-10-12.
-SOURCE_LIMITED_START = 1982
+SOURCE_LIMITED_START = KBO_SOURCE_LIMITED_START_YEAR
 
 #: First season whose bodies were collected.
-COLLECTED_START = 2001
+COLLECTED_START = KBO_COLLECTED_START_YEAR
 
 #: The label attached to every row this report lists.
 MANUAL_REASON = "MANUAL_BASEBALL_DATA_REQUIRED"

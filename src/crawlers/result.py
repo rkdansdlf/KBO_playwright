@@ -65,6 +65,8 @@ class CrawlResult[T]:
     error_code: str | None = None
     url: str = ""
     content_type: str | None = None
+    policy_refusal_reason: str | None = None
+    policy_refusal_url: str | None = None
 
     def __post_init__(self) -> None:
         """Reject a classification that contradicts the outcome.
@@ -76,6 +78,11 @@ class CrawlResult[T]:
         """
         if self.outcome in {CrawlOutcome.SUCCESS, CrawlOutcome.EMPTY} and self.error_code is not None:
             message = f"{self.outcome} cannot carry a failure error_code (got {self.error_code!r})"
+            raise ValueError(message)
+        if self.outcome in {CrawlOutcome.SUCCESS, CrawlOutcome.EMPTY} and (
+            self.policy_refusal_reason is not None or self.policy_refusal_url is not None
+        ):
+            message = f"{self.outcome} cannot carry policy-refusal evidence"
             raise ValueError(message)
 
     @property
@@ -134,6 +141,8 @@ class CrawlResult[T]:
         retry_after: float | None = None,
         url: str = "",
         content_type: str | None = None,
+        policy_refusal_reason: str | None = None,
+        policy_refusal_url: str | None = None,
     ) -> CrawlResult[Any]:
         """Build a failed result, rejecting outcomes that are not failures.
 
@@ -148,6 +157,9 @@ class CrawlResult[T]:
             url: Target URL.
             content_type: Response media type, when available. Other response
                 headers are intentionally not retained.
+            policy_refusal_reason: Explicit policy refusal on a secondary source;
+                the overall run can still fail because its primary source failed.
+            policy_refusal_url: URL refused by that secondary source's policy.
 
         Returns:
             A failed result.
@@ -164,6 +176,8 @@ class CrawlResult[T]:
             retry_after=retry_after,
             url=url,
             content_type=content_type,
+            policy_refusal_reason=policy_refusal_reason,
+            policy_refusal_url=policy_refusal_url,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -176,6 +190,8 @@ class CrawlResult[T]:
             "retry_after": self.retry_after,
             "error": self.error,
             "error_code": self.error_code,
+            "policy_refusal_reason": self.policy_refusal_reason,
+            "policy_refusal_url": self.policy_refusal_url,
             "url": self.url,
             "content_type": self.content_type,
         }

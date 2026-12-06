@@ -17,6 +17,7 @@ from src.crawlers.team_batting_stats_crawler import TeamBattingStatsCrawler
 from src.crawlers.team_pitching_stats_crawler import TeamPitchingStatsCrawler
 from src.models.crawl_dead_letter import CrawlDeadLetter
 from src.models.crawl_execution import CrawlExecutionRun
+from src.utils.compliance import ComplianceDecision, ComplianceResult
 
 
 @pytest.fixture(autouse=True)
@@ -128,7 +129,10 @@ async def test_player_movement_is_source_limited_before_pool_start() -> None:
 
     crawler = PlayerMovementCrawler()
     with (
-        patch("src.crawlers.player_movement_crawler.compliance.is_allowed", new=AsyncMock(return_value=False)),
+        patch(
+            "src.crawlers.player_movement_crawler.compliance.check_url",
+            new=AsyncMock(return_value=ComplianceResult(ComplianceDecision.ROBOTS_BLOCKED)),
+        ),
         patch("src.crawlers.player_movement_crawler.AsyncPlaywrightPool") as pool,
     ):
         result = await crawler.crawl_years(2025, 2026)
@@ -281,7 +285,10 @@ async def test_roster_transaction_is_source_limited_before_http_request() -> Non
 
     crawler = RosterTransactionCrawler()
     with (
-        patch("src.crawlers.roster_transaction_crawler.compliance.is_allowed", new=AsyncMock(return_value=False)),
+        patch(
+            "src.crawlers.roster_transaction_crawler.compliance.check_url",
+            new=AsyncMock(return_value=ComplianceResult(ComplianceDecision.ROBOTS_BLOCKED)),
+        ),
         patch("src.services.crawl_run_service.SessionLocal", factory),
         patch.object(crawler._http, "fetch_text", new=AsyncMock()) as fetch,
         patch.object(crawler, "_crawl_desktop_page", new=AsyncMock()) as desktop,

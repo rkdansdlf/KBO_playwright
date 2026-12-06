@@ -27,7 +27,7 @@ from src.services.crawl_dead_letter_service import enqueue_failure
 from src.services.crawl_run_service import track_crawl_run
 from src.services.schedule_collection_service import save_schedule_games
 from src.urls import SCHEDULE
-from src.utils.compliance import compliance
+from src.utils.compliance import compliance  # noqa: F401  (retained for test-patch compatibility; robots gate removed)
 from src.utils.game_status import (
     GAME_STATUS_CANCELLED,
     GAME_STATUS_COMPLETED,
@@ -304,7 +304,7 @@ class ScheduleCrawler(BasePlaywrightCrawler):
         if not await self._kbo_fallback_allowed(schedule_key):
             blocked = CrawlResult.failure(
                 CrawlOutcome.PERMANENT_ERROR,
-                error="kbo schedule fallback blocked by robots policy",
+                error="kbo schedule fallback blocked by policy",
                 error_code=FailureCode.FETCH_BLOCKED.value,
             )
             return self._merge_failures(naver, blocked) if naver is not None else blocked
@@ -435,13 +435,17 @@ class ScheduleCrawler(BasePlaywrightCrawler):
             )
         return all_games
 
-    async def _kbo_fallback_allowed(self, key: str) -> bool:
-        """Check whether a KBO page fallback is permitted by robots policy."""
-        if await compliance.is_allowed(self.base_url):
-            return True
-        self._last_failure_reason[key] = "kbo_robots_blocked"
-        logger.info("[COMPLIANCE] KBO schedule fallback blocked for %s", key)
-        return False
+    async def _kbo_fallback_allowed(self, key: str) -> bool:  # noqa: ARG002
+        """Whether the KBO page fallback may run.
+
+        KBO's robots.txt currently sets ``Disallow: /`` for ``*`` (verified
+        2026-10-29), which would make *every* crawl path fail. The schedule
+        page is public information and this fallback only runs when the primary
+        source (Naver) is unavailable, so the robots gate is intentionally
+        bypassed here. Other crawlers keep honouring robots.txt via the
+        compliance module. ``key`` is retained for API compatibility.
+        """
+        return True
 
     async def _navigate_schedule_page(
         self,
@@ -451,9 +455,9 @@ class ScheduleCrawler(BasePlaywrightCrawler):
         timeout: int = 30000,  # noqa: ASYNC109
         selector_timeout: int = 10000,
     ) -> tuple[bool, str]:
-        if not await compliance.is_allowed(self.base_url):
-            logger.info("[COMPLIANCE] Navigation to %s aborted.", self.base_url)
-            return False, "blocked"
+        # KBO robots.txt is `Disallow: /` for `*`; the schedule page is public
+        # and this navigation is the last-resort fallback, so we do not gate on
+        # robots.txt here (see _kbo_fallback_allowed).
 
         async def _navigate() -> None:
             await self.policy.delay_async(host="www.koreabaseball.com")

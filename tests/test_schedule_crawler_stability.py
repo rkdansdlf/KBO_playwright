@@ -46,7 +46,7 @@ class _FakeSchedulePage:
     async def wait_for_selector(self, selector: str, **kwargs):
         self.selector_calls.append((selector, kwargs))
 
-    async def wait_for_function(self, script: str, arg=None, **kwargs):
+    async def wait_for_function(self, script: str, *, arg=None, **kwargs):
         # The crawler waits until the table shows the requested month; the fake records the call.
         self.function_calls.append((script, arg, kwargs))
 
@@ -88,7 +88,7 @@ def test_navigate_schedule_page_uses_compliance_delay_retry_and_selector(monkeyp
 
     assert ok is True
     assert reason == "ok"
-    assert fake_compliance.urls == [crawler.base_url]
+    assert fake_compliance.urls == []
     assert policy.retry_calls == 1
     assert policy.delay_hosts == ["www.koreabaseball.com"]
     assert page.goto_calls[0][0] == crawler.base_url
@@ -139,11 +139,8 @@ def test_extract_games_filters_invalid_rows_and_normalizes_status():
 
 
 def test_crawl_month_records_schedule_empty_reason(monkeypatch):
-    fake_compliance = _FakeCompliance()
     page = _FakeSchedulePage(raw_games=[])
     crawler = ScheduleCrawler(policy=_FakePolicy())
-
-    monkeypatch.setattr(schedule_module, "compliance", fake_compliance)
 
     games = asyncio.run(crawler._crawl_month(page, 2025, 4))
 

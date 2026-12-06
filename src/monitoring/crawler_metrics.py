@@ -171,6 +171,13 @@ CRAWL_SOURCE_LIMITED_TOTAL = Counter(
     ["crawler", "reason"],
 )
 
+CRAWL_SOURCE_LIMITED_ACTIVE = Gauge(
+    "kbo_crawl_source_limited_active",
+    "Whether the latest terminal run was source-limited, by bounded reason. "
+    "Unlike the cumulative source-limited counter, this is cleared by the next run that consults its source.",
+    ["crawler", "reason"],
+)
+
 CRAWL_LAST_SOURCE_CONSULTED_TIMESTAMP = Gauge(
     "kbo_crawl_last_source_consulted_timestamp",
     "Unix time of the last run that actually consulted its source, or 0 when none has. "
@@ -304,6 +311,8 @@ def record_crawl_run(run: CrawlExecutionRun) -> bool:
     CRAWL_RUNS_TOTAL.labels(crawler=crawler, status=status).inc()
 
     limited_reason = source_limited_reason(getattr(run, "checkpoint", None))
+    for reason in SOURCE_LIMITED_REASONS | {UNKNOWN_SOURCE_LIMITED_REASON}:
+        CRAWL_SOURCE_LIMITED_ACTIVE.labels(crawler=crawler, reason=reason).set(float(reason == limited_reason))
     if limited_reason is not None:
         CRAWL_SOURCE_LIMITED_TOTAL.labels(crawler=crawler, reason=limited_reason).inc()
     else:
@@ -389,6 +398,7 @@ __all__ = [
     "CRAWL_RECORDS_WRITTEN_LAST",
     "CRAWL_RECORDS_WRITTEN_TOTAL",
     "CRAWL_RUNS_TOTAL",
+    "CRAWL_SOURCE_LIMITED_ACTIVE",
     "CRAWL_SOURCE_LIMITED_TOTAL",
     "DURATION_BUCKETS",
     "FULL_SUCCESS_STATUS",

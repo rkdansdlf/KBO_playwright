@@ -11,6 +11,7 @@ from src.crawlers.player_movement_outcome import (
     PlayerMovementPageRead,
     PlayerMovementStatus,
 )
+from src.utils.compliance import ComplianceDecision, ComplianceResult
 
 
 @pytest.fixture
@@ -20,7 +21,10 @@ def crawler():
 
 @pytest.fixture(autouse=True)
 def allow_kbo_source(monkeypatch):
-    monkeypatch.setattr("src.crawlers.player_movement_crawler.compliance.is_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        "src.crawlers.player_movement_crawler.compliance.check_url",
+        AsyncMock(return_value=ComplianceResult(ComplianceDecision.ALLOWED)),
+    )
 
 
 def _read(*rows: dict) -> PlayerMovementPageRead:

@@ -33,6 +33,10 @@ KBO_COLLECTED_START_YEAR = 2001
 KBO_PLAYOFF_ERA_END = 2006
 KBO_SEMI_PLAYOFF_ERA_END = 2014
 KBO_QUALITY_AUDIT_START_YEAR = 2020
+#: Oldest season with no published boxscore bodies. Those rows carry a score
+#: and no body, and a date-ordered crawl sweep rewrote ``game_status`` on
+#: them, so ``game_status`` no longer says which games were played.
+KBO_SOURCE_LIMITED_START_YEAR = 1982
 #: Automatic jobs must never write games before this year. Older rows require
 #: an explicit operator run with game IDs (see auto-healer historical guard).
 AUTO_HEAL_HISTORY_FLOOR_YEAR = 2001

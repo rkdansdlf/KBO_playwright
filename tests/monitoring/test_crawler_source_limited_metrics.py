@@ -87,6 +87,16 @@ def _limited_total(crawler: str, reason: str) -> float:
     return value or 0.0
 
 
+def _active_limited(crawler: str, reason: str) -> float:
+    return (
+        REGISTRY.get_sample_value(
+            "kbo_crawl_source_limited_active",
+            {"crawler": crawler, "reason": reason},
+        )
+        or 0.0
+    )
+
+
 class TestASkippedRunIsCountedButNotConsulted:
     """The pair that was previously the same number."""
 
@@ -182,6 +192,29 @@ class TestTheReasonLabelIsBounded:
         )
 
         assert _limited_total("no_reason", "other") == before + 1
+
+
+class TestTheCurrentPolicySkipIsNotTheHistoricalCounter:
+    def test_current_reason_is_set_on_a_skip_and_cleared_by_a_later_consult(self) -> None:
+        crawler = "preview"
+        metrics.record_crawl_run(_limited(reason="kbo_robots_blocked", crawler=crawler))
+
+        assert _active_limited(crawler, "kbo_robots_blocked") == 1.0
+        assert _active_limited(crawler, "compliance_blocked") == 0.0
+        assert _success_value(crawler) > 0.0
+        assert _consulted_value(crawler) == 0.0
+
+        metrics.record_crawl_run(_run(crawler=crawler, status="success"))
+
+        assert _active_limited(crawler, "kbo_robots_blocked") == 0.0
+        assert _consulted_value(crawler) > 0.0
+
+    def test_a_different_limited_reason_is_not_the_robots_block(self) -> None:
+        crawler = "roster_transactions"
+        metrics.record_crawl_run(_limited(reason="robots_policy_unavailable", crawler=crawler))
+
+        assert _active_limited(crawler, "robots_policy_unavailable") == 1.0
+        assert _active_limited(crawler, "kbo_robots_blocked") == 0.0
 
 
 class TestAMalformedCheckpointDoesNotBreakTheProjection:

@@ -636,6 +636,69 @@ class TestRunYields:
 
         assert summary.yields is True
 
+    def test_policy_refusal_and_later_success_are_kept_as_distinct_checkpoints(
+        self,
+        scratch_db: sessionmaker,
+    ) -> None:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        blocked_at = now - timedelta(hours=2)
+        consulted_at = now - timedelta(hours=1)
+        with scratch_db() as session:
+            session.execute(
+                text(
+                    "INSERT INTO crawl_execution_runs "
+                    "(crawler, status, records_read, records_written, started_at, checkpoint) "
+                    "VALUES ('preview', 'success', 0, 0, :started, :checkpoint)"
+                ),
+                {
+                    "started": blocked_at,
+                    "checkpoint": '{"outcome":"source_limited","reason":"kbo_robots_blocked"}',
+                },
+            )
+            session.execute(
+                text(
+                    "INSERT INTO crawl_execution_runs "
+                    "(crawler, status, records_read, records_written, started_at) "
+                    "VALUES ('preview', 'success', 3, 0, :started)"
+                ),
+                {"started": consulted_at},
+            )
+            session.commit()
+
+        with scratch_db() as session:
+            summary = inv.run_summaries(session)["preview"]
+
+        assert summary.policy_blocked == 1
+        assert summary.last_policy_refusal_at == blocked_at
+        assert summary.last_policy_refusal_reason == "kbo_robots_blocked"
+        assert summary.last_consulted_success_at == consulted_at
+
+    def test_blocked_fallback_evidence_does_not_relabel_a_failed_run_as_source_limited(
+        self,
+        scratch_db: sessionmaker,
+    ) -> None:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        with scratch_db() as session:
+            session.execute(
+                text(
+                    "INSERT INTO crawl_execution_runs "
+                    "(crawler, status, records_read, records_written, started_at, error_code, checkpoint) "
+                    "VALUES ('roster_transactions', 'failed', 0, 0, :started, 'FETCH_TIMEOUT', :checkpoint)"
+                ),
+                {
+                    "started": now,
+                    "checkpoint": '{"policy_blocked_reason":"kbo_robots_blocked","policy_blocked_source":"desktop_fallback"}',
+                },
+            )
+            session.commit()
+
+        with scratch_db() as session:
+            summary = inv.run_summaries(session)["roster_transactions"]
+
+        assert summary.policy_blocked == 1
+        assert summary.last_policy_refusal_reason == "kbo_robots_blocked"
+        assert summary.last_consulted_success_at is None
+
     def test_the_ledger_name_overrides_the_module_name(
         self,
         scratch_db: sessionmaker,
@@ -1031,6 +1094,65 @@ class TestObservationBeatsInference:
         )
         assert status is inv.PolicyStatus.BLOCKED
         assert basis is inv.PolicyBasis.OBSERVED
+
+    def test_a_blocked_fallback_url_is_separate_from_the_actual_source_url(
+        self,
+        tmp_path: Path,
+        scratch_db: sessionmaker,
+    ) -> None:
+        directory = self._crawler(tmp_path)
+        with scratch_db() as session:
+            session.execute(
+                text(
+                    "INSERT INTO crawl_execution_runs (crawler, status, records_read, records_written, "
+                    "source_url, started_at, error_code, checkpoint) "
+                    "VALUES ('roster_transactions', 'failed', 0, 0, :source_url, :started, "
+                    "'FETCH_TIMEOUT', :checkpoint)"
+                ),
+                {
+                    "source_url": "https://permitted.test/mobile-roster",
+                    "started": datetime.now(UTC).replace(tzinfo=None),
+                    "checkpoint": (
+                        '{"policy_blocked_reason":"kbo_robots_blocked",'
+                        '"policy_blocked_source":"desktop_fallback",'
+                        '"policy_blocked_url":"https://blocked.test/Player/Register.aspx"}'
+                    ),
+                },
+            )
+            session.commit()
+
+        with scratch_db() as session:
+            summary = inv.run_summaries(session)["roster_transactions"]
+
+        assert summary.observed_urls == ("https://permitted.test/mobile-roster",)
+        assert summary.policy_refusal_urls == ("https://blocked.test/Player/Register.aspx",)
+        (directory / "roster_transaction_crawler.py").write_text(
+            'MOBILE_URL = "https://permitted.test/mobile-roster"\n',
+            encoding="utf-8",
+        )
+        row = next(
+            row
+            for row in inv._build_rows(
+                sources=inv._Sources(
+                    verdicts={"permitted.test": inv.HostVerdict.ALLOWED},
+                    crawler_dir=directory,
+                    policy_dir=directory,
+                ),
+                measurements={},
+                chunks={},
+                ledger=inv._Ledger(
+                    runs={"roster_transactions": summary},
+                    observed={"roster_transactions": summary.observed_urls},
+                ),
+            )
+            if row.crawler == "roster_transaction_crawler"
+        )
+
+        assert row.policy_status is inv.PolicyStatus.BLOCKED
+        assert row.policy_basis is inv.PolicyBasis.POLICY_REFUSAL
+        assert row.runs is not None
+        assert row.runs.observed_urls == ("https://permitted.test/mobile-roster",)
+        assert row.runs.policy_refusal_urls == ("https://blocked.test/Player/Register.aspx",)
 
     def test_an_empty_piece_of_a_joined_source_is_not_a_url(self, scratch_db: sessionmaker) -> None:
         """A trailing separator is a formatting slip, not an unread host.

@@ -201,7 +201,9 @@ def _referenced_metric_names(text: str) -> set[str]:
     counting a reference here while declining to declare the series would make
     every notification rule look like it referenced a missing metric.
     """
-    names = set(re.findall(r"\bkbo_[a-z0-9_]+", text))
+    # A label value is not a metric identifier; remove selectors before scanning.
+    selector_free = re.sub(r"\{[^{}]*\}", "{}", text)
+    names = set(re.findall(r"\bkbo_[a-z0-9_]+", selector_free))
     return {name for name in names if not any(name.startswith(prefix) for prefix in OWNED_ELSEWHERE)}
 
 
@@ -219,6 +221,11 @@ def _all_referenced_names() -> set[str]:
 
 
 class TestRulesReferenceRealMetrics:
+    def test_label_values_are_not_counted_as_metric_references(self):
+        assert _referenced_metric_names('kbo_crawl_source_limited_active{reason="kbo_robots_blocked"}') == {
+            "kbo_crawl_source_limited_active",
+        }
+
     def test_every_referenced_metric_is_declared_in_code(self):
         missing = sorted(_all_referenced_names() - _declared_metric_names())
 

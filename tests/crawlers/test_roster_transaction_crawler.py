@@ -14,11 +14,15 @@ from src.crawlers.http_client import CrawlerHttpClient, HttpPolicy
 from src.crawlers.result import CrawlOutcome, CrawlResult
 from src.crawlers.roster_transaction_crawler import ROSTER_CRAWLER_NAME, RosterTransactionCrawler
 from src.models.crawl_execution import CrawlExecutionRun
+from src.utils.compliance import ComplianceDecision, ComplianceResult
 
 
 @pytest.fixture(autouse=True)
 def allow_kbo_source(monkeypatch):
-    monkeypatch.setattr("src.crawlers.roster_transaction_crawler.compliance.is_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        "src.crawlers.roster_transaction_crawler.compliance.check_url",
+        AsyncMock(return_value=ComplianceResult(ComplianceDecision.ALLOWED)),
+    )
     # `goto_with_retry` runs the SSRF guard, which resolves the host over DNS
     # before navigating. A unit test must not depend on the resolver: when it
     # fails, the navigation raises ``ValueError("DNS resolution failed for:
@@ -583,6 +587,27 @@ class TestSaveToDb:
 
 
 class TestDesktopCrawl:
+    @pytest.mark.asyncio
+    async def test_robots_blocked_fallback_is_classified_without_starting_browser(self):
+        crawler = RosterTransactionCrawler()
+        pool = MagicMock()
+        pool.start = AsyncMock()
+
+        with (
+            patch(
+                "src.crawlers.roster_transaction_crawler.compliance.check_url",
+                new=AsyncMock(return_value=ComplianceResult(ComplianceDecision.ROBOTS_BLOCKED)),
+            ),
+            patch("src.crawlers.roster_transaction_crawler.AsyncPlaywrightPool", return_value=pool),
+        ):
+            result = await crawler._crawl_desktop_page(date(2025, 6, 15))
+
+        assert result.outcome is CrawlOutcome.PERMANENT_ERROR
+        assert result.error_code == FailureCode.FETCH_BLOCKED.value
+        assert result.policy_refusal_reason == "kbo_robots_blocked"
+        assert result.policy_refusal_url == crawler.register_url
+        pool.start.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_crawls_all_teams_releases_and_closes_owned_pool(self):
         crawler = RosterTransactionCrawler()

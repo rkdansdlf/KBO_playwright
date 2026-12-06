@@ -38,6 +38,7 @@ from src.crawlers.game_detail_outcome import (
     resolve_attempt,
 )
 from src.crawlers.http_client import CircuitPolicy, CrawlerHttpClient, HttpPolicy
+from src.crawlers.relay_crawler import RelayCrawler
 from src.crawlers.result import CrawlOutcome, CrawlResult
 from src.models.crawl_execution import CrawlExecutionRun
 
@@ -107,6 +108,24 @@ def _no_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(throttle, "default_delay", 0.0)
     monkeypatch.setattr(throttle, "jitter", 0.0)
     monkeypatch.setattr(throttle, "_last_request_times", {})
+
+
+@pytest.fixture(autouse=True)
+def _no_schedule_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Block the record-ID schedule lookup so tests never touch the network.
+
+    ``_resolve_record_naver_id`` resolves the Naver game ID through the
+    today-games schedule (real HTTP over up to +/-7 query dates) before
+    falling back to ``_map_to_naver_id``. Stubbing the resolver to ``None``
+    keeps every test on the fallback path: no network, no ~8.5s per-test
+    cost, and the computed ``_map_to_naver_id`` value the mock handlers
+    expect stays in the record URL.
+    """
+
+    async def _resolve_none(self, game_id, **kwargs):
+        return None
+
+    monkeypatch.setattr(RelayCrawler, "_resolve_naver_game_id", _resolve_none)
 
 
 def _naver_transport(handler) -> CrawlerHttpClient:

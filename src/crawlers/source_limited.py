@@ -21,13 +21,22 @@ from __future__ import annotations
 #: The checkpoint outcome meaning "the source was never consulted".
 SOURCE_LIMITED_OUTCOME = "source_limited"
 
+KBO_ROBOTS_BLOCKED_REASON = "kbo_robots_blocked"
+ROBOTS_POLICY_UNAVAILABLE_REASON = "robots_policy_unavailable"
+
 #: Reasons a run may be source-limited, as a closed set for the metric label.
 #:
 #: Same argument as the crawler-label pattern: a free-form reason would let a
 #: caller mistake multiply series. Anything outside this set is bucketed rather
 #: than dropped, so an unknown reason is still counted -- it just cannot invent
 #: a label.
-SOURCE_LIMITED_REASONS = frozenset({"compliance_blocked", "kbo_robots_blocked"})
+SOURCE_LIMITED_REASONS = frozenset(
+    {
+        "compliance_blocked",
+        KBO_ROBOTS_BLOCKED_REASON,
+        ROBOTS_POLICY_UNAVAILABLE_REASON,
+    },
+)
 UNKNOWN_SOURCE_LIMITED_REASON = "other"
 
 
@@ -58,9 +67,27 @@ def source_limited_reason(checkpoint: object) -> str | None:
     return UNKNOWN_SOURCE_LIMITED_REASON
 
 
+def policy_refusal_reason(checkpoint: object) -> str | None:
+    """Return bounded policy-refusal evidence, including a blocked fallback.
+
+    A run can consult its primary source and still be refused by a policy on its
+    fallback. Such a run remains a failure, not ``source_limited``, but the
+    checkpoint can preserve the explicit policy decision for inventory/reporting.
+    """
+    if not isinstance(checkpoint, dict):
+        return None
+    outcome = checkpoint.get("outcome")
+    key = "reason" if outcome == SOURCE_LIMITED_OUTCOME else "policy_blocked_reason"
+    reason = checkpoint.get(key)
+    return reason if isinstance(reason, str) and reason in SOURCE_LIMITED_REASONS else None
+
+
 __all__ = [
+    "KBO_ROBOTS_BLOCKED_REASON",
+    "ROBOTS_POLICY_UNAVAILABLE_REASON",
     "SOURCE_LIMITED_OUTCOME",
     "SOURCE_LIMITED_REASONS",
     "UNKNOWN_SOURCE_LIMITED_REASON",
+    "policy_refusal_reason",
     "source_limited_reason",
 ]

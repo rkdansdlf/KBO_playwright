@@ -4,7 +4,9 @@ The ledger speaks three dialects and none of them was written down. A run's
 `status` says whether the run completed. An `error_code` says why it failed. A
 `checkpoint` JSON blob carries an `outcome` and a `reason` for runs that completed
 without collecting -- and those are recorded as `success`, because the run did
-what it was asked and the answer was "nothing here".
+what it was asked and the answer was "nothing here". A failed primary with a
+policy-blocked fallback can separately record `policy_blocked_reason` without
+pretending the whole run was source-limited.
 
 That last part cost a wrong conclusion twice. `source_limited` was looked for in
 `status` and found zero times, which read as "the fix is not deployed" when it was
@@ -21,6 +23,8 @@ from __future__ import annotations
 import json
 from enum import StrEnum
 from typing import TYPE_CHECKING
+
+from src.crawlers.source_limited import policy_refusal_reason
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -67,6 +71,7 @@ class SourceLimitReason(StrEnum):
     """Why a run was source-limited."""
 
     KBO_ROBOTS_BLOCKED = "kbo_robots_blocked"
+    ROBOTS_POLICY_UNAVAILABLE = "robots_policy_unavailable"
 
 
 #: Outcomes that mean a source was refused rather than unreachable.
@@ -76,8 +81,8 @@ class SourceLimitReason(StrEnum):
 #: would send a robots block into the retry queue.
 REFUSAL_OUTCOMES = frozenset({CheckpointOutcome.SOURCE_LIMITED.value})
 
-#: Refusals recorded the older way, as an error code. `FETCH_BLOCKED` is what the
-#: food crawler still writes; new code writes the outcome above.
+#: Refusals recorded as an error code. `FETCH_BLOCKED` is what the food crawler
+#: still writes; a blocked fallback can carry its explicit reason in checkpoint.
 REFUSAL_ERROR_CODES = frozenset({"FETCH_BLOCKED"})
 
 
@@ -120,7 +125,7 @@ def is_refusal(*, error_code: str | None = None, checkpoint: object = None) -> b
     if error_code and error_code in REFUSAL_ERROR_CODES:
         return True
     parsed = parse_checkpoint(checkpoint)
-    return str(parsed.get("outcome") or "") in REFUSAL_OUTCOMES
+    return str(parsed.get("outcome") or "") in REFUSAL_OUTCOMES or policy_refusal_reason(parsed) is not None
 
 
 def is_source_limited(checkpoint: object = None) -> bool:
@@ -151,7 +156,15 @@ EXPLANATIONS: dict[str, dict[str, str]] = {
     "checkpoint.reason": {
         SourceLimitReason.KBO_ROBOTS_BLOCKED.value: (
             "koreabaseball.com's robots.txt disallows this path for generic agents"
-        )
+        ),
+        SourceLimitReason.ROBOTS_POLICY_UNAVAILABLE.value: (
+            "robots.txt could not be retrieved; the crawler failed closed without consulting the source"
+        ),
+    },
+    "checkpoint.policy_blocked_reason": {
+        SourceLimitReason.KBO_ROBOTS_BLOCKED.value: (
+            "the desktop fallback was refused by KBO robots.txt after the primary source failed"
+        ),
     },
 }
 
