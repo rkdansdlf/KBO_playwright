@@ -317,7 +317,7 @@ SEED_DATA: list[dict] = [
         "target_domain": "food",
         "reliability": "high",
         "crawl_frequency": "seasonal",
-        "base_url": "https://www.giantsclub.com/food",
+        "base_url": "https://www.giantsclub.com/html/?pcode=207",
         "is_active": True,
     },
     # === P1: 좌석 (보강) ===
@@ -328,7 +328,7 @@ SEED_DATA: list[dict] = [
         "target_domain": "seat",
         "reliability": "high",
         "crawl_frequency": "seasonal",
-        "base_url": "https://www.lgtwins.com/ticket/general",
+        "base_url": "https://www.doosanbears.com/bears/stadium",
         "is_active": True,
     },
     # === P1: 주차 (보강) ===

@@ -49,15 +49,19 @@ TEAM_FOOD_SOURCES: dict[str, dict[str, Any]] = {
     # expired on 2026-08-08 and is in the registry's redemption period with no
     # NS records, so it cannot resolve and never will again without the former
     # owner acting. Keeping it produced one DNS failure per run and nothing else.
+    # The `NC` source was removed on 2026-12-07 for the same shape of reason:
+    # its page (ncdinos.com/dinos/stadium.do) is a facility map that carries no
+    # menu text at all -- measured 2026-12-07, 먹거리/매점/식음 appear nowhere on
+    # the NC site -- so it produced PARSE_EMPTY every run and never wrote a
+    # row. The Changwon vendors in the database come from the static seed
+    # (scripts/seed_stadium_food.py), which remains the fallback for NC.
+    # LT's old URL (giantsclub.com/food) answers HTTP 200 with the site's
+    # "page removed" screen (measured 2026-12-07); the stadium guide page
+    # (pcode=207) is the live page and carries the 롯데리아 광장점 menu.
     "LT": {
         "source_key": "lotte_giants_fnb",
         "stadium_id": "SAJIK",
-        "url": "https://www.giantsclub.com/food",
-    },
-    "NC": {
-        "source_key": "nc_dinos_food_seat",
-        "stadium_id": "CHANGWON",
-        "url": "https://www.ncdinos.com/dinos/stadium.do",
+        "url": "https://www.giantsclub.com/html/?pcode=207",
     },
 }
 

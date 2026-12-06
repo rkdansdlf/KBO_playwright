@@ -68,6 +68,27 @@ def _wire_sessions(monkeypatch: pytest.MonkeyPatch, session_factory: sessionmake
     monkeypatch.setattr("src.services.crawl_dead_letter_service.SessionLocal", session_factory)
 
 
+@pytest.fixture(autouse=True)
+def _two_food_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the sweep a second team, whatever the live source list holds.
+
+    The contracts in this file are about one team's write failing while
+    another team's rows land; they must not go silent just because a live
+    source was retired (NC was, on 2026-12-07). The second entry is synthetic
+    and exists only inside the test process.
+    """
+    sources = {
+        **TEAM_FOOD_SOURCES,
+        "NC": {
+            "source_key": "test_nc_food",
+            "stadium_id": "CHANGWON",
+            "url": "https://example.invalid/nc-food",
+        },
+    }
+    monkeypatch.setattr("src.crawlers.food_crawler.TEAM_FOOD_SOURCES", sources)
+    monkeypatch.setattr(f"{__name__}.TEAM_FOOD_SOURCES", sources)
+
+
 def _crawler(failing_urls: set[str] | None = None) -> FoodCrawler:
     failing = failing_urls or set()
 
