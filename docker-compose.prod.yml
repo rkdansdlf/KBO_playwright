@@ -1,3 +1,8 @@
+# NOT THE CURRENT OPERATIONAL PATH (2026-11-25).
+# The running host uses `docker-compose.dev.yml` + `docker-compose.local.yml
+# --profile local-db`; see Docs/runbooks/DOCKER_HOST_STABILITY.md. This file is
+# a reference PostgreSQL production template, not the deployed compose set.
+#
 # Production stack (PostgreSQL primary).
 #
 # Differences from docker-compose.dev.yml, and why:

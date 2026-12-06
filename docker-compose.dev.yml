@@ -20,9 +20,9 @@
 #   docker compose -f docker-compose.dev.yml --profile local-rag up -d
 services:
   postgres:
-    image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54
+    image: pgvector/pgvector:pg16
     profiles: ["local-db"]
-    restart: always
+    restart: unless-stopped
     container_name: kbo_postgres
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-kbo}
@@ -33,7 +33,7 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d bega_prod"]
       interval: 10s
       timeout: 5s
       retries: 5
