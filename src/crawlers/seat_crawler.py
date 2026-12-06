@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from src.crawlers.base import BaseHttpCrawler
 from src.crawlers.failure_taxonomy import FailureCode, classify_failure, stage_for_code
 from src.crawlers.http_client import CrawlerHttpClient, HttpPolicy
+from src.crawlers.result import CrawlResult
 from src.crawlers.sweep_outcome import CrawlSweepOutcome
 from src.db.engine import SessionLocal
 from src.models.crawl_execution import RUN_STATUS_FAILED, RUN_STATUS_PARTIAL
@@ -26,7 +27,6 @@ from src.services.crawl_run_service import track_crawl_run
 from src.utils.http_client import DEFAULT_HEADERS as HEADERS
 
 if TYPE_CHECKING:
-    from src.crawlers.result import CrawlResult
     from src.models.crawl_execution import CrawlExecutionRun
     from src.utils.request_policy import RequestPolicy
 
@@ -34,20 +34,32 @@ logger = logging.getLogger(__name__)
 
 SEAT_CRAWLER_NAME = "seat"
 SEAT_TARGET_TYPE = "seat_section"
+#: First HTTP status that means the server refused the page rather than served it.
+HTTP_CLIENT_ERROR_MIN = 400
 SEAT_CRAWL_EXCEPTIONS = (httpx.HTTPError, RuntimeError, ValueError, TypeError, OSError)
 SEAT_SAVE_EXCEPTIONS = (SQLAlchemyError, RuntimeError, ValueError, TypeError, OSError)
 MIN_SEAT_SECTION_NAME_LENGTH = 2
 
 TEAM_SEAT_SOURCES: dict[str, dict[str, Any]] = {
+    # lgtwins.com serves a leaf-only certificate chain: the Sectigo
+    # intermediate is not sent, so httpx and curl in the (Linux) scheduler
+    # container both fail verification -- measured 2026-12-07, curl (60) and
+    # ``CERTIFICATE_VERIFY_FAILED`` -- while Chromium through browserless
+    # returns 200. The entry stays because `_fetch_seat_page` recovers exactly
+    # this failure through a browser; see `_fetch_seat_page_via_browser`.
     "LG": {
         "source_key": "lg_twins_seat",
         "stadium_id": "JAMSIL",
         "url": "https://www.lgtwins.com/ticket/general",
     },
+    # OB used to share the LG URL above because both clubs play at Jamsil.
+    # The Doosan stadium page is reachable over plain HTTPS transport and
+    # names the same Jamsil sections, so OB reads its own site instead of
+    # inheriting LG's TLS defect.
     "OB": {
         "source_key": "seoul_stadium_seat",
         "stadium_id": "JAMSIL",
-        "url": "https://www.lgtwins.com/ticket/general",
+        "url": "https://www.doosanbears.com/bears/stadium",
     },
 }
 
@@ -234,8 +246,54 @@ class SeatCrawler(BaseHttpCrawler):
         result rather than an empty list. The two are indistinguishable from the
         outside -- a 404, a timeout and a page with no seat names on it all
         produced `[]` -- and only one of them is a reason to look again.
+
+        A failure with no HTTP status means the transport never received a
+        response (TLS, connect, timeout). Only then is a browser tried once:
+        lgtwins.com's incomplete certificate chain fails every Linux TLS
+        client but not Chromium, so that one host is recoverable and the
+        others are not worth a browser launch. A page that answered -- even
+        with an error status -- returns as-is.
         """
-        return await self._http.fetch_text(url)
+        result = await self._http.fetch_text(url)
+        if result.ok or result.http_status is not None:
+            return result
+        fallback = await self._fetch_seat_page_via_browser(url)
+        if fallback is not None and fallback.ok:
+            logger.info("Seat page %s recovered through browser fallback", url)
+            return fallback
+        return result
+
+    async def _fetch_seat_page_via_browser(self, url: str) -> CrawlResult[str] | None:
+        """Fetch one seat page through a browser, or ``None`` when that fails too.
+
+        ``chromium.launch()`` here routes to the browserless container when
+        ``PLAYWRIGHT_WS_ENDPOINT`` is configured (the patch in ``src/__init__``),
+        so the nightly job does not start a local browser on a 6 GB host.
+        """
+        html: str | None = None
+        status: int | None = None
+        try:
+            from playwright.async_api import Error as PlaywrightError
+            from playwright.async_api import async_playwright
+
+            async with async_playwright() as playwright:
+                browser = await playwright.chromium.launch(headless=True)
+                try:
+                    page = await browser.new_page()
+                    response = await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+                    status = response.status if response is not None else None
+                    if status is not None and status >= HTTP_CLIENT_ERROR_MIN:
+                        logger.warning("Browser fallback for %s answered HTTP %s", url, status)
+                        return None
+                    html = await page.content()
+                finally:
+                    await browser.close()
+        except (PlaywrightError, TimeoutError, RuntimeError, OSError, ValueError) as exc:
+            logger.warning("Browser fallback failed for %s: %s", url, exc)
+            return None
+        if not html:
+            return None
+        return CrawlResult.success(html, http_status=status or 200, url=url)
 
     async def _crawl_team_seats(self, team_code: str, info: dict) -> list[dict[str, Any]]:
         sections = []

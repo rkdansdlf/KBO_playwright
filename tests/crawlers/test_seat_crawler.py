@@ -113,6 +113,48 @@ class TestSeatCrawlerOperations:
         assert crawler._raw_pages == []
 
     @pytest.mark.asyncio
+    async def test_a_transport_failure_without_status_falls_back_to_browser(self):
+        """No HTTP status means no response arrived -- the LG TLS case.
+
+        lgtwins.com's incomplete chain fails the transport before any status
+        exists, and Chromium answers 200. The fallback must recover the page
+        rather than record a fetch failure for a page that exists.
+        """
+        crawler = SeatCrawler()
+        info = TEAM_SEAT_SOURCES["LG"]
+        crawler._http.fetch_text = AsyncMock(return_value=_failure("fetch_http_error", None))  # type: ignore[method-assign]
+        crawler._fetch_seat_page_via_browser = AsyncMock(return_value=_ok("<p>블루석</p>"))  # type: ignore[method-assign]
+
+        sections = await crawler._crawl_team_seats("LG", info)
+
+        crawler._fetch_seat_page_via_browser.assert_awaited_once_with(info["url"])
+        assert sections and sections[0]["section_name"] == "블루석"
+        assert crawler._raw_pages[0]["source_key"] == "lg_twins_seat"
+        assert crawler._team_failures == []
+
+    @pytest.mark.asyncio
+    async def test_an_answered_failure_does_not_fall_back_to_browser(self):
+        """A 503 was answered by the server; a browser would get the same 503."""
+        crawler = SeatCrawler()
+        info = TEAM_SEAT_SOURCES["LG"]
+        crawler._http.fetch_text = AsyncMock(return_value=_failure("fetch_http_error", 503))  # type: ignore[method-assign]
+        crawler._fetch_seat_page_via_browser = AsyncMock(return_value=_ok("<p>블루석</p>"))  # type: ignore[method-assign]
+
+        assert await crawler._crawl_team_seats("LG", info) == []
+
+        crawler._fetch_seat_page_via_browser.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_browser_fallback_keeps_the_transport_failure(self):
+        crawler = SeatCrawler()
+        info = TEAM_SEAT_SOURCES["LG"]
+        crawler._http.fetch_text = AsyncMock(return_value=_failure("fetch_http_error", None))  # type: ignore[method-assign]
+        crawler._fetch_seat_page_via_browser = AsyncMock(return_value=None)  # type: ignore[method-assign]
+
+        assert await crawler._crawl_team_seats("LG", info) == []
+        assert [code for _, code, _ in crawler._team_failures] == ["fetch_http_error"]
+
+    @pytest.mark.asyncio
     async def test_a_readable_page_with_no_seats_is_not_a_failure(self):
         """The other half of the distinction: readable, and genuinely empty."""
         html = "<html><body>빈 페이지</body></html>"
