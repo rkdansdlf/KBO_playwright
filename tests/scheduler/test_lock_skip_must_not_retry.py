@@ -27,9 +27,10 @@ from typing import TYPE_CHECKING
 import pytest
 from tenacity import wait_none
 
+import src.scheduler.jobs.daily as daily
 import src.scheduler.jobs.maintenance as maintenance
 from src.scheduler import locks
-from src.scheduler.locks import _LockSkipped
+from src.scheduler.locks import _LockSkipped, consume_gate_skip
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -101,3 +102,48 @@ def test_a_lock_skip_is_not_retried(
     assert any("skipped" in record.message for record in caplog.records), (
         "_with_lock_skip_guard never saw the skip, so its warning was lost"
     )
+
+
+#: Jobs that take a tier lock via ``_scheduler_job_lock`` but historically carried
+#: only the DB gate. A timeout there used to escape as an APScheduler job error.
+CONTEXT_LOCK_JOBS = (
+    (daily, "crawl_daily_games"),
+    (maintenance, "compute_park_factor_job"),
+)
+
+
+@pytest.mark.parametrize(("module", "name"), CONTEXT_LOCK_JOBS)
+def test_a_context_lock_skip_does_not_reach_apscheduler(
+    module: object,
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A contended tier lock is a clean skip, never a job failure.
+
+    Both jobs put ``with _scheduler_job_lock(...)`` outside their body ``try``, so
+    without ``_with_lock_skip_guard`` the ``_LockSkipped`` control-flow signal
+    reaches APScheduler's ``EVENT_JOB_ERROR``: a failed-job metric, a Sentry
+    exception, and a spurious ``스케줄러 잡 실패`` incident. The documented contract
+    is a quiet warning and a skip flag — exactly what the other tier-lock jobs do.
+    """
+    attempts: list[str] = []
+
+    @contextmanager
+    def _busy(*_args: object, **_kwargs: object) -> Iterator[None]:
+        attempts.append("acquire")
+        raise _LockSkipped("tier lock is held by another process")
+        yield  # pragma: no cover - keeps this a context manager
+
+    monkeypatch.setattr(module, "_scheduler_job_lock", _busy)
+    monkeypatch.setattr(daily, "_register_job", lambda *_a, **_k: None)
+    monkeypatch.setattr(daily, "_update_job_status", lambda *_a, **_k: None)
+    locks._reset_db_gate()
+    caplog.set_level(logging.WARNING, logger="src.scheduler.locks")
+
+    with caplog.at_level(logging.WARNING, logger="src.scheduler.locks"):
+        assert getattr(module, name)() is None
+
+    assert len(attempts) == 1, "a contended tier lock was retried instead of skipped"
+    assert any("skipped" in record.message for record in caplog.records), "the skip was not logged as a clean warning"
+    assert consume_gate_skip() is True, "the skip flag never reached the job lifecycle listener"

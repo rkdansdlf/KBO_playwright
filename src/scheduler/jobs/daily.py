@@ -389,6 +389,7 @@ def _damage_metadata(quality_report: object) -> dict[str, int | bool | None]:
 
 
 @_with_db_fail_fast_guard
+@_with_lock_skip_guard
 def crawl_daily_games() -> None:
     """Daily job: Run unified daily update entrypoint with dependency tracking.
 

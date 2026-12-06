@@ -693,6 +693,7 @@ def persist_homerun_factors(session: Session, year: int) -> int:
 
 
 @_with_db_fail_fast_guard
+@_with_lock_skip_guard
 def compute_park_factor_job() -> None:
     """Compute park factor for all stadiums (Sunday 05:30 KST).
 
