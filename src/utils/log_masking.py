@@ -106,6 +106,54 @@ def _mask_argument(value: object) -> object:
     return value
 
 
+def _mask_arguments(record: logging.LogRecord) -> bool:
+    """Mask the string arguments of ``record`` in place.
+
+    Args:
+        record: The record about to be emitted.
+
+    Returns:
+        Whether a non-string argument remains, i.e. whether rendering the
+        message could still reveal a secret the per-argument pass cannot see.
+
+    """
+    if not record.args:
+        return False
+    if isinstance(record.args, dict):
+        values = list(record.args.values())
+        record.args = {key: _mask_argument(value) for key, value in record.args.items()}
+    else:
+        values = list(record.args)
+        record.args = tuple(_mask_argument(value) for value in values)
+    return any(not isinstance(value, str) for value in values)
+
+
+def _mask_rendered_message(record: logging.LogRecord) -> None:
+    """Mask the message as it would be formatted, dropping the arguments if masked.
+
+    ``httpx`` passes the request URL as an ``httpx.URL`` object rather than a
+    string, so the per-argument pass leaves it alone and the rendered line still
+    carries the token. Rendering is the only point where the object becomes the
+    text that reaches the log. The arguments are kept when nothing was masked,
+    because replacing them would break ``%d`` formatting for no gain.
+
+    Args:
+        record: The record about to be emitted.
+
+    """
+    try:
+        rendered = record.getMessage()
+    except TypeError, ValueError:
+        # A record that does not format is the caller's bug; the formatter will
+        # report it. Masking must not turn a bad log call into a failed one.
+        return
+    masked = mask_text(rendered)
+    if masked == rendered:
+        return
+    record.msg = masked
+    record.args = None
+
+
 class SecretMaskingFilter(logging.Filter):
     """Rewrite records so a token in the message or its arguments is masked."""
 
@@ -120,11 +168,8 @@ class SecretMaskingFilter(logging.Filter):
 
         """
         record.msg = mask_text(str(record.msg))
-        if record.args:
-            if isinstance(record.args, dict):
-                record.args = {key: _mask_argument(value) for key, value in record.args.items()}
-            else:
-                record.args = tuple(_mask_argument(value) for value in record.args)
+        if _mask_arguments(record):
+            _mask_rendered_message(record)
         return True
 
 
