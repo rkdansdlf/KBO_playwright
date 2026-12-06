@@ -8,7 +8,10 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
+from sqlalchemy.pool import NullPool
 
 from src.db.engine import (
     DB_PROBE_CONNECT_TIMEOUT_SECONDS,
@@ -45,6 +48,33 @@ def test_probe_engine_leaves_sqlite_alone() -> None:
     probe = _probe_engine("sqlite:///:memory:", 3)
 
     assert "connect_timeout" not in dict(probe.url.query)
+
+
+def test_a_sqlite_probe_does_not_hold_a_pooled_connection() -> None:
+    """A ``SELECT 1`` probe has no reason to keep a file handle open.
+
+    The probe engines are deliberately cached. With a pooled SQLite engine, each
+    cached probe keeps a connection -- and therefore an open Windows file handle
+    -- for the life of the process. The test harness deletes its per-invocation
+    database at teardown; on Windows the unlink then fails with ``WinError 32``
+    even though every assertion passed. A null pool still gets the engine caching
+    while releasing the connection as soon as the probe returns.
+    """
+    probe = _probe_engine("sqlite:///probe_only.db", DB_PROBE_CONNECT_TIMEOUT_SECONDS)
+
+    assert isinstance(probe.pool, NullPool)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="POSIX unlinks open files; the leak is only observable on Windows")
+def test_a_sqlite_probe_file_can_be_unlinked_after_probing(tmp_path) -> None:
+    """The observable version of the pool contract above."""
+    path = tmp_path / "probe_target.db"
+    url = f"sqlite:///{path}"
+    _probe_engine(url, DB_PROBE_CONNECT_TIMEOUT_SECONDS).dispose()
+    path.write_text("", encoding="utf-8")
+
+    assert database_reachable(urls=[url]) is True
+    path.unlink()  # must not raise PermissionError [WinError 32]
 
 
 def test_probe_engine_is_cached_per_url() -> None:
