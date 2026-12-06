@@ -26,7 +26,11 @@ from src.models.crawl_dead_letter import SETTLED_DLQ_STATUSES, CrawlDeadLetter, 
 from src.models.game import Game
 from src.utils.crawler_failure_logger import DEFAULT_FAILURE_LOG_PATH
 from src.utils.date_helpers import parse_date_str
-from src.validators.boxscore_verifier import verify_boxscore_sums, verify_game_db_boxscore_integrity
+from src.validators.boxscore_verifier import (
+    MIN_OFFICIAL_GAME_OUTS,
+    verify_boxscore_sums,
+    verify_game_db_boxscore_integrity,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -129,18 +133,79 @@ def discover_candidates_from_integrity(
         return candidates
 
     discrepancy_sql = text("""
+        WITH batting_totals AS (
+            SELECT game_id,
+                SUM(CASE WHEN team_side = 'away' THEN COALESCE(runs, 0) ELSE 0 END) AS away_runs,
+                SUM(CASE WHEN team_side = 'home' THEN COALESCE(runs, 0) ELSE 0 END) AS home_runs
+            FROM game_batting_stats
+            GROUP BY game_id
+        ),
+        pitching_totals AS (
+            SELECT game_id,
+                SUM(CASE WHEN team_side = 'away' THEN COALESCE(runs_allowed, 0) ELSE 0 END) AS away_runs_allowed,
+                SUM(CASE WHEN team_side = 'home' THEN COALESCE(runs_allowed, 0) ELSE 0 END) AS home_runs_allowed,
+                SUM(CASE WHEN team_side = 'away' THEN COALESCE(innings_outs, 0) ELSE 0 END) AS away_outs,
+                SUM(CASE WHEN team_side = 'home' THEN COALESCE(innings_outs, 0) ELSE 0 END) AS home_outs,
+                SUM(CASE WHEN team_side = 'away' THEN 1 ELSE 0 END) AS away_pitcher_count,
+                SUM(CASE WHEN team_side = 'home' THEN 1 ELSE 0 END) AS home_pitcher_count
+            FROM game_pitching_stats
+            GROUP BY game_id
+        ),
+        inning_totals AS (
+            SELECT game_id,
+                SUM(CASE WHEN team_side = 'away' THEN COALESCE(runs, 0) ELSE 0 END) AS away_runs,
+                SUM(CASE WHEN team_side = 'home' THEN COALESCE(runs, 0) ELSE 0 END) AS home_runs,
+                MAX(inning) AS num_innings,
+                COUNT(*) AS inning_row_count
+            FROM game_inning_scores
+            GROUP BY game_id
+        )
         SELECT g.game_id
         FROM game g
-        JOIN game_batting_stats b ON g.game_id = b.game_id
-        WHERE g.game_status IN ('COMPLETED', 'FINAL', '종료')
-        GROUP BY g.game_id, g.game_date, g.away_score, g.home_score
-        HAVING (g.away_score IS NOT NULL AND g.away_score != SUM(CASE WHEN b.team_side = 'away' THEN b.runs ELSE 0 END))
-            OR (g.home_score IS NOT NULL AND g.home_score != SUM(CASE WHEN b.team_side = 'home' THEN b.runs ELSE 0 END))
+        LEFT JOIN batting_totals b ON g.game_id = b.game_id
+        LEFT JOIN pitching_totals p ON g.game_id = p.game_id
+        LEFT JOIN inning_totals i ON g.game_id = i.game_id
+        WHERE g.game_status IN ('COMPLETED', 'DRAW', 'FINAL', '종료')
+          AND (
+                (b.game_id IS NOT NULL AND (
+                    (g.away_score IS NOT NULL AND g.away_score != b.away_runs)
+                    OR (g.home_score IS NOT NULL AND g.home_score != b.home_runs)
+                ))
+                OR (p.away_pitcher_count > 0 AND g.home_score IS NOT NULL
+                    AND g.home_score != p.away_runs_allowed)
+                OR (p.home_pitcher_count > 0 AND g.away_score IS NOT NULL
+                    AND g.away_score != p.home_runs_allowed)
+                OR (i.inning_row_count > 0 AND (
+                    (g.away_score IS NOT NULL AND g.away_score != i.away_runs)
+                    OR (g.home_score IS NOT NULL AND g.home_score != i.home_runs)
+                ))
+                OR (
+                    p.away_pitcher_count > 0 AND p.home_pitcher_count > 0
+                    AND g.away_score IS NOT NULL AND g.home_score IS NOT NULL
+                    AND (
+                        p.away_outs < :minimum_game_outs
+                        OR p.home_outs < :minimum_game_outs
+                        OR (g.home_score > g.away_score AND (
+                                p.away_outs < (COALESCE(i.num_innings, 9) - 1) * 3
+                                OR p.away_outs > COALESCE(i.num_innings, 9) * 3
+                            ))
+                        OR (g.away_score > g.home_score
+                            AND p.away_outs < COALESCE(i.num_innings, 9) * 3
+                            AND p.away_outs >= :minimum_game_outs)
+                    )
+                )
+          )
         ORDER BY g.game_date DESC
         LIMIT :limit
     """)
     try:
-        candidate_ids = [row[0] for row in session.execute(discrepancy_sql, {"limit": limit}).all()]
+        candidate_ids = [
+            row[0]
+            for row in session.execute(
+                discrepancy_sql,
+                {"limit": limit, "minimum_game_outs": MIN_OFFICIAL_GAME_OUTS},
+            ).all()
+        ]
     except SQLAlchemyError, RuntimeError, ValueError:
         logger.warning("Fast SQL discrepancy query failed; returning empty candidates list", exc_info=True)
         candidate_ids = []
@@ -329,6 +394,33 @@ def _settled_game_ids(session: Session, candidates: dict[str, RepairCandidate]) 
     return settled
 
 
+async def _crawl_game_detail(candidate: RepairCandidate) -> dict[str, Any] | RepairOutcome:
+    """Fetch one game's detail payload or return its terminal crawl outcome."""
+    from src.crawlers.game_detail_crawler import GameDetailCrawler
+
+    try:
+        payload = await GameDetailCrawler().crawl_game(candidate.game_id, candidate.game_date, lightweight=False)
+    except Exception as exc:
+        logger.exception("❌ [REPAIR] Exception while re-crawling %s", candidate.game_id)
+        return RepairOutcome(
+            game_id=candidate.game_id,
+            game_date=candidate.game_date,
+            status="crawl_failed",
+            errors=[str(exc)],
+            persisted=False,
+        )
+
+    if not payload:
+        return RepairOutcome(
+            game_id=candidate.game_id,
+            game_date=candidate.game_date,
+            status="crawl_failed",
+            errors=["Crawler returned empty payload"],
+            persisted=False,
+        )
+    return payload
+
+
 async def _crawl_and_repair_single(
     candidate: RepairCandidate,
     *,
@@ -348,35 +440,25 @@ async def _crawl_and_repair_single(
             persisted=False,
         )
 
-    from src.crawlers.game_detail_crawler import GameDetailCrawler
     from src.repositories.crawl_dead_letter_repository import CrawlDeadLetterRepository
     from src.repositories.game_save import save_game_detail
 
-    crawler = GameDetailCrawler()
-
     logger.info("🔧 [REPAIR] Crawling game %s (%s)...", game_id, game_date)
-    try:
-        payload = await crawler.crawl_game(game_id, game_date, lightweight=False)
-    except Exception as exc:
-        logger.exception("❌ [REPAIR] Exception while re-crawling %s", game_id)
-        return RepairOutcome(
-            game_id=game_id,
-            game_date=game_date,
-            status="crawl_failed",
-            errors=[str(exc)],
-            persisted=False,
-        )
-
-    if not payload:
-        return RepairOutcome(
-            game_id=game_id,
-            game_date=game_date,
-            status="crawl_failed",
-            errors=["Crawler returned empty payload"],
-            persisted=False,
-        )
+    crawl_result = await _crawl_game_detail(candidate)
+    if isinstance(crawl_result, RepairOutcome):
+        return crawl_result
+    payload = crawl_result
 
     is_valid, discrepancies = verify_boxscore_sums(payload)
+
+    if not is_valid:
+        return RepairOutcome(
+            game_id=game_id,
+            game_date=game_date,
+            status="discrepancy_remaining",
+            errors=discrepancies,
+            persisted=False,
+        )
 
     # Persist via UPSERT
     owns_session = session is None
@@ -389,7 +471,7 @@ async def _crawl_and_repair_single(
             source_crawler="BoxscoreRepairService",
             source_reason="auto_repair_boxscore",
         )
-        if save_success and is_valid:
+        if save_success:
             # Resolve any matching pending DLQ entries
             dlq_repo = CrawlDeadLetterRepository(active_session)
             stmt = select(CrawlDeadLetter).where(
@@ -407,7 +489,7 @@ async def _crawl_and_repair_single(
         else:
             active_session.flush()
 
-        status = "repaired" if (save_success and is_valid) else "discrepancy_remaining"
+        status = "repaired" if save_success else "discrepancy_remaining"
         return RepairOutcome(
             game_id=game_id,
             game_date=game_date,
