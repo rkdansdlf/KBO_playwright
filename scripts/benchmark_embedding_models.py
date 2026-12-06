@@ -75,8 +75,11 @@ _SHORT_KEYS: dict[str, str] = {
     "qwen3": "qwen/qwen3-embedding-8b",
     "pplx-4b": "pplx-embed-v1-4b",
     "pplx-0.6b": "pplx-embed-v1-0.6b",
+    # Nemotron 3.5 Embed 모델들 (OpenRouter free tier)
+    "nemotron-8b": "nvidia/nemotron-3.5-embed-8b:free",
+    "nemotron-1b": "nvidia/nemotron-3.5-embed-1b:free",
 }
-_DEFAULT_MODEL_KEYS = ("voyage",)
+_DEFAULT_MODEL_KEYS = ("voyage", "nemotron-8b", "nemotron-1b")
 
 
 @dataclass
