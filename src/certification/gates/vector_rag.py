@@ -5,14 +5,12 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
 
 from src.certification.models import GateResult, GateStatus
 from src.db.engine import get_db_session
 from src.db.vector_engine import is_oracle_vector_backend, is_pgvector_available
-from src.models.rag_chunk import RagChunk
 from src.services.rag_service import RagService
 
 if TYPE_CHECKING:
@@ -21,19 +19,23 @@ if TYPE_CHECKING:
     from src.certification.context import CertificationContext
 
 
-def _get_rag_chunks_safe(engine: Engine, context: CertificationContext) -> list[RagChunk]:
-    """Retrieve RAG chunks verifying column existence for local/production dialects."""
-    inspector = inspect(engine)
-    table_names = set(inspector.get_table_names())
-    if "rag_chunks" not in table_names:
-        return []
+def _rag_chunk_counts(engine: Engine) -> tuple[int, int]:
+    """Count RAG chunks and missing embeddings without loading the rows.
 
-    cols = {c["name"] for c in inspector.get_columns("rag_chunks")}
-    if "embedding" in cols or context.target == "production":
-        with Session(engine) as session:
-            stmt = select(RagChunk)
-            return list(session.scalars(stmt).all())
-    return []
+    The gate only needs sizes: materialising every chunk turns a certification
+    run into a full-table read of the vector store.
+
+    Args:
+        engine: Engine bound to the store holding ``rag_chunks``.
+
+    Returns:
+        ``(total_chunks, chunks_without_embedding)``.
+
+    """
+    with engine.connect() as conn:
+        total = conn.execute(text("SELECT COUNT(*) FROM rag_chunks")).scalar() or 0
+        missing = conn.execute(text("SELECT COUNT(*) FROM rag_chunks WHERE embedding IS NULL")).scalar() or 0
+    return int(total), int(missing)
 
 
 class VectorRagGate:
@@ -54,21 +56,21 @@ class VectorRagGate:
             try:
                 with get_db_session() as session:
                     bind_engine = cast("Engine", session.bind)
-                    chunks = _get_rag_chunks_safe(bind_engine, context) if bind_engine else []
+                    total_chunks, missing_embeddings = (
+                        _rag_chunk_counts(bind_engine) if bind_engine is not None else (0, 0)
+                    )
             except SQLAlchemyError, OSError:
-                if context.target == "local":
-                    local_engine = create_engine("sqlite:///./data/kbo_dev.db")
-                    chunks = _get_rag_chunks_safe(local_engine, context)
-                else:
+                if context.target != "local":
                     raise
+                local_engine = create_engine("sqlite:///./data/kbo_dev.db")
+                total_chunks, missing_embeddings = _rag_chunk_counts(local_engine)
 
             # 1. Inspect RAG chunks
-            metrics["total_rag_chunks"] = len(chunks)
+            metrics["total_rag_chunks"] = total_chunks
             metrics["expected_dimension"] = context.expected_vector_dimension
 
-            missing_embeddings = sum(1 for c in chunks if getattr(c, "embedding", None) is None)
             metrics["missing_embeddings"] = missing_embeddings
-            evidence["has_chunks"] = len(chunks) > 0
+            evidence["has_chunks"] = total_chunks > 0
 
             # 2. Check vector backend capabilities and probe query
             has_vector_backend = is_oracle_vector_backend() or is_pgvector_available()
@@ -106,7 +108,7 @@ class VectorRagGate:
                     blocking=self.blocking,
                     metrics=metrics,
                     evidence=evidence,
-                    message=f"Vector RAG offline in local mode (chunks={len(chunks)})",
+                    message=f"Vector RAG offline in local mode (chunks={total_chunks})",
                 )
 
             return GateResult(
@@ -117,7 +119,7 @@ class VectorRagGate:
                 blocking=self.blocking,
                 metrics=metrics,
                 evidence=evidence,
-                message=f"Vector RAG operational (chunks={len(chunks)}, vector_backend={backend_desc})",
+                message=f"Vector RAG operational (chunks={total_chunks}, vector_backend={backend_desc})",
             )
 
         except (SQLAlchemyError, RuntimeError, OSError, ValueError) as exc:
