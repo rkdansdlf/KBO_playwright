@@ -191,7 +191,14 @@ class CrawlDeadLetterRepository:
             if target_id is None
             else stmt.where(CrawlDeadLetter.target_id == target_id)
         )
-        return self.session.execute(stmt.order_by(CrawlDeadLetter.updated_at.desc())).scalar_one_or_none()
+        # ``scalars().first()``, not ``scalar_one_or_none()``: the uniqueness key
+        # includes ``original_run_id``, so one target legitimately accumulates
+        # many non-resolved rows -- 44 for a single preview target measured
+        # 2026-12-07. ``scalar_one_or_none()`` raised ``MultipleResultsFound``
+        # there, and the raise replaced the failure the letter was being
+        # written for (the seat crawl's dead-letter enqueue, 2026-12-05/06).
+        stmt = stmt.order_by(CrawlDeadLetter.updated_at.desc(), CrawlDeadLetter.id.desc())
+        return self.session.execute(stmt).scalars().first()
 
     def get_pending(self, *, limit: int = 100) -> list[CrawlDeadLetter]:
         """Return pending letters ordered by their next retry time."""
