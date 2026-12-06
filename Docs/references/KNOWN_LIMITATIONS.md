@@ -6,6 +6,49 @@ This document tracks known data quality issues and their current status.
 
 ---
 
+## Per-batter doubles and triples: a collection-path gap, not a source gap (2026-10-22)
+
+**Status**: Root cause found and the crawler fixed. The already-stored rows
+still need a backfill (2026) or a re-crawl (2021-2025).
+
+### What was wrong
+
+`game_batting_stats.doubles` and `.triples` are zero for every Naver-sourced
+game (all of 2026) and for every KBO-page-sourced game from 2021 onward. It
+looked like a source limitation, but the split exists in the source and the
+collection simply discarded it:
+
+- The Naver record API's batter rows carry `hit` (the hit total) and no
+  doubles or triples field.
+- The KBO boxscore's per-batter table carries only 타수/안타/타점/득점/타율.
+- Both carry the **inning-by-inning breakdown**, which does spell the split
+  out: `<position>2` is a double, `<position>3` a triple, `<position>안` a
+  single, `<position>홈` a home run. A cell holds one plate appearance, and
+  a batter who batted twice in an inning has both results separated by `/`.
+
+### What was done
+
+`src/utils/inning_cells.py` decodes that vocabulary and
+`src/crawlers/game_detail_crawler.py` counts the base hits from it, for both
+the Naver and the KBO page paths. The decoding was checked against the
+sources' own per-game player lists: 755 of 781 games agree exactly, and
+every remaining game went to an extra inning, whose cells are not part of the
+nine-inning breakdown.
+
+`src/cli/backfill/backfill_base_hits_from_innings.py` re-derives the counts
+from the breakdown already stored on each row. It is read-only unless
+`--apply` and `KBO_ALLOW_BASE_HIT_BACKFILL=1` are both given. For 2026 it
+covers 2,482 rows, adding 2,464 doubles and 220 triples.
+
+### What is still missing
+
+- Extra innings (10th and beyond) are not stored, so doubles and triples hit
+  there stay uncounted until those games are crawled again.
+- 2021-2025 stored rows carry no inning breakdown, so the backfill cannot
+  reach them; they need a re-crawl.
+
+---
+
 ## 1982 Season: scores restored, but 482 rows held every game twice (2026-10-12)
 
 **Status**: Duplication merged — 241 canonical games with scores, winners and
@@ -315,6 +358,68 @@ collection.
 
 ---
 
+## Historical Certification Gate Violations (H01 / H07) — 2026-10-20
+
+**Status**: Documented — 45-season audit reveals violations in past seasons; does NOT affect current (2026) production pipeline.
+
+### H01-SCHEDULE-COVERAGE: COMPLETED games with NULL scores (3,700+ violations, 25 seasons)
+
+**Affected seasons**: 2001~2019, 2021~2025  
+**Violation**: `game_status = 'COMPLETED'` but `home_score` / `away_score` are NULL  
+**Root cause**: Schedule parent rows backfilled (2026-07-19), but boxscore detail never collected for these games.
+
+| Season | Violations | Total Games | Detail Coverage |
+|--------|------------|-------------|-----------------|
+| 2001   | 334        | 532         | 166 (31%)       |
+| 2002   | 399        | 532         | 133 (25%)       |
+| 2003   | 399        | 532         | 133 (25%)       |
+| ...    | ...        | ...         | ...             |
+| 2021   | 31         | 897         | 754 (84%)       |
+
+**Remediation path** (requires explicit decision):
+```bash
+# 1. Identify missing game IDs per season
+python3 -m src.cli.historical_coverage_report --year 2001 --json
+
+# 2. Collect boxscores for missing games (if source available)
+python3 -m src.cli.collect_games --year 2001 --game-ids "<missing-ids>"
+
+# 3. Recalculate player/team stats
+python3 -m src.cli.recalc_player_stats --season 2001
+python3 -m src.cli.recalc_team_stats --season 2001
+```
+
+**Current decision**: Past seasons (pre-2026) are archival; no automatic backfill scheduled. Current season (2026) passes H01.
+
+---
+
+### H07-SEASON-TOTALS-RECONCILIATION: Game stat sums ≠ Season totals (4,000+ violations, 12 seasons)
+
+**Affected seasons**: 2011~2016, 2020~2025  
+**Violation**: `SUM(game_batting_stats.hits) != player_season_batting.hits` (and HR)  
+**Root cause**: Season totals (`recalc_player_stats`) not re-run after boxscore additions/corrections.
+
+| Season | Violations | Checked Players | Detail Coverage |
+|--------|------------|-----------------|-----------------|
+| 2011   | 380        | 719             | ~80%            |
+| 2021   | 380        | 719             | ~84%            |
+| 2022   | 278        | ~720            | ~88%            |
+| 2025   | 575        | ~720            | ~92%            |
+
+**Remediation path**:
+```bash
+# Per affected season:
+python3 -m src.cli.recalc_player_stats --season 2021
+python3 -m src.cli.recalc_team_stats --season 2021
+python3 -m src.cli.quality_gate_check --year 2021
+```
+
+**Current decision**: 
+- 2026 season: PASSES (recalc runs daily in daily_sync)
+- Pre-2026: Documented debt; batch recalc can be scheduled if needed
+
+---
+
 ## Historical Data Coverage (2001-2009)
 
 **Status**: Schedule coverage backfilled; scores and detail are source-limited (see below)
@@ -445,10 +550,14 @@ non-200 or raises.
 never asks the policy (`grep compliance src/crawlers/http_client.py` returns nothing), so
 a new crawler that forgets the guard would fetch. Nothing is violating that today; it is
 the reason the per-crawler check has to be part of review rather than assumed from the
-transport. **A regression test could close this specific gap** -- assert that every module
-under `src/crawlers/` naming a KBO host also calls `is_allowed`/`is_allowed_sync`, the way
-`tests/monitoring/test_selector_gate_follows_the_crawlers.py` binds selectors to code.
-Not added here: the measured state is correct and the constraint was no further changes.
+transport. **A regression test closes this specific gap**:
+`tests/crawlers/test_kbo_host_guard_follows_the_crawlers.py` AST-scans every module under
+`src/crawlers/` that names a KBO host and requires a call to the shared compliance object
+(`is_allowed`, `is_allowed_sync`, `check_url`, `check_url_sync`) or a written reason in its
+`EXEMPT` map, the way `tests/monitoring/test_selector_gate_follows_the_crawlers.py` binds
+selectors to code. The four current exceptions are the shared transport, a reason-string
+module, the documented schedule fallback, and a selector-constants module; stale exemptions
+fail too.
 
 **The scope limit is a separate, deliberate gap**: `compliance.is_allowed` answers only
 for `koreabaseball.com`. `_is_same_site` returns False for every other host and the method
