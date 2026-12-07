@@ -62,9 +62,7 @@ def main() -> None:
 
     # B2: today's finalize retry budget spent -> RETRY_EXHAUSTED.
     key_today_finalize = "crawl_daily_games|2026-12-06|2026-12-07"
-    out["B2_budget"] = _rows(
-        rec.plan(now=NOW, evidence_provider=provider_b, attempts={key_today_finalize: 2})
-    )
+    out["B2_budget"] = _rows(rec.plan(now=NOW, evidence_provider=provider_b, attempts={key_today_finalize: 2}))
 
     # C: weekly/DLQ jobs are never planner candidates.
     candidate_jobs = sorted({d.identity.job_id for d in rec.plan(now=NOW, evidence_provider=provider_b)})
@@ -87,9 +85,7 @@ def main() -> None:
     out["D_disabled_len"] = len(rec.run_shadow_observation(now=NOW, runners=runners))
     out["D_disabled_runner_calls"] = list(calls)
 
-    out["E_business_dec06"] = [
-        row for row in out["B_snapshot_failure"] if row["business_date"] == "2026-12-06"
-    ]
+    out["E_business_dec06"] = [row for row in out["B_snapshot_failure"] if row["business_date"] == "2026-12-06"]
     print(json.dumps(out, indent=2, ensure_ascii=False))
 
 

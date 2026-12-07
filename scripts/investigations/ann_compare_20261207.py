@@ -22,8 +22,8 @@ OUT_TMP = Path("/private/var/folders/8w/tldgpcz57b7cv9jgmhg3w9lc0000gn/T/opencod
 
 def _database_url() -> str:
     """Read DATABASE_URL from the repo .env without printing it."""
-    for line in (ROOT / ".env").read_text(encoding="utf-8").splitlines():
-        line = line.strip()
+    for raw_line in (ROOT / ".env").read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
         if line.startswith("DATABASE_URL="):
             return line.split("=", 1)[1].strip().strip('"').strip("'")
     raise SystemExit("DATABASE_URL not found in .env")
@@ -85,24 +85,20 @@ def main() -> None:
             )
         else:
             cur.execute(
-                "SELECT id FROM rag_chunks WHERE embedding IS NOT NULL "
-                "ORDER BY embedding <=> %s::vector LIMIT %s",
+                "SELECT id FROM rag_chunks WHERE embedding IS NOT NULL ORDER BY embedding <=> %s::vector LIMIT %s",
                 (qtext, limit + 1),
             )
         return [r[0] for r in cur.fetchall()]
 
     def halfvec_ids(qtext: str, source: str | None, limit: int, ef: int) -> list[int]:
-        cur.execute(f"SET LOCAL hnsw.ef_search = {int(ef)}")  # noqa: S608 - int() coerced literal
-        expr = (
-            "CAST(embedding AS halfvec(1536)) <=> "
-            "CAST(CAST(%s AS vector(1536)) AS halfvec(1536))"
-        )
+        cur.execute(f"SET LOCAL hnsw.ef_search = {int(ef)}")  # int() coerced literal
+        expr = "CAST(embedding AS halfvec(1536)) <=> CAST(CAST(%s AS vector(1536)) AS halfvec(1536))"
         if source:
             # Placeholder order is textual: source_table binds first, then
             # the query vector inside the ORDER BY expression, then LIMIT.
             cur.execute(
                 "SELECT id FROM rag_chunks WHERE embedding IS NOT NULL AND source_table = %s "
-                f"ORDER BY {expr} LIMIT %s",  # noqa: S608 - fixed local fragment, values bound
+                f"ORDER BY {expr} LIMIT %s",  # fixed local fragment, values bound
                 (source, qtext, limit + 1),
             )
         else:
@@ -118,10 +114,7 @@ def main() -> None:
             "SELECT id, embedding::text FROM rag_chunks WHERE id = ANY(%s)",
             (cand,),
         )
-        scored = [
-            (cid, _cosine(qvec, _parse_vector(text)))
-            for cid, text in cur.fetchall()
-        ]
+        scored = [(cid, _cosine(qvec, _parse_vector(text))) for cid, text in cur.fetchall()]
         scored.sort(key=lambda kv: kv[1], reverse=True)
         return [cid for cid, _ in scored]
 
@@ -134,15 +127,25 @@ def main() -> None:
         source = sample["source_table"]
         self_id = sample["id"]
 
-        exact, exact_s = _timed(lambda: [i for i in exact_ids(qtext, source) if i != self_id])
+        exact, exact_s = _timed(
+            lambda qtext=qtext, source=source, self_id=self_id: [i for i in exact_ids(qtext, source) if i != self_id]
+        )
 
         half_runs = []
         half = []
         for _ in range(2):
-            half, half_s = _timed(lambda: [i for i in halfvec_ids(qtext, source, 10, 200) if i != self_id])
+            half, half_s = _timed(
+                lambda qtext=qtext, source=source, self_id=self_id: [
+                    i for i in halfvec_ids(qtext, source, 10, 200) if i != self_id
+                ]
+            )
             half_runs.append(half_s)
 
-        reranked, rerank_s = _timed(lambda: [i for i in rerank_ids(sample["vector"], qtext, source) if i != self_id])
+        reranked, rerank_s = _timed(
+            lambda sample=sample, qtext=qtext, source=source, self_id=self_id: [
+                i for i in rerank_ids(sample["vector"], qtext, source) if i != self_id
+            ]
+        )
         reranked = reranked[:10]
 
         entry = {
