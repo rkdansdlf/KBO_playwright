@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.schema import UniqueConstraint
 
 import src.models  # noqa: F401  Register all mapped game-linked tables.
@@ -566,7 +567,7 @@ def run_season_batch(
                 merge_alias_snapshot(session, pair)
                 report.aliases_merged += 1
             session.commit()
-        except Exception as exc:
+        except (SQLAlchemyError, ValueError) as exc:
             session.rollback()
             report.alias_errors.append(str(exc))
             report.aliases_merged = 0
