@@ -25,6 +25,22 @@ def evidence_root() -> Path:
     return configured if configured.is_absolute() else PROJECT_ROOT / configured
 
 
+def _path_for_storage(path: Path) -> str:
+    """Return the path to record for a written artifact.
+
+    Relative to the evidence root, because the artifact is content-addressed
+    and the absolute path is host-specific: rows captured on the Windows
+    scheduler host or this Mac otherwise resolve on exactly one machine.
+    A path outside the root keeps its absolute form rather than being
+    rewritten into a lie about where the file is. Mirrors
+    ``source_registry_repository._artifact_path_for_storage``.
+    """
+    try:
+        return path.relative_to(evidence_root()).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def _write_content(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -79,8 +95,8 @@ def record_crawl_evidence(  # noqa: PLR0913
     root = evidence_root()
     parsed_hash = sha256_json(parsed_payload)
     normalized_hash = sha256_json(normalized_payload)
-    parsed_path = _write_json_payload(root, parsed_payload, parsed_hash)
-    normalized_path = _write_json_payload(root, normalized_payload, normalized_hash)
+    parsed_path = _path_for_storage(Path(_write_json_payload(root, parsed_payload, parsed_hash)))
+    normalized_path = _path_for_storage(Path(_write_json_payload(root, normalized_payload, normalized_hash)))
 
     raw_body = source_capture.get("body") if source_capture else None
     raw_hash = None
@@ -88,7 +104,7 @@ def record_crawl_evidence(  # noqa: PLR0913
     if isinstance(raw_body, (str, bytes)):
         raw_content = raw_body if isinstance(raw_body, bytes) else raw_body.encode("utf-8")
         raw_hash = sha256_bytes(raw_content)
-        raw_path = _write_raw_artifact(root, raw_content, raw_hash)
+        raw_path = _path_for_storage(Path(_write_raw_artifact(root, raw_content, raw_hash)))
 
     db_hash = sha256_json(db_projection) if db_projection is not None else None
     differences = diff_values(normalized_payload, db_projection) if db_projection is not None else []
@@ -119,10 +135,18 @@ def record_crawl_evidence(  # noqa: PLR0913
 
 
 def load_json_artifact(path: str | None, expected_hash: str | None = None) -> object | None:
-    """Load and optionally verify a JSON payload from an evidence path."""
+    """Load and optionally verify a JSON payload from an evidence path.
+
+    Relative paths resolve against the configured evidence root, matching how
+    they are now stored; absolute paths (rows recorded before relative
+    storage) are read as recorded.
+    """
     if not path:
         return None
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        candidate = evidence_root() / candidate
+    payload = json.loads(candidate.read_text(encoding="utf-8"))
     if expected_hash and sha256_json(payload) != expected_hash:
         msg = f"Evidence artifact hash mismatch: {path}"
         raise ValueError(msg)

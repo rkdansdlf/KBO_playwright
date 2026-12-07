@@ -41,6 +41,10 @@ def test_record_and_compare_crawl_evidence(tmp_path, monkeypatch) -> None:
 
     assert evidence.validation_status == "captured"
     assert len(evidence.raw_hash) == 64
+    # Stored paths are evidence-root relative so any host can resolve them.
+    assert evidence.raw_artifact_path.startswith("raw/")
+    assert evidence.parsed_payload_path.startswith("payloads/")
+    assert evidence.normalized_payload_path.startswith("payloads/")
     assert load_json_artifact(evidence.normalized_payload_path) == payload
 
     compare_evidence_to_projection(session, evidence.id, payload)
@@ -98,6 +102,17 @@ def test_build_relay_db_projection_uses_expected_fields():
 
     assert projection["events"] == [{"description": "single", "event_seq": 2, "inning": 1}]
     assert projection["raw_pbp_rows"] == [{"inning": 1, "play_description": "single"}]
+
+
+def test_load_json_artifact_resolves_relative_to_evidence_root(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "evidence"
+    (root / "payloads").mkdir(parents=True)
+    (root / "payloads" / "abc.json").write_text('{"value": 7}\n', encoding="utf-8")
+    monkeypatch.setenv("CRAWL_EVIDENCE_DIR", str(root))
+
+    assert load_json_artifact("payloads/abc.json") == {"value": 7}
+    # Absolute paths keep working (rows recorded before relative storage).
+    assert load_json_artifact(str(root / "payloads" / "abc.json")) == {"value": 7}
 
 
 def test_load_json_artifact_rejects_tampering(tmp_path):
