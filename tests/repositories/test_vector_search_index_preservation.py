@@ -156,14 +156,19 @@ class TestTheIds:
 
         assert _filtered_ids(session, conditions) == [1]
 
-    def test_an_empty_filter_returns_none_rather_than_an_empty_list(self, session) -> None:
-        """None means "run the statement unchanged"; ``[]`` would mean "no candidates"."""
+    def test_an_empty_filter_returns_no_candidates_rather_than_none(self, session) -> None:
+        """``[]`` means "no candidates" (audit D-9); None is reserved for unselective filters.
+
+        Returning None here would run the approximate query unfiltered and
+        hand back rows from other dates -- wrong rows, quietly. An empty
+        candidate list instead narrows the statement to zero rows.
+        """
         _row(session, row_id=1, source_table="game", game_date=date(2026, 10, 25))
 
         conditions = _scalar_filter_conditions("game", "2026-10-26")
         assert conditions is not None
 
-        assert _filtered_ids(session, conditions) is None
+        assert _filtered_ids(session, conditions) == []
 
     def test_a_filter_that_is_not_selective_enough_returns_none(self, session) -> None:
         """An ``IN`` list of everything is a sequential scan spelled differently."""
@@ -237,14 +242,25 @@ class TestTheStatementItRuns:
 
         assert " IN (" in captured["sql"].upper()
 
-    def test_an_unselective_filter_leaves_the_statement_alone(self, session, monkeypatch) -> None:
+    def test_an_empty_table_with_a_filter_narrows_to_no_candidates(self, session, monkeypatch) -> None:
         from sqlalchemy import select
 
         captured = self._capture(monkeypatch)
         stmt = select(RagChunkVector)
 
-        # No rows at all: the narrowing has nothing to add and must not turn the
-        # search into an empty result.
+        # No rows at all and the filter admits none of them: D-9 narrows to
+        # zero candidates instead of running the statement unfiltered.
+        module.VectorSearchRepository._load_filtered_search_results(session, stmt, "game", "2026-10-26")
+
+        assert " IN (" in captured["sql"].upper()
+
+    def test_an_unselective_filter_leaves_the_statement_alone(self, session, monkeypatch) -> None:
+        from sqlalchemy import select
+
+        captured = self._capture(monkeypatch)
+        stmt = select(RagChunkVector)
+        monkeypatch.setattr(module, "_filtered_ids", lambda _session, _conditions: None)
+
         module.VectorSearchRepository._load_filtered_search_results(session, stmt, "game", "2026-10-26")
 
         assert " IN (" not in captured["sql"].upper()

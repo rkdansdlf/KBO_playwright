@@ -273,15 +273,20 @@ _LEXICAL_DEF = (
 _GAME_DATE_DEF = (
     "CREATE INDEX idx_rag_chunks_meta_game_date ON public.rag_chunks USING btree (((meta ->> 'game_date'::text)))"
 )
+# Dense requirement follows the query shape (audit D-1, 2026-12-07): the
+# repository casts both sides to halfvec, so only the halfvec expression
+# index satisfies the contract. A plain vector_cosine_ops index deliberately
+# does not (see rag_search_index_contract).
 _DENSE_DEF = (
-    "CREATE INDEX idx_rag_chunks_embedding_ivfflat ON public.rag_chunks USING ivfflat "
-    "(embedding vector_cosine_ops) WITH (lists='100')"
+    "CREATE INDEX idx_rag_chunks_embedding_halfvec_hnsw ON public.rag_chunks USING hnsw "
+    "(((embedding)::halfvec(1536)) halfvec_cosine_ops) WITH (m='16', ef_construction='64') "
+    "WHERE (embedding IS NOT NULL)"
 )
 _SOURCE_DEF = "CREATE UNIQUE INDEX idx_rag_chunks_source ON public.rag_chunks USING btree (source_table, source_row_id)"
 _FULL_CATALOG = [
     ("idx_rag_chunks_search_tsvector", _LEXICAL_DEF),
     ("idx_rag_chunks_meta_game_date", _GAME_DATE_DEF),
-    ("idx_rag_chunks_embedding_ivfflat", _DENSE_DEF),
+    ("idx_rag_chunks_embedding_halfvec_hnsw", _DENSE_DEF),
     ("idx_rag_chunks_source", _SOURCE_DEF),
 ]
 
@@ -351,8 +356,8 @@ class TestAMissingSearchIndexIsDamage:
     def test_split_mode_dense_index_on_vector_store_satisfies_audit(self, capsys) -> None:
         """In split mode, dense vector index on the vector database satisfies the contract."""
         report = IndexConsistencyReport(10, 10, (), total_keys=10)
-        primary_catalog = [entry for entry in _FULL_CATALOG if entry[0] != "idx_rag_chunks_embedding_ivfflat"]
-        vector_catalog = [entry for entry in _FULL_CATALOG if entry[0] == "idx_rag_chunks_embedding_ivfflat"]
+        primary_catalog = [entry for entry in _FULL_CATALOG if entry[0] != "idx_rag_chunks_embedding_halfvec_hnsw"]
+        vector_catalog = [entry for entry in _FULL_CATALOG if entry[0] == "idx_rag_chunks_embedding_halfvec_hnsw"]
 
         primary_session = MagicMock()
         primary_session.get_bind.return_value.dialect.name = "postgresql"
@@ -379,6 +384,11 @@ class TestAMissingSearchIndexIsDamage:
 def test_split_mode_unreadable_primary_catalog_is_unmeasurable_not_missing():
     from src.cli.rag.audit_rag_index import _combine_index_definitions
 
-    vector_only = [("idx_rag_chunks_embedding_ivfflat", "CREATE INDEX ... USING ivfflat (embedding vector_cosine_ops)")]
+    vector_only = [
+        (
+            "idx_rag_chunks_embedding_halfvec_hnsw",
+            "CREATE INDEX ... USING hnsw (((embedding)::halfvec(1536)) halfvec_cosine_ops)",
+        )
+    ]
     assert _combine_index_definitions(None, vector_only) is None
     assert _combine_index_definitions([], None) == []
