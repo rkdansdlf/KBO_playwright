@@ -1289,6 +1289,15 @@ class TestNaverRecordPath:
         assert starter["stats"]["pitches"] == 81
         assert away[1]["is_starting"] is False
 
+    def test_pitcher_hit_batters_subtracts_walks_from_bbhp(self):
+        """``bbhp`` is walks+hit-by-pitch combined; storing it as hit_batters
+        double-counts every walk (2024 recollection inflated HBP to 6,045).
+        """
+        payload = self._payload()
+        starter = payload["pitchers"]["away"][0]
+        assert starter["stats"]["walks_allowed"] == 2
+        assert starter["stats"]["hit_batters"] == 0
+
     def test_summary_rows_from_pitching_result(self):
         payload = self._payload()
 

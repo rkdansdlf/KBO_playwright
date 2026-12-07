@@ -315,7 +315,13 @@ class NaverRecordMixin:
                         "home_runs_allowed": _as_int(raw.get("hr")),
                         "walks_allowed": _as_int(raw.get("bb")),
                         "strikeouts": _as_int(raw.get("kk")),
-                        "hit_batters": _as_int(raw.get("bbhp")),
+                        # ``bbhp`` is walks + hit-by-pitch combined, so the
+                        # hit-by-pitch share is what remains after walks.
+                        "hit_batters": (
+                            max(_as_int(raw.get("bbhp")) - _as_int(raw.get("bb")), 0)
+                            if _as_int(raw.get("bbhp")) is not None and _as_int(raw.get("bb")) is not None
+                            else _as_int(raw.get("bbhp"))
+                        ),
                         "wins": _as_int(raw.get("w")),
                         "losses": _as_int(raw.get("l")),
                         "saves": _as_int(raw.get("s")),
