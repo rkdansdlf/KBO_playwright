@@ -44,6 +44,7 @@ from src.utils.playwright_retry import SEL_TIMEOUT, SHORT_TIMEOUT
 from src.utils.request_policy import RequestPolicy
 from src.utils.schedule_validation import validate_schedule_game_payload
 from src.utils.season_classification import (
+    ALLSTAR,
     EXHIBITION,
     POSTSEASON,
     POSTSEASON_STAGES,
@@ -583,8 +584,9 @@ class ScheduleCrawler(BasePlaywrightCrawler):
             raw_games = (result.data.get("result") or {}).get("games") or []
             day_season_type = await self._naver_day_round_type(year, month, raw_games)
             for raw in raw_games:
+                enriched_raw = await self._enrich_allstar_stadium(raw)
                 game = self._naver_game_to_payload(
-                    raw,
+                    enriched_raw,
                     year,
                     month,
                     dh_counts,
@@ -604,6 +606,32 @@ class ScheduleCrawler(BasePlaywrightCrawler):
             self._last_failure_reason[crawl_key] = "naver_api_empty"
             return CrawlResult.empty()
         return CrawlResult.success(games)
+
+    async def _enrich_allstar_stadium(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """Fill the stadium for an all-star row from the game detail.
+
+        The schedule list carries no stadium for all-star games and EA/WE have
+        no home-stadium map entry, so the payload validator drops the row
+        (missing_stadium) -- which is why the 2024/2025 all-star games never
+        reached the DB. The detail endpoint names the venue.
+        """
+        if season_type_from_naver_game_id(raw.get("gameId")) != ALLSTAR:
+            return raw
+        home_code = str(raw.get("homeTeamCode") or "").strip()
+        if raw.get("stadium") or home_code in KBO_HOME_STADIUM_BY_TEAM:
+            return raw
+        game_id = str(raw.get("gameId") or "").strip()
+        if not game_id:
+            return raw
+        result = await self._http.fetch_json(NAVER_GAME_DETAIL_API_URL.format(game_id=game_id))
+        if not result.ok or not isinstance(result.data, dict):
+            logger.warning("Naver game detail %s unavailable for stadium lookup: %s", game_id, result.error)
+            return raw
+        detail = (result.data.get("result") or {}).get("game") or {}
+        stadium = detail.get("stadium")
+        if stadium:
+            return {**raw, "stadium": stadium}
+        return raw
 
     async def _naver_day_round_type(
         self,
@@ -749,7 +777,7 @@ class ScheduleCrawler(BasePlaywrightCrawler):
             "game_status": status,
             "crawl_status": "naver_api",
             "game_time": game_time,
-            "stadium": KBO_HOME_STADIUM_BY_TEAM.get(home_code),
+            "stadium": KBO_HOME_STADIUM_BY_TEAM.get(home_code) or raw.get("stadium"),
         }
         if status == GAME_STATUS_UNRESOLVED and raw_status_code:
             schedule_game["raw_game_status"] = raw_status_code

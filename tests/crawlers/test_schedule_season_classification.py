@@ -125,3 +125,42 @@ def test_kbo_page_rows_get_stage_from_calendar() -> None:
     assert ScheduleCrawler._kbo_page_season_type("postseason", "20261016") == ("postseason", False)
     assert ScheduleCrawler._kbo_page_season_type("regular", "20261006") == ("regular", True)
     assert ScheduleCrawler._kbo_page_season_type(None, "20260320") == (None, False)
+
+
+def test_allstar_payload_without_stadium_is_filtered(crawler: ScheduleCrawler) -> None:
+    """EA/WE have no home-stadium map entry, so the raw payload alone is dropped.
+
+    This is why the 2024/2025 all-star games never reached the DB.
+    """
+    raw = _raw("99990706WEEA02024", "2024-07-06", "WE", "EA")
+    assert crawler._naver_game_to_payload(raw, 2024, 7, {}) is None
+
+
+def test_allstar_payload_uses_raw_stadium_when_present(crawler: ScheduleCrawler) -> None:
+    raw = _raw("99990706WEEA02024", "2024-07-06", "WE", "EA")
+    raw["stadium"] = "문학"
+    game = crawler._naver_game_to_payload(raw, 2024, 7, {})
+    assert game is not None
+    assert game["stadium"] == "문학"
+    assert game["season_type"] == "allstar"
+    assert game["game_id"] == "20240706WEEA0"
+
+
+async def test_allstar_stadium_is_fetched_from_detail(crawler: ScheduleCrawler) -> None:
+    """The month crawl enriches all-star rows from the detail API before payload build."""
+    raw_asg = _raw("99990706WEEA02024", "2024-07-06", "WE", "EA")
+
+    async def fake_fetch(url, **kwargs):
+        if "today-games" in url:
+            if kwargs.get("params", {}).get("date") == "2024-07-06":
+                return CrawlResult.success({"result": {"games": [raw_asg]}})
+            return CrawlResult.empty()
+        return CrawlResult.success({"result": {"game": {"stadium": "문학"}}})
+
+    crawler._http.fetch_json = fake_fetch
+    result = await crawler._crawl_naver_month(2024, 7)
+    assert result.ok
+    assert len(result.data) == 1
+    assert result.data[0]["game_id"] == "20240706WEEA0"
+    assert result.data[0]["stadium"] == "문학"
+    assert result.data[0]["season_type"] == "allstar"
