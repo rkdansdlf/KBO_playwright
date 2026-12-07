@@ -248,6 +248,16 @@ class TestBuildPitchingRow:
         assert "era" not in result
         assert "player_id" in result
 
+    def test_team_code_is_canonicalized_for_save(self):
+        result = _build_pitching_row({"player_id": 1, "season": 2026, "league": "REGULAR", "team_code": "HT"})
+        assert result["team_code"] == "KIA"
+        assert result["canonical_team_code"] == "KIA"
+
+    def test_historical_season_code_is_preserved(self):
+        result = _build_pitching_row({"player_id": 1, "season": 2015, "league": "REGULAR", "team_code": "SK"})
+        assert result["team_code"] == "SK"
+        assert result["canonical_team_code"] == "SK"
+
 
 class TestQueryAndCleanup:
     def test_get_pitching_stats_count(self, session):

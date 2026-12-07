@@ -82,6 +82,16 @@ class TestUniqueBattingPayloads:
         result = _unique_batting_payloads(payloads)
         assert (1, 2024, "REGULAR", "KBO1", None) in result
 
+    def test_legacy_and_current_codes_collapse_to_one_key(self):
+        payloads = [
+            {"player_id": 1, "season": 2026, "league": "REGULAR", "team_code": "HT", "games": 5},
+            {"player_id": 1, "season": 2026, "league": "REGULAR", "team_code": "KIA", "games": 10},
+        ]
+        result = _unique_batting_payloads(payloads)
+        assert len(result) == 1
+        assert (1, 2026, "REGULAR", "KBO1", "KIA") in result
+        assert result[(1, 2026, "REGULAR", "KBO1", "KIA")]["games"] == 10
+
 
 class TestBattingRow:
     def test_defaults(self):
@@ -97,6 +107,16 @@ class TestBattingRow:
         assert row["level"] == "KBO2"
         assert row["games"] == 10
         assert row["hits"] == 3
+
+    def test_team_code_is_canonicalized_for_save(self):
+        row = _batting_row({"player_id": 1, "season": 2026, "league": "REGULAR", "team_code": "HT"})
+        assert row["team_code"] == "KIA"
+        assert row["canonical_team_code"] == "KIA"
+
+    def test_historical_season_code_is_preserved(self):
+        row = _batting_row({"player_id": 1, "season": 2015, "league": "REGULAR", "team_code": "SK"})
+        assert row["team_code"] == "SK"
+        assert row["canonical_team_code"] == "SK"
 
 
 class TestBattingRows:

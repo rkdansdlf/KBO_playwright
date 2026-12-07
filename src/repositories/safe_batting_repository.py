@@ -20,6 +20,7 @@ from src.db.bulk_insert import chunk_for_bind
 from src.db.engine import get_database_type, get_db_session
 from src.models.player import PlayerSeasonBatting
 from src.utils.player_season_stat_validation import filter_valid_season_stat_payloads
+from src.utils.team_codes import canonical_team_code_for_save
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -43,12 +44,13 @@ def get_last_filter_counts() -> dict[str, int]:
 def _unique_batting_payloads(payloads: list[dict[str, Any]]) -> dict[tuple[Any, Any, Any, Any, Any], dict[str, Any]]:
     unique_payloads = {}
     for payload in payloads:
+        season = payload.get("season")
         key = (
             payload.get("player_id"),
-            payload.get("season"),
+            season,
             payload.get("league"),
             payload.get("level", "KBO1"),
-            payload.get("team_code"),
+            canonical_team_code_for_save(payload.get("team_code"), season, payload.get("canonical_team_code")),
         )
         if key[0] is None or key[1] is None:
             continue
@@ -57,13 +59,16 @@ def _unique_batting_payloads(payloads: list[dict[str, Any]]) -> dict[tuple[Any, 
 
 
 def _batting_row(payload: dict[str, Any]) -> dict[str, Any]:
+    season = payload.get("season")
+    canonical_code = canonical_team_code_for_save(payload.get("team_code"), season, payload.get("canonical_team_code"))
     return {
         "player_id": payload.get("player_id"),
-        "season": payload.get("season"),
+        "season": season,
         "league": payload.get("league"),
         "level": payload.get("level", "KBO1"),
         "source": payload.get("source", "CRAWLER"),
-        "team_code": payload.get("team_code"),
+        "team_code": canonical_code,
+        "canonical_team_code": canonical_code,
         "games": payload.get("games"),
         "plate_appearances": payload.get("plate_appearances"),
         "at_bats": payload.get("at_bats"),

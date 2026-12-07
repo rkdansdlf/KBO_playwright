@@ -4,6 +4,7 @@ from src.utils.team_codes import (
     STANDARD_TEAM_CODES,
     TEAM_NAME_TO_CODE,
     build_kbo_game_id,
+    canonical_team_code_for_save,
     kbo_game_id_team_code,
     normalize_kbo_game_id,
     resolve_team_code,
@@ -133,3 +134,27 @@ class TestToKboSiteGameId:
         assert to_kbo_site_game_id("20260418SKNC0") == "20260418SKNC0"
         assert to_kbo_site_game_id("") == ""
         assert to_kbo_site_game_id("SHORT") == "SHORT"
+
+
+class TestCanonicalTeamCodeForSave:
+    def test_legacy_code_maps_to_current_brand(self):
+        assert canonical_team_code_for_save("HT", 2026) == "KIA"
+        assert canonical_team_code_for_save("OB", 2026) == "DB"
+        assert canonical_team_code_for_save("SK", 2026) == "SSG"
+
+    def test_historical_season_keeps_season_code(self):
+        assert canonical_team_code_for_save("SK", 2015) == "SK"
+        assert canonical_team_code_for_save("SSG", 2015) == "SK"
+
+    def test_explicit_canonical_wins(self):
+        assert canonical_team_code_for_save("HT", 2026, "KIA") == "KIA"
+        assert canonical_team_code_for_save("SK", 2015, "SSG") == "SSG"
+
+    def test_unmapped_code_passes_through(self):
+        assert canonical_team_code_for_save("EA", 2026) == "EA"
+        assert canonical_team_code_for_save("HH", 2026) == "HH"
+
+    def test_empty_stays_none(self):
+        assert canonical_team_code_for_save(None, 2026) is None
+        assert canonical_team_code_for_save("", 2026) is None
+        assert canonical_team_code_for_save("  ", 2026) is None

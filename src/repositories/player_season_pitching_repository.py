@@ -18,6 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from src.db.engine import get_database_type, get_db_session
 from src.models.player import PlayerSeasonPitching
 from src.utils.player_season_stat_validation import filter_valid_season_stat_payloads
+from src.utils.team_codes import canonical_team_code_for_save
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -116,13 +117,17 @@ def _build_pitching_row(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(metrics, dict):
         metrics = {}
 
+    canonical_code = canonical_team_code_for_save(
+        payload.get("team_code"), payload.get("season"), payload.get("canonical_team_code")
+    )
     data = {
         "player_id": payload.get("player_id"),
         "season": payload.get("season"),
         "league": payload.get("league"),
         "level": payload.get("level", "KBO1"),
         "source": payload.get("source", "CRAWLER"),
-        "team_code": payload.get("team_code"),
+        "team_code": canonical_code,
+        "canonical_team_code": canonical_code,
         "games": payload.get("games"),
         "games_started": payload.get("games_started"),
         "wins": payload.get("wins"),

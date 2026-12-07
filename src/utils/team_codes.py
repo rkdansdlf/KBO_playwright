@@ -177,6 +177,38 @@ def resolve_team_code(name: str | None, season_year: int | None = None) -> str |
     return raw_code
 
 
+def canonical_team_code_for_save(
+    team_code: str | None,
+    season_year: int | None = None,
+    canonical_team_code: str | None = None,
+) -> str | None:
+    """Return the team code a season-stat row should be stored under.
+
+    Season tables key rows by ``team_code``, so a legacy code (HT) and the
+    current brand code (KIA) for the same franchise produce two rows for one
+    player-season. Normalizing at save time collapses them onto one key.
+    An explicit canonical code wins; otherwise the season-aware resolution
+    applies (HT -> KIA, SK in 2015 stays SK, SSG in 2015 becomes SK).
+    Unmapped codes pass through unchanged, empty stays ``None``.
+
+    Args:
+        team_code: Raw team code from the payload.
+        season_year: Season year for brand-code resolution.
+        canonical_team_code: Explicit canonical code when the payload has one.
+
+    Returns:
+        The canonical team code, or ``None`` when no code is present.
+
+    """
+    explicit = (canonical_team_code or "").strip().upper() or None
+    if explicit:
+        return explicit
+    raw = (team_code or "").strip() or None
+    if raw is None:
+        return None
+    return resolve_team_code(raw, season_year) or raw
+
+
 def resolve_kbo_legacy_team_code(name: str | None, season_year: int | None = None) -> str | None:
     """Resolve kbo legacy team code.
 
