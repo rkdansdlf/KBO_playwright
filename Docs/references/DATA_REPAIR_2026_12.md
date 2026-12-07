@@ -845,7 +845,26 @@ DB 호스트 복귀 후 재확인한 결과:
 
 ---
 
-## 6. 관련 파일
+## 6. 검증 스냅샷 (2026-12-07, 이번 사이클 종료 시점)
+
+- **회귀 팩 `--year 2026 --require-schema`: PASS (21 checks, failures 0).**
+  전역 팩 잔여 실패는 unaccounted 8행·투수 NULL 8행뿐이며(둘 다 근거 부족으로 보류),
+  pre-2001 warn 2건은 설계상 정보성이다.
+- **품질 게이트**: 2026 전부 PASSED. 2008–2025 개인·팀 게이트 PASSED(스팟 확인).
+  2002–2007은 개인 Batting 연도당 1–2건(누적 기록 없음)만 실패하고 팀 게이트는
+  낡은 팀 행 + FV 투구 열 문제로 실패(§3.5 측정 참조).
+- **DLQ**: pending 1(team_history 재큐잉분) · exhausted **0** · resolved 36 · ignored 882.
+- **인시던트 메트릭**: delivery audit failure 0 · incident apply failure 0 (호스트 API 실측).
+  활성 인시던트는 수동 재계산의 fallback 기록과 스케줄러성 경고가 중심이다.
+- **데이터 규모**: game 26,527행, 올스타전 경기 15개(코드 6 전수), 2026 REGULAR
+  선수 PA 56,731, walks/hbp NULL **0행**(3.1 재발 방지 유지 중).
+- **미해결로 남긴 것**: 2002–2007 FV 투구 열·팀 행(공식 크롤 robots 차단),
+  근거 불일치 unaccounted 8행, 동명 모호 NULL 투수 8행, FUTURES gdp NULL,
+  빈 kbo_seasons 행 3개, 스냅샷 파서 미등록(JS/Locator 3키).
+
+---
+
+## 7. 관련 파일
 
 - `src/validators/quality_gate.py` — `_cumulative_row_order` 399, `_cumulative_map` 451,
   `_player_source_filter` 313, `validate_season_team_pitching` 921
