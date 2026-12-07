@@ -6,6 +6,7 @@ src/scheduler/jobs/daily.py의 JobStatus, JobResult, _JOB_REGISTRY 및
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -239,6 +240,37 @@ def test_can_run_job_not_registered() -> None:
     can_run, reason = _can_run_job("not_registered_job")
     assert can_run is True
     assert reason == ""
+
+
+def test_can_run_job_rejects_previous_execution_day_evidence() -> None:
+    """Yesterday's SUCCESS must not satisfy today's dependents.
+
+    A long-lived scheduler process keeps yesterday's registry entry in memory
+    across midnight. If today's upstream job is skipped before it registers
+    (DB fail-fast guard), the stale SUCCESS would otherwise let downstream
+    jobs run on evidence that today's run never happened.
+    """
+    from src.scheduler.config import KST
+
+    _register_job("dep_job")
+    _update_job_status("dep_job", JobStatus.SUCCESS, "OK")
+    yesterday = (datetime.now(KST).date() - timedelta(days=1)).isoformat()
+    _JOB_REGISTRY["dep_job"].run_date = yesterday
+    _register_job("main_job", dependencies=["dep_job"])
+
+    can_run, reason = _can_run_job("main_job")
+    assert can_run is False
+    assert yesterday in reason
+
+
+def test_job_registry_summary_carries_run_date() -> None:
+    """The persisted snapshot must carry run_date so reload keeps the boundary."""
+    _register_job("dep_job")
+    _update_job_status("dep_job", JobStatus.SUCCESS, "OK")
+
+    summary = get_job_status_summary()
+    assert summary["dep_job"]["run_date"] == _JOB_REGISTRY["dep_job"].run_date
+    assert summary["dep_job"]["run_date"]
 
 
 # === get_job_status_summary tests ===

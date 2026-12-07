@@ -26,7 +26,7 @@ from src.scheduler.config import (
     _scheduler_uses_sqlite_database,
 )
 from src.utils.lock import ForceProcessLock, LockAcquisitionError, ProcessLock
-from src.utils.metrics import KBO_SCHEDULER_LOCK_SKIP_TOTAL
+from src.utils.metrics import KBO_SCHEDULER_LOCK_SKIP_TOTAL, KBO_SCHEDULER_LOCK_WAIT_SECONDS
 
 logger = logging.getLogger("src.scheduler.locks")
 
@@ -415,10 +415,18 @@ def _scheduler_job_lock(
     """
     timeout = lock_timeout if lock_timeout is not None else SQLITE_WRITE_LOCK_TIMEOUT_SECONDS
     sq_timeout = sqlite_timeout if sqlite_timeout is not None else SQLITE_WRITE_LOCK_TIMEOUT_SECONDS
+    acquire_started = time.monotonic()
     try:
         acquired = tier_lock.acquire(blocking=True, timeout=timeout)
     except LockAcquisitionError:
         acquired = False
+    if acquired:
+        # Successful waits only (see KBO_SCHEDULER_LOCK_WAIT_SECONDS). A metric
+        # failure must never fail the lock acquisition it observes.
+        with contextlib.suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            KBO_SCHEDULER_LOCK_WAIT_SECONDS.labels(lock=getattr(tier_lock, "name", "tier")).observe(
+                time.monotonic() - acquire_started
+            )
     if not acquired:
         logger.warning(
             "[%s] Could not acquire tier lock within %ss; skipping job",

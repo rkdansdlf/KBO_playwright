@@ -142,6 +142,45 @@ def test_backfill_runs_phase2_when_detail_backfilled_but_pbp_still_missing(monke
     assert result == ["detail:20260603", "pbp:20260603"]
 
 
+def test_backfill_runs_even_when_todays_daily_failed(monkeypatch):
+    """Startup recovery must not require today's daily success.
+
+    The missed-day scenario this function exists for -- scheduler down at
+    midnight, restarted next morning -- has no same-day crawl_daily_games
+    evidence, so gating on it refused the recovery. Each phase finds its own
+    gaps from the database, so a failed daily run degrades to fewer fillable
+    dates, not to a refusal.
+    """
+    from src.config.historical_backfill_policy import HistoricalBackfillPolicy
+    from src.scheduler.jobs import daily as daily_jobs
+    from src.scheduler.jobs.daily import JobStatus, _register_job, _update_job_status, clear_job_registry
+
+    ran: list[str] = []
+    monkeypatch.setattr(daily_jobs, "load_historical_backfill_policy", HistoricalBackfillPolicy)
+    for phase in (
+        "_backfill_phase_detail",
+        "_backfill_phase_pbp",
+        "_backfill_phase_preview",
+        "_backfill_phase_profiles",
+    ):
+        monkeypatch.setattr(daily_jobs, phase, lambda *_a, _phase=phase, **_k: ran.append(_phase))
+
+    clear_job_registry()
+    _register_job("crawl_daily_games", dependencies=[])
+    _update_job_status("crawl_daily_games", JobStatus.FAILURE, "today failed")
+    try:
+        daily_jobs.backfill_missed_daily_crawls(lookback_days=14)
+    finally:
+        clear_job_registry()
+
+    assert ran == [
+        "_backfill_phase_detail",
+        "_backfill_phase_pbp",
+        "_backfill_phase_preview",
+        "_backfill_phase_profiles",
+    ]
+
+
 # ── _find_pbp_gaps ───────────────────────────────────────────────────────────────────
 
 

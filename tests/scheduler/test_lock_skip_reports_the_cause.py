@@ -111,6 +111,54 @@ def test_the_writer_path_carries_the_writer_cause(monkeypatch: pytest.MonkeyPatc
     assert excinfo.value.cause == LOCK_SKIP_SQLITE_WRITER
 
 
+def test_a_successful_acquisition_records_its_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lock wait is observed per tier on success, and never on timeout.
+
+    The timeout case is already counted by the skip counter; observing it
+    here too would render every contention episode as a 60s "wait".
+    """
+    observed: list[tuple[str, float]] = []
+
+    class _FakeHistogram:
+        def labels(self, lock: str) -> _FakeHistogram:
+            self._lock = lock
+            return self
+
+        def observe(self, value: float) -> None:
+            observed.append((self._lock, value))
+
+    monkeypatch.setattr(locks, "KBO_SCHEDULER_LOCK_WAIT_SECONDS", _FakeHistogram())
+    monkeypatch.setattr(locks, "_scheduler_uses_sqlite_database", lambda: False)
+
+    class _Granted:
+        name = "maintenance"
+
+        def acquire(self, *_args: object, **_kwargs: object) -> bool:
+            return True
+
+        def release(self) -> None:
+            pass
+
+    class _Busy:
+        name = "maintenance"
+
+        def acquire(self, *_args: object, **_kwargs: object) -> bool:
+            return False
+
+        def release(self) -> None:
+            pass
+
+    with _scheduler_job_lock(_Granted()):  # type: ignore[arg-type]
+        pass
+    assert [name for name, _ in observed] == ["maintenance"]
+    assert observed[0][1] >= 0
+
+    with pytest.raises(_LockSkipped):
+        with _scheduler_job_lock(_Busy()):  # type: ignore[arg-type]
+            pass  # pragma: no cover - the lock is never granted
+    assert len(observed) == 1
+
+
 class _FalseCtx:
     """Stand-in for the writer-lock context manager that reports contention."""
 

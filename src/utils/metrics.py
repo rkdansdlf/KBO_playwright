@@ -85,6 +85,19 @@ KBO_SCHEDULER_LOCK_SKIP_TOTAL = Counter(
     ["job_id", "lock"],  # lock: sqlite_writer | live_refresh
 )
 
+#: Seconds spent acquiring a tier lock, per lock tier. Observed only on
+#: successful acquisition -- a timed-out acquisition is already counted by
+#: ``KBO_SCHEDULER_LOCK_SKIP_TOTAL``, and observing the full timeout here
+#: would render every contention episode as a 60s wait and hide the
+#: distribution of waits that actually succeeded. Labels are the three tier
+#: lock names only; never job_id (the skip counter owns that axis).
+KBO_SCHEDULER_LOCK_WAIT_SECONDS = Histogram(
+    "kbo_scheduler_lock_wait_seconds",
+    "Seconds spent acquiring a scheduler tier lock (successful acquisitions only)",
+    ["lock"],
+    buckets=(0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0, float("inf")),
+)
+
 # Auto-Healer metrics
 KBO_AUTO_HEALER_RECOVERED_TOTAL = Counter(
     "kbo_auto_healer_recovered_total",

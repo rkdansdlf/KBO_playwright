@@ -14,7 +14,7 @@ returns silently leaves an OPEN warning that no run can clear.
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -102,3 +102,42 @@ class TestWhenTheJobRuns:
     def test_the_flag_name_is_the_one_the_deployment_sets(self) -> None:
         """Renaming the constant would silently ignore the host's ``.env``."""
         assert RAG_VECTOR_BACKFILL_ENABLED_ENV == "RAG_VECTOR_BACKFILL_ENABLED"
+
+
+class TestLockAndDbGate:
+    """The backfill writes the vector store, so it takes MAINTENANCE_LOCK and the DB gate."""
+
+    def test_lock_contention_skips_and_records_skipped(self, calls, monkeypatch) -> None:
+        from src.scheduler.jobs import daily as daily_jobs
+        from src.scheduler.locks import _LockSkipped
+
+        updates: list[tuple] = []
+        monkeypatch.setattr(daily_jobs, "_update_job_status", lambda *a, **k: updates.append(a))
+        monkeypatch.setattr(
+            daily_jobs,
+            "_scheduler_job_lock",
+            MagicMock(side_effect=_LockSkipped("tier lock")),
+        )
+
+        with patch(_BACKFILL, side_effect=lambda argv: calls["backfill"].append(list(argv)) or 0):
+            rag_vector_backfill_job()
+
+        assert calls["backfill"] == []
+        assert any("SKIPPED" in str(a) for a in updates)
+
+    def test_db_gate_skips_before_lock(self, calls, monkeypatch) -> None:
+        from src.scheduler import locks
+        from src.scheduler.jobs import daily as daily_jobs
+
+        monkeypatch.setattr(locks, "database_reachable", lambda **_kw: False)
+        locks._reset_db_gate()
+        lock = MagicMock()
+        monkeypatch.setattr(daily_jobs, "_scheduler_job_lock", lock)
+        try:
+            with patch(_BACKFILL, side_effect=lambda argv: calls["backfill"].append(list(argv)) or 0):
+                rag_vector_backfill_job()
+        finally:
+            locks._reset_db_gate()
+
+        lock.assert_not_called()
+        assert calls["backfill"] == []

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
@@ -820,8 +820,22 @@ def _derive_game_status(status_input: DerivedGameStatusInput | None = None, **kw
         msg = "Pass either DerivedGameStatusInput or keyword status fields, not both"
         raise TypeError(msg)
 
+    # A game tracked as LIVE on its scheduled date (or the day after, when a
+    # late finish crossed midnight) must not be called terminal on partial
+    # evidence alone: live saves write batting rows and scores progressively,
+    # so "scores + batting" is also true mid-game. Only the relay's closing
+    # marker proves a recent LIVE game actually finished. Older games are
+    # unaffected -- their stored status is not LIVE, and for them scores plus
+    # detail remains the completed-boxscore evidence it has always been.
+    recent_live = (
+        status_input.current_status in LIVE_GAME_STATUSES
+        and status_input.game_date is not None
+        and status_input.game_date >= status_input.today - timedelta(days=1)
+        and not status_input.has_finished_relay
+    )
     if (
-        status_input.home_score is not None
+        not recent_live
+        and status_input.home_score is not None
         and status_input.away_score is not None
         and (
             status_input.has_batting
@@ -861,8 +875,15 @@ def _derive_in_progress_status(status_input: DerivedGameStatusInput) -> str:
     )
     if status_input.current_status in {GAME_STATUS_CANCELLED, GAME_STATUS_POSTPONED} and not has_any_detail:
         return status_input.current_status
+    # Preserve LIVE on the scheduled date and through the following day: a game
+    # still in progress at midnight must not lose its LIVE status purely
+    # because the calendar rolled over (the 00:00 daily finalize re-derives
+    # yesterday's games). The window is bounded -- from the second day after
+    # the game date a detail-bearing LIVE row falls through to UNRESOLVED
+    # instead of staying LIVE forever, which is where auto-heal can see it.
     if (
-        status_input.game_date == status_input.today
+        status_input.game_date is not None
+        and status_input.game_date >= status_input.today - timedelta(days=1)
         and has_any_detail
         and status_input.current_status in LIVE_GAME_STATUSES
     ):

@@ -77,7 +77,37 @@ def run_pa_audit(year: int) -> dict[str, Any]:
 
 
 def crawl_monthly_unified_audit_job() -> None:
-    """Scheduled job entry point — runs PA fix + both audits, saves reports."""
+    """Scheduled entry point: monthly audit under MAINTENANCE_LOCK.
+
+    The body writes (PA fix with ``dry_run=False``), so it takes the same
+    tier lock and pre-flight guards as every other scheduled writer. Before
+    this wrapper it ran lockless at 04:45 on the 1st, outside the lock
+    contract its neighbouring maintenance jobs all hold.
+
+    The guards are applied inside the function rather than as decorators:
+    this module is imported by ``src.scheduler.registry`` during package
+    initialization, so a module-level ``src.scheduler.locks`` import is a
+    circular import (registry -> this module -> scheduler package ->
+    registry). The lazy import keeps the layering one-directional.
+    """
+    from src.scheduler.locks import (
+        MAINTENANCE_LOCK,
+        _scheduler_job_lock,
+        _with_db_fail_fast_guard,
+        _with_lock_skip_guard,
+    )
+
+    @_with_db_fail_fast_guard
+    @_with_lock_skip_guard
+    def _guarded() -> None:
+        with _scheduler_job_lock(MAINTENANCE_LOCK):
+            _run_monthly_unified_audit_body()
+
+    _guarded()
+
+
+def _run_monthly_unified_audit_body() -> None:
+    """Run PA fix + both audits, saves reports (caller holds the tier lock)."""
     kst = ZoneInfo("Asia/Seoul")
     current_year = datetime.now(kst).year
     target_year = current_year - 1

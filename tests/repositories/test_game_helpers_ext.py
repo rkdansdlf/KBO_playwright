@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
@@ -220,6 +220,60 @@ class TestDeriveGameStatus:
             today=today,
         )
         assert result == "COMPLETED"
+
+    def _derive(self, **overrides: object) -> str:
+        today = overrides.pop("today", date(2026, 12, 7))
+        base: dict[str, object] = {
+            "game_date": today - timedelta(days=1),
+            "home_score": None,
+            "away_score": None,
+            "current_status": "LIVE",
+            "has_metadata": True,
+            "has_inning_scores": True,
+            "has_lineups": False,
+            "has_batting": True,
+            "has_pitching": False,
+            "today": today,
+            "has_finished_relay": False,
+        }
+        base.update(overrides)
+        return _derive_game_status(DerivedGameStatusInput(**base))  # type: ignore[arg-type]
+
+    def test_yesterday_live_with_detail_keeps_live_after_midnight(self):
+        # The 00:00 daily finalize re-derives yesterday's games. A game still
+        # in progress across midnight must not lose LIVE to the calendar roll.
+        assert self._derive() == "LIVE"
+
+    def test_yesterday_live_with_scores_and_batting_is_not_terminal_yet(self):
+        # Live saves write scores+batting progressively, so that evidence alone
+        # also holds mid-game; without the relay closing marker a recent LIVE
+        # game is not terminal.
+        assert self._derive(home_score=3, away_score=2) == "LIVE"
+
+    def test_yesterday_live_with_finished_relay_is_terminal(self):
+        assert self._derive(home_score=3, away_score=2, has_finished_relay=True) == "COMPLETED"
+
+    def test_stale_live_two_days_out_falls_through_to_unresolved(self):
+        # LIVE preservation is bounded to the following day; beyond that the
+        # row falls through so auto-heal can see it instead of pinning LIVE
+        # forever.
+        today = date(2026, 12, 7)
+        assert self._derive(today=today, game_date=today - timedelta(days=2)) == "UNRESOLVED_MISSING"
+
+    def test_old_completed_evidence_still_terminal(self):
+        # Historical games are not LIVE-tracked, so scores+detail remains
+        # their completed-boxscore evidence.
+        today = date(2026, 12, 7)
+        assert (
+            self._derive(
+                today=today,
+                game_date=today - timedelta(days=30),
+                current_status="SCHEDULED",
+                home_score=3,
+                away_score=2,
+            )
+            == "COMPLETED"
+        )
 
 
 class TestHasGameChildRows:

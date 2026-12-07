@@ -43,6 +43,7 @@ from src.scheduler.jobs.live import _previous_day_kst
 from src.scheduler.locks import (
     DAILY_LOCK,
     MAINTENANCE_LOCK,
+    _LockSkipped,
     _scheduler_job_lock,
     _with_db_fail_fast_guard,
     _with_lock_skip_guard,
@@ -71,6 +72,11 @@ class JobStatus(Enum):
 DEPENDENCY_PASSING_STATUSES = frozenset({JobStatus.SUCCESS, JobStatus.WARNING})
 
 
+def _today_kst_iso() -> str:
+    """Return today's KST date as ISO text, the execution-day stamp for dependency evidence."""
+    return datetime.now(KST).date().isoformat()
+
+
 @dataclass
 class JobResult:
     """Result of a job execution with dependency tracking."""
@@ -80,6 +86,12 @@ class JobResult:
     message: str = ""
     details: dict[str, Any] = field(default_factory=dict)
     dependencies: list[str] = field(default_factory=list)
+    #: KST calendar date the status was recorded on. Dependency evidence from a
+    #: previous execution day must not satisfy today's dependents: a long-lived
+    #: scheduler keeps yesterday's SUCCESS in memory, and the upstream job being
+    #: skipped before it registers (DB fail-fast guard) would otherwise let
+    #: downstream work proceed on evidence that today's run never happened.
+    run_date: str = field(default_factory=_today_kst_iso)
 
 
 # Global job state for tracking dependencies
@@ -130,18 +142,24 @@ def _load_job_registry() -> None:
             status = JobStatus.SKIPPED
             message = "Interrupted by scheduler restart"
         details = raw_entry.get("details")
+        # Snapshots predating run_date fall back to the payload date, which the
+        # loader has already verified is today.
+        run_date = raw_entry.get("run_date") or payload.get("date", "")
         _JOB_REGISTRY[str(name)] = JobResult(
             job_name=str(name),
             status=status,
             message=message,
             details=details if isinstance(details, dict) else {},
             dependencies=[str(dep) for dep in raw_entry.get("dependencies", []) if isinstance(dep, str)],
+            run_date=str(run_date),
         )
 
 
 def _register_job(job_name: str, dependencies: list[str] | None = None) -> None:
     """Register a job in the dependency registry."""
-    _JOB_REGISTRY[job_name] = JobResult(job_name=job_name, status=JobStatus.RUNNING, dependencies=dependencies or [])
+    _JOB_REGISTRY[job_name] = JobResult(
+        job_name=job_name, status=JobStatus.RUNNING, dependencies=dependencies or [], run_date=_today_kst_iso()
+    )
     _persist_job_registry()
 
 
@@ -161,10 +179,19 @@ def _can_run_job(job_name: str) -> tuple[bool, str]:
         return True, ""
 
     job = _JOB_REGISTRY[job_name]
+    today = _today_kst_iso()
     for dep in job.dependencies:
         if dep not in _JOB_REGISTRY:
             return False, f"Dependency {dep} not registered"
-        dep_status = _JOB_REGISTRY[dep].status
+        dep_result = _JOB_REGISTRY[dep]
+        # Evidence recorded on a previous execution day does not satisfy today's
+        # dependents. The in-memory registry survives midnight in a long-lived
+        # process, so without this check yesterday's SUCCESS would let today's
+        # downstream jobs run even when today's upstream never started (for
+        # example when the DB fail-fast guard skipped it before registration).
+        if dep_result.run_date and dep_result.run_date != today:
+            return False, f"Dependency {dep} completed on {dep_result.run_date}, not today ({today})"
+        dep_status = dep_result.status
         if dep_status not in DEPENDENCY_PASSING_STATUSES:
             return False, f"Dependency {dep} has status {dep_status.value}"
     return True, ""
@@ -815,13 +842,14 @@ def backfill_missed_daily_crawls(lookback_days: int = 14) -> list[str]:
         The backfill markers produced by each phase.
 
     """
-    _register_job("backfill_missed_daily_crawls", dependencies=["crawl_daily_games"])
-
-    can_run, reason = _can_run_job("backfill_missed_daily_crawls")
-    if not can_run:
-        _update_job_status("backfill_missed_daily_crawls", JobStatus.SKIPPED, f"Skipped: {reason}")
-        logger.warning("Skipping backfill_missed_daily_crawls: %s", reason)
-        return []
+    # Deliberately no dependency on crawl_daily_games: this is the recovery
+    # path for runs that dependency is supposed to have produced. Gating it on
+    # today's daily SUCCESS blocked startup recovery in exactly the missed-day
+    # scenario it exists for (scheduler down at midnight -> restart next
+    # morning -> no same-day evidence -> backfill refused). Each phase finds
+    # its gaps from the database itself, so a missing daily run degrades to
+    # "nothing to fill for those dates", never to invented data.
+    _register_job("backfill_missed_daily_crawls", dependencies=[])
 
     policy = load_historical_backfill_policy()
     today = datetime.now(KST).date()
@@ -1046,6 +1074,8 @@ def db_reachability_check_job() -> None:
 RAG_VECTOR_BACKFILL_ENABLED_ENV = "RAG_VECTOR_BACKFILL_ENABLED"
 
 
+@_with_db_fail_fast_guard
+@_with_lock_skip_guard
 def rag_vector_backfill_job() -> None:
     """Embed sparse identities missing from the vector store (bounded nightly)."""
     _register_job("rag_vector_backfill_job", dependencies=[])
@@ -1067,22 +1097,33 @@ def rag_vector_backfill_job() -> None:
         return
 
     logger.info("=== Starting RAG Vector Gap Backfill ===")
-    os.environ["KBO_ALLOW_RAG_VECTOR_MIGRATION"] = "1"
+    # The backfill writes the vector store (--apply) from inside the
+    # MAINTENANCE_LOCK night-chain window, so it takes that lock like every
+    # other writer in the window: sync_rag_incremental (02:00) and
+    # sparse_terms_catchup (02:40) both publish to the same store under it.
+    # Contention degrades to a one-night skip -- identities still missing are
+    # rediscovered by the next run's gap scan, so nothing is lost.
     try:
-        from src.cli.rag.backfill_missing_vectors import main as backfill_main
+        with _scheduler_job_lock(MAINTENANCE_LOCK):
+            os.environ["KBO_ALLOW_RAG_VECTOR_MIGRATION"] = "1"
+            try:
+                from src.cli.rag.backfill_missing_vectors import main as backfill_main
 
-        exit_code = backfill_main(["--apply", "--limit", "2000"])
-    except Exception as exc:
-        logger.exception("RAG vector backfill failed to launch")
-        alert_warning("rag_vector_backfill", details=f"Could not run backfill: {exc}")
-        _update_job_status("rag_vector_backfill_job", JobStatus.FAILURE, f"Launch failed: {exc}")
-        return
-    if exit_code != 0:
-        alert_warning("rag_vector_backfill", details=f"Backfill exited with code {exit_code}.")
-        _update_job_status("rag_vector_backfill_job", JobStatus.FAILURE, f"Exit code {exit_code}")
-    else:
-        alert_success("rag_vector_backfill", "vector gap backfill passed")
-        _update_job_status("rag_vector_backfill_job", JobStatus.SUCCESS, "Passed")
+                exit_code = backfill_main(["--apply", "--limit", "2000"])
+            except Exception as exc:
+                logger.exception("RAG vector backfill failed to launch")
+                alert_warning("rag_vector_backfill", details=f"Could not run backfill: {exc}")
+                _update_job_status("rag_vector_backfill_job", JobStatus.FAILURE, f"Launch failed: {exc}")
+                return
+            if exit_code != 0:
+                alert_warning("rag_vector_backfill", details=f"Backfill exited with code {exit_code}.")
+                _update_job_status("rag_vector_backfill_job", JobStatus.FAILURE, f"Exit code {exit_code}")
+            else:
+                alert_success("rag_vector_backfill", "vector gap backfill passed")
+                _update_job_status("rag_vector_backfill_job", JobStatus.SUCCESS, "Passed")
+    except _LockSkipped:
+        _update_job_status("rag_vector_backfill_job", JobStatus.SKIPPED, "SKIPPED_LOCK: maintenance lock timeout")
+        raise
 
 
 def lock_health_check_job() -> None:
@@ -1279,6 +1320,7 @@ def get_job_status_summary() -> dict[str, Any]:
             "message": result.message,
             "details": result.details,
             "dependencies": result.dependencies,
+            "run_date": result.run_date,
         }
         for name, result in _JOB_REGISTRY.items()
     }
