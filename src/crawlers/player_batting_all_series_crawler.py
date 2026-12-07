@@ -18,6 +18,7 @@ import argparse
 import logging
 import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -53,7 +54,10 @@ from src.utils.team_codes import resolve_team_code
 from src.utils.team_mapping import get_team_code, get_team_mapping_for_year
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from src.repositories.crawl_execution_repository import CrawlRunSpec
+    from src.services.player_id_resolver import PlayerIdResolver
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +107,7 @@ class BattingCrawlContext:
     unique_players: set[int | tuple[int, str | None]]
     all_players_data: list[dict]
     preserve_team_splits: bool = False
+    resolver: PlayerIdResolver | None = None
 
 
 @dataclass
@@ -116,6 +121,7 @@ class BattingRowData:
     series_key: str
     is_basic2: bool
     year: int | None = None
+    resolver: PlayerIdResolver | None = None
 
 
 @dataclass
@@ -197,8 +203,57 @@ def _is_basic2_headers(headers: list[str]) -> bool:
     return any(indicator in combined for indicator in basic2_indicators)
 
 
+def _resolve_season_player_id(  # noqa: PLR0913
+    resolver: PlayerIdResolver | None,
+    href_id: int,
+    player_name: str,
+    team_code: str,
+    season: int,
+    *,
+    is_pitcher: bool,
+) -> int:
+    """Return the canonical player id for a season-record href id.
+
+    The record page sometimes carries a sequential/stub id instead of the
+    canonical one. The game crawl already routes names through
+    ``PlayerIdResolver``; season crawls now do the same when a resolver is
+    available. Any abstention or failure keeps the href id, so behaviour
+    without a resolver is unchanged.
+    """
+    if resolver is None:
+        return href_id
+    try:
+        resolved = resolver.resolve_id(player_name, team_code, season, is_pitcher=is_pitcher)
+    except SQLAlchemyError, TypeError, ValueError:
+        logger.exception("시즌 크롤러 선수 id 리졸버 실패 -- href id 유지: %s", player_name)
+        return href_id
+    return resolved or href_id
+
+
+@contextmanager
+def _season_player_resolver(year: int) -> Iterator[PlayerIdResolver | None]:
+    """Yield a strict season resolver, or ``None`` when the DB is unavailable."""
+    from src.services.player_id_resolver import PlayerIdResolver
+
+    session = SessionLocal()
+    resolver: PlayerIdResolver | None = None
+    try:
+        resolver = PlayerIdResolver(session, strict_game_resolution=True, allow_auto_register=False)
+        resolver.preload_season_index(year)
+    except SQLAlchemyError, TypeError, ValueError, RuntimeError:
+        logger.warning("%s년 시즌 리졸버를 만들 수 없어 href id를 그대로 쓴다", year, exc_info=True)
+        resolver = None
+    try:
+        yield resolver
+    finally:
+        session.close()
+
+
 def _build_batting_data(ctx: BattingRowData) -> dict[str, Any]:
     year = ctx.year or datetime.now(KST).year
+    player_id = _resolve_season_player_id(
+        ctx.resolver, ctx.player_id, ctx.player_name, ctx.team_code, year, is_pitcher=False
+    )
     series_map = get_series_mapping()
     league_name = series_map.get(ctx.series_key, {}).get("league", "REGULAR")
 
@@ -218,7 +273,7 @@ def _build_batting_data(ctx: BattingRowData) -> dict[str, Any]:
     if ctx.series_key == "regular":
         if ctx.is_basic2:
             return {
-                "player_id": ctx.player_id,
+                "player_id": player_id,
                 "player_name": ctx.player_name,
                 "team_code": ctx.team_code,
                 "season": year,
@@ -239,7 +294,7 @@ def _build_batting_data(ctx: BattingRowData) -> dict[str, Any]:
                 },
             }
         return {
-            "player_id": ctx.player_id,
+            "player_id": player_id,
             "player_name": ctx.player_name,
             "team_code": ctx.team_code,
             "season": year,
@@ -260,7 +315,7 @@ def _build_batting_data(ctx: BattingRowData) -> dict[str, Any]:
         }
 
     return {
-        "player_id": ctx.player_id,
+        "player_id": player_id,
         "player_name": ctx.player_name,
         "team_code": ctx.team_code,
         "season": year,
@@ -284,13 +339,16 @@ def _build_batting_data(ctx: BattingRowData) -> dict[str, Any]:
     }
 
 
-def _parse_batting_stats_table_fast(page: Page, series_key: str, year: int | None = None) -> list[dict]:
+def _parse_batting_stats_table_fast(
+    page: Page, series_key: str, year: int | None = None, *, resolver: PlayerIdResolver | None = None
+) -> list[dict]:
     """Parse batting table using JS extraction for reduced RPC.
 
     Args:
         page: Page.
         series_key: Series Key.
         year: Season year.
+        resolver: Optional PlayerIdResolver for canonical ids.
 
     """
     year = year or datetime.now(KST).year
@@ -360,6 +418,7 @@ def _parse_batting_stats_table_fast(page: Page, series_key: str, year: int | Non
                     series_key=series_key,
                     is_basic2=is_basic2,
                     year=year,
+                    resolver=resolver,
                 ),
             )
             players_data.append(batting_data)
@@ -371,7 +430,9 @@ def _parse_batting_stats_table_fast(page: Page, series_key: str, year: int | Non
         return players_data
 
 
-def _parse_batting_stats_table_legacy(page: Page, series_key: str, year: int | None = None) -> list[dict]:
+def _parse_batting_stats_table_legacy(
+    page: Page, series_key: str, year: int | None = None, *, resolver: PlayerIdResolver | None = None
+) -> list[dict]:
     year = year or datetime.now(KST).year
     get_team_mapping_for_year(year)
     try:
@@ -421,6 +482,7 @@ def _parse_batting_stats_table_legacy(page: Page, series_key: str, year: int | N
                     series_key=series_key,
                     is_basic2=is_basic2,
                     year=year,
+                    resolver=resolver,
                 ),
             )
             players_data.append(batting_data)
@@ -438,6 +500,7 @@ def parse_batting_stats_table(
     year: int | None = None,
     *,
     use_fast: bool | None = None,
+    resolver: PlayerIdResolver | None = None,
 ) -> list[dict]:
     """Parse batting stats table.
 
@@ -446,6 +509,7 @@ def parse_batting_stats_table(
         series_key: Series Key.
         year: Season year.
         use_fast: Use Fast.
+        resolver: Optional PlayerIdResolver for canonical ids.
         page: Page.
         series_key: Series Key.
         year: Season year.
@@ -459,8 +523,8 @@ def parse_batting_stats_table(
     if use_fast is None:
         use_fast = os.getenv("KBO_FAST_PARSE", "1") != "0"
     if use_fast:
-        return _parse_batting_stats_table_fast(page, series_key, year)
-    return _parse_batting_stats_table_legacy(page, series_key, year)
+        return _parse_batting_stats_table_fast(page, series_key, year, resolver=resolver)
+    return _parse_batting_stats_table_legacy(page, series_key, year, resolver=resolver)
 
 
 def build_batting_crawl_summary(rows: list[dict]) -> tuple[dict[str, object], list[dict]]:
@@ -656,6 +720,8 @@ def _collect_basic2_pages(
     year: int,
     all_player_data: dict[int, dict],
     policy: RequestPolicy | None = None,
+    *,
+    resolver: PlayerIdResolver | None = None,
 ) -> None:
     page_num = 1
     while True:
@@ -663,7 +729,7 @@ def _collect_basic2_pages(
             logger.warning("   ⚠️ %s페이지 테이블 헤더 로딩 실패", page_num)
             break
 
-        current_page_data = parse_batting_stats_table(page, "regular", year)
+        current_page_data = parse_batting_stats_table(page, "regular", year, resolver=resolver)
         for player_stat in current_page_data:
             pid = player_stat["player_id"]
             if pid not in all_player_data:
@@ -681,6 +747,8 @@ def crawl_basic2_with_headers(
     year: int,
     series_info: dict,
     policy: RequestPolicy | None = None,
+    *,
+    resolver: PlayerIdResolver | None = None,
 ) -> dict[int, dict]:
     """정규시즌용 Basic2 페이지에서 각 헤더를 클릭하여 고급 통계 데이터 수집.
 
@@ -689,6 +757,7 @@ def crawl_basic2_with_headers(
         year: Season year.
         series_info: Series Info.
         policy: Policy.
+        resolver: Optional PlayerIdResolver for canonical ids.
 
     """
     all_player_data: dict[int, dict] = {}
@@ -709,7 +778,7 @@ def crawl_basic2_with_headers(
         if not _navigate_to_basic2(page, policy):
             return {}
 
-        _collect_basic2_pages(page, year, all_player_data, policy)
+        _collect_basic2_pages(page, year, all_player_data, policy, resolver=resolver)
         logger.info("   ✅ Basic2 전체 수집 완료: %s명", len(all_player_data))
 
     except CRAWLER_EXCEPTIONS:
@@ -1166,8 +1235,9 @@ def _process_current_page_batting(  # noqa: PLR0913
     all_players_data: list[dict],
     *,
     preserve_team_splits: bool = False,
+    resolver: PlayerIdResolver | None = None,
 ) -> int:
-    current_page_data = parse_batting_stats_table(page, series_key, year)
+    current_page_data = parse_batting_stats_table(page, series_key, year, resolver=resolver)
     for player_stat in current_page_data:
         pid = player_stat["player_id"]
         if preserve_team_splits:
@@ -1208,6 +1278,7 @@ def _collect_batting_stats_loop(ctx: BattingCrawlContext) -> None:
                 unique_players=ctx.unique_players,
                 all_players_data=ctx.all_players_data,
                 preserve_team_splits=ctx.preserve_team_splits,
+                resolver=ctx.resolver,
             )
             total_collected += added
 
@@ -1240,12 +1311,14 @@ def _collect_batting_stats_loop(ctx: BattingCrawlContext) -> None:
                 logger.exception("❌ 타자 첫 페이지 복귀 실패")
 
 
-def _merge_basic2_data(
+def _merge_basic2_data(  # noqa: PLR0913
     all_players_data: list[dict],
     page: Page,
     year: int,
     series_info: dict,
     policy: RequestPolicy,
+    *,
+    resolver: PlayerIdResolver | None = None,
 ) -> list[dict]:
     """Enrich the regular-season rows with the advanced columns basic2 carries.
 
@@ -1269,13 +1342,14 @@ def _merge_basic2_data(
         year: Season year.
         series_info: Series mapping entry for the season.
         policy: Request policy used for the navigation.
+        resolver: Optional PlayerIdResolver for canonical ids.
 
     Returns:
         The same list it was given, with unambiguous rows enriched.
 
     """
     logger.info("\n🔍 정규시즌 Basic2 추가 데이터 수집 시작...")
-    basic2_data = crawl_basic2_with_headers(page, year, series_info, policy)
+    basic2_data = crawl_basic2_with_headers(page, year, series_info, policy, resolver=resolver)
 
     if not basic2_data:
         logger.warning("⚠️ Basic2 데이터 수집 실패, Basic1 데이터만 사용")
@@ -1362,6 +1436,7 @@ class BattingSeriesExecutionContext:
     all_players_data: list[dict]
     #: Where the crawl reports an outcome the runner cannot infer from the rows.
     recorder: SeriesReadRecorder | None = None
+    resolver: PlayerIdResolver | None = None
 
 
 def _report_series_fallback(ctx: BattingSeriesExecutionContext, reason_key: str) -> None:
@@ -1437,6 +1512,7 @@ def _execute_batting_crawl(ctx: BattingSeriesExecutionContext) -> list[dict]:
                 unique_players=ctx.unique_players,
                 all_players_data=ctx.all_players_data,
                 preserve_team_splits=ctx.preserve_team_splits,
+                resolver=ctx.resolver,
             ),
         )
 
@@ -1444,7 +1520,9 @@ def _execute_batting_crawl(ctx: BattingSeriesExecutionContext) -> list[dict]:
         # the caller's rows and only enriches the players whose row is the whole
         # season, so it is safe to run whether or not splits are preserved.
         if ctx.series_key == "regular" and ctx.all_players_data:
-            ctx.all_players_data = _merge_basic2_data(ctx.all_players_data, page, ctx.year, ctx.series_info, ctx.policy)
+            ctx.all_players_data = _merge_basic2_data(
+                ctx.all_players_data, page, ctx.year, ctx.series_info, ctx.policy, resolver=ctx.resolver
+            )
 
         logger.info("✅ %s 데이터 수집 완료", ctx.series_info["name"])
 
@@ -1506,31 +1584,33 @@ def crawl_series_batting_stats(
 
     policy = RequestPolicy()
 
-    execution = BattingSeriesExecutionContext(
-        browser=request.browser,
-        year=year,
-        series_key=series_key,
-        series_info=series_info,
-        limit=limit,
-        save_to_db=save_to_db,
-        by_team=by_team,
-        preserve_team_splits=preserve_team_splits,
-        policy=policy,
-        unique_players=unique_players,
-        all_players_data=all_players_data,
-        recorder=recorder,
-    )
+    with _season_player_resolver(year) as resolver:
+        execution = BattingSeriesExecutionContext(
+            browser=request.browser,
+            year=year,
+            series_key=series_key,
+            series_info=series_info,
+            limit=limit,
+            save_to_db=save_to_db,
+            by_team=by_team,
+            preserve_team_splits=preserve_team_splits,
+            policy=policy,
+            unique_players=unique_players,
+            all_players_data=all_players_data,
+            recorder=recorder,
+            resolver=resolver,
+        )
 
-    if request.browser is not None:
-        _execute_batting_crawl(execution)
-    else:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=headless)
-            try:
-                execution.browser = browser
-                _execute_batting_crawl(execution)
-            finally:
-                browser.close()
+        if request.browser is not None:
+            _execute_batting_crawl(execution)
+        else:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=headless)
+                try:
+                    execution.browser = browser
+                    _execute_batting_crawl(execution)
+                finally:
+                    browser.close()
 
     all_players_data = _finalize_batting_summary(execution.all_players_data, series_info)
     _save_batting_if_needed(all_players_data, save_to_db=save_to_db)

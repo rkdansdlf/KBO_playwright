@@ -21,6 +21,7 @@ import argparse
 import logging
 import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -69,9 +70,10 @@ from typing import TYPE_CHECKING, Any
 from src.urls import PITCHER_BASIC1, PITCHER_BASIC2
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from src.repositories.crawl_execution_repository import CrawlRunSpec
+    from src.services.player_id_resolver import PlayerIdResolver
 
 BASIC1_URL = PITCHER_BASIC1
 BASIC2_URL = PITCHER_BASIC2
@@ -129,6 +131,7 @@ class Basic2PageContext:
     pitchers: dict[int | tuple[int, str | None], PitcherStats]
     sort_key: str
     max_players: int | None = None
+    resolver: PlayerIdResolver | None = None
 
 
 @dataclass
@@ -144,6 +147,7 @@ class PitcherBasic1Context:
     policy: RequestPolicy
     pitchers: dict[int | tuple[int, str | None], PitcherStats]
     preserve_team_splits: bool = False
+    resolver: PlayerIdResolver | None = None
 
 
 @dataclass
@@ -157,6 +161,7 @@ class Basic2AdditionalContext:
     limit: int | None
     policy: RequestPolicy
     pitchers: dict[int | tuple[int, str | None], PitcherStats]
+    resolver: PlayerIdResolver | None = None
 
 
 SERIES_MAPPING: dict[str, dict[str, str]] = {
@@ -549,6 +554,52 @@ def _get_and_validate_basic1_headers(page: Page) -> dict[str, int] | None:
     return header_index
 
 
+def _resolve_season_player_id(  # noqa: PLR0913
+    resolver: PlayerIdResolver | None,
+    href_id: int,
+    player_name: str,
+    team_code: str,
+    season: int,
+    *,
+    is_pitcher: bool,
+) -> int:
+    """Return the canonical player id for a season-record href id.
+
+    The record page sometimes carries a sequential/stub id instead of the
+    canonical one (the 2026-08 bulk crawl wrote 79 ghost rows that way). The
+    game crawl already routes names through ``PlayerIdResolver``; season
+    crawls now do the same when a resolver is available. Any abstention or
+    failure keeps the href id, so behaviour without a resolver is unchanged.
+    """
+    if resolver is None:
+        return href_id
+    try:
+        resolved = resolver.resolve_id(player_name, team_code, season, is_pitcher=is_pitcher)
+    except SQLAlchemyError, TypeError, ValueError:
+        logger.exception("시즌 크롤러 선수 id 리졸버 실패 -- href id 유지: %s", player_name)
+        return href_id
+    return resolved or href_id
+
+
+@contextmanager
+def _season_player_resolver(year: int) -> Iterator[PlayerIdResolver | None]:
+    """Yield a strict season resolver, or ``None`` when the DB is unavailable."""
+    from src.services.player_id_resolver import PlayerIdResolver
+
+    session = SessionLocal()
+    resolver: PlayerIdResolver | None = None
+    try:
+        resolver = PlayerIdResolver(session, strict_game_resolution=True, allow_auto_register=False)
+        resolver.preload_season_index(year)
+    except SQLAlchemyError, TypeError, ValueError, RuntimeError:
+        logger.warning("%s년 시즌 리졸버를 만들 수 없어 href id를 그대로 쓴다", year, exc_info=True)
+        resolver = None
+    try:
+        yield resolver
+    finally:
+        session.close()
+
+
 def _map_pitcher_basic1_stats(  # noqa: PLR0913
     row: dict,
     season: int,
@@ -557,16 +608,17 @@ def _map_pitcher_basic1_stats(  # noqa: PLR0913
     max_players: int | None,
     *,
     preserve_team_splits: bool = False,
+    resolver: PlayerIdResolver | None = None,
 ) -> bool:
-    player_id = row["player_id"]
-    if max_players and player_id not in pitchers and len(pitchers) >= max_players:
-        return False
-
     player_name = row["player_name"]
     team_name = row["team_name"]
     raw = row["raw"]
 
     team_code = resolve_team_code(team_name, season) or team_name
+    player_id = _resolve_season_player_id(resolver, row["player_id"], player_name, team_code, season, is_pitcher=True)
+    if max_players and player_id not in pitchers and len(pitchers) >= max_players:
+        return False
+
     key: int | tuple[int, str | None] = (player_id, team_code) if preserve_team_splits else player_id
 
     stats = pitchers.get(key)
@@ -643,6 +695,7 @@ def parse_basic1_page(  # noqa: PLR0913
     max_players: int | None = None,
     *,
     preserve_team_splits: bool = False,
+    resolver: PlayerIdResolver | None = None,
 ) -> int:
     """Parse basic1 page.
 
@@ -653,6 +706,7 @@ def parse_basic1_page(  # noqa: PLR0913
         pitchers: Pitchers.
         max_players: Max Players.
         preserve_team_splits: Preserve Team Splits.
+        resolver: Optional PlayerIdResolver for canonical ids.
         page: Page.
         season: Season year.
         league: League.
@@ -726,6 +780,7 @@ def parse_basic1_page(  # noqa: PLR0913
                 pitchers,
                 max_players,
                 preserve_team_splits=preserve_team_splits,
+                resolver=resolver,
             ):
                 processed += 1
 
@@ -909,11 +964,22 @@ def parse_basic2_page(ctx: Basic2PageContext) -> int:
             continue
 
         player_id, cell_text_fn = res
+        if player_id is None:
+            continue
+
+        if ctx.resolver is not None:
+            name_idx = header_index.get("선수명")
+            team_idx = header_index.get("팀명")
+            resolved_name = (cell_text_fn(name_idx) or "").strip() if name_idx is not None else ""
+            resolved_team_name = (cell_text_fn(team_idx) or "").strip() if team_idx is not None else ""
+            resolved_team_code = resolve_team_code(resolved_team_name, ctx.season) or resolved_team_name
+            player_id = _resolve_season_player_id(
+                ctx.resolver, player_id, resolved_name, resolved_team_code, ctx.season, is_pitcher=True
+            )
+
         if ctx.max_players and player_id not in targets and len(ctx.pitchers) >= ctx.max_players:
             continue
 
-        if player_id is None:
-            continue
         stats = targets.get(player_id)
         if not stats:
             continue
@@ -1240,6 +1306,7 @@ def _collect_pitcher_basic1_loop(ctx: PitcherBasic1Context) -> None:
                 pitchers=ctx.pitchers,
                 max_players=ctx.limit,
                 preserve_team_splits=ctx.preserve_team_splits,
+                resolver=ctx.resolver,
             )
             logger.info("   ▶ Basic1 %s페이지: %s명 처리 (누적 %s명)", page_number, parsed, len(ctx.pitchers))
 
@@ -1273,6 +1340,7 @@ def _collect_pitcher_basic2_additional(ctx: Basic2AdditionalContext) -> None:
             pitchers=ctx.pitchers,
             sort_key=display_name,
             max_players=ctx.limit,
+            resolver=ctx.resolver,
         )
 
         page_number = 1
@@ -1346,7 +1414,7 @@ def crawl_pitcher_series(
         _report_pitching_fallback(recorder, compliance_fallback, "compliance_blocked")
         return compliance_fallback
 
-    with sync_playwright() as playwright:
+    with sync_playwright() as playwright, _season_player_resolver(year) as resolver:
         browser = playwright.chromium.launch(headless=headless)
         # Apply UA rotation via context
         context = browser.new_context(**policy.build_context_kwargs(locale="ko-KR"))
@@ -1377,6 +1445,7 @@ def crawl_pitcher_series(
                 policy=policy,
                 pitchers=pitchers,
                 preserve_team_splits=preserve_team_splits,
+                resolver=resolver,
             ),
         )
 
@@ -1395,6 +1464,7 @@ def crawl_pitcher_series(
                     limit=limit,
                     policy=policy,
                     pitchers=pitchers,
+                    resolver=resolver,
                 ),
             )
 

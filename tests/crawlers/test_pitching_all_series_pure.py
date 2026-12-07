@@ -33,6 +33,16 @@ from src.crawlers.player_pitching_all_series_crawler import (
 )
 
 
+class _StubPlayerResolver:
+    """Maps (name) -> canonical id, mirroring PlayerIdResolver.resolve_id."""
+
+    def __init__(self, mapping):
+        self.mapping = mapping
+
+    def resolve_id(self, player_name, team_code, season, uniform_no=None, *, is_pitcher=None, position=None):
+        return self.mapping.get(player_name)
+
+
 class TestNormalizeHeader:
     def test_basic(self):
         assert normalize_header("ERA") == "ERA"
@@ -262,6 +272,46 @@ class TestMapPitcherBasic1Stats:
         _map_pitcher_basic1_stats(row, 2023, "REGULAR", pitchers, None)
         assert pitchers[12345].wins == 5
 
+    def test_resolver_id_replaces_href_id(self):
+        """href의 순번 id(126)는 유령 신원이다. 리졸버가 실존 id(50710)를 돌려주면 그걸 쓴다."""
+        row = {
+            "player_id": 126,
+            "player_name": "김범준",
+            "team_name": "HH",
+            "raw": {"G": "1", "IP": "0.2"},
+        }
+        pitchers = {}
+        resolver = _StubPlayerResolver({"김범준": 50710})
+        result = _map_pitcher_basic1_stats(row, 2026, "REGULAR", pitchers, None, resolver=resolver)
+        assert result is True
+        assert 50710 in pitchers
+        assert 126 not in pitchers
+        assert pitchers[50710].player_id == 50710
+
+    def test_resolver_abstention_keeps_href_id(self):
+        row = {
+            "player_id": 126,
+            "player_name": "김범준",
+            "team_name": "HH",
+            "raw": {"G": "1"},
+        }
+        pitchers = {}
+        result = _map_pitcher_basic1_stats(row, 2026, "REGULAR", pitchers, None, resolver=_StubPlayerResolver({}))
+        assert result is True
+        assert 126 in pitchers
+
+    def test_resolver_id_with_team_splits_key(self):
+        row = {
+            "player_id": 126,
+            "player_name": "김범준",
+            "team_name": "HH",
+            "raw": {"G": "1"},
+        }
+        pitchers = {}
+        resolver = _StubPlayerResolver({"김범준": 50710})
+        _map_pitcher_basic1_stats(row, 2026, "REGULAR", pitchers, None, preserve_team_splits=True, resolver=resolver)
+        assert list(pitchers) == [(50710, pitchers[(50710, "HH")].team_code)]
+
 
 class TestBuildPitchingCrawlSummary:
     def test_all_valid(self):
@@ -411,7 +461,9 @@ class TestPitchingPageParsers:
         assert pitchers[123].intentional_walks == 2
         assert pitchers[123].extra_stats["rankings"]["NP"] == 1
 
-    def _run_basic2_page(self, pitchers, monkeypatch, *, player_id=123):
+    def _run_basic2_page(
+        self, pitchers, monkeypatch, *, player_id=123, player_name="홍길동", team_name="LG", resolver=None
+    ):
         class Cell:
             def __init__(self, text, href=None):
                 self.text = text
@@ -432,8 +484,8 @@ class TestPitchingPageParsers:
         row = MagicMock()
         row.query_selector_all.return_value = [
             Cell("1"),
-            Cell("홍길동", f"/Player/Detail.aspx?playerId={player_id}"),
-            Cell("LG"),
+            Cell(player_name, f"/Player/Detail.aspx?playerId={player_id}"),
+            Cell(team_name),
             Cell("55"),
             Cell("2"),
         ]
@@ -446,6 +498,7 @@ class TestPitchingPageParsers:
             league="REGULAR",
             pitchers=pitchers,
             sort_key="NP",
+            resolver=resolver,
         )
 
         with (
@@ -480,6 +533,23 @@ class TestPitchingPageParsers:
         for stats in pitchers.values():
             assert "np" not in stats.extra_stats.get("metrics", {})
             assert stats.intentional_walks is None
+
+    def test_parse_basic2_page_resolves_href_id_before_lookup(self, monkeypatch):
+        """basic2 href도 유령 id를 줄 수 있다. 수집 행은 실존 id로 키가 잡혀 있으므로
+        조회 전에 리졸버를 통과시켜야 병합된다.
+        """
+        pitchers = {(50710, "HH"): PitcherStats(player_id=50710, season=2026, league="REGULAR", team_code="HH")}
+        processed = self._run_basic2_page(
+            pitchers,
+            monkeypatch,
+            player_id=126,
+            player_name="김범준",
+            team_name="HH",
+            resolver=_StubPlayerResolver({"김범준": 50710}),
+        )
+
+        assert processed == 1
+        assert pitchers[(50710, "HH")].extra_stats["metrics"]["np"] == 55
 
     def test_collect_basic2_adapts_context_and_stops_at_last_page(self):
         pitchers = {123: PitcherStats(player_id=123, season=2025, league="REGULAR")}

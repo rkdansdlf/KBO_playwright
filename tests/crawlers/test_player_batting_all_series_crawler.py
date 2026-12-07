@@ -70,7 +70,7 @@ def test_by_team_preserves_one_batting_row_per_player_team(monkeypatch):
         {"player_id": 7, "team_code": "LG", "hits": 2},
         {"player_id": 7, "team_code": "DB", "hits": 3},
     ]
-    monkeypatch.setattr(crawler, "parse_batting_stats_table", lambda *_args: rows)
+    monkeypatch.setattr(crawler, "parse_batting_stats_table", lambda *_args, **_kwargs: rows)
     output = []
     seen = set()
 

@@ -147,8 +147,18 @@ class TestIsBasic2Headers:
         assert _is_basic2_headers(["BB", "SO"]) is True
 
 
+class _StubPlayerResolver:
+    """Maps player_name -> canonical id, mirroring PlayerIdResolver.resolve_id."""
+
+    def __init__(self, mapping):
+        self.mapping = mapping
+
+    def resolve_id(self, player_name, team_code, season, uniform_no=None, *, is_pitcher=None, position=None):
+        return self.mapping.get(player_name)
+
+
 class TestBuildBattingData:
-    def _make_ctx(self, cells, series_key="regular", is_basic2=False, year=2023):
+    def _make_ctx(self, cells, series_key="regular", is_basic2=False, year=2023, resolver=None):
         return BattingRowData(
             cells=cells,
             player_id=12345,
@@ -157,6 +167,7 @@ class TestBuildBattingData:
             series_key=series_key,
             is_basic2=is_basic2,
             year=year,
+            resolver=resolver,
         )
 
     def test_regular_basic1(self):
@@ -273,6 +284,37 @@ class TestBuildBattingData:
         assert result["hbp"] == 5
         assert result["strikeouts"] == 2
         assert result["gdp"] == 1
+
+    def test_resolver_id_replaces_href_id(self):
+        """href의 순번 id는 유령 신원일 수 있다. 리졸버가 실존 id를 주면 그걸 쓴다."""
+        cells = ["", "김범준", "HH", "0.300", "120", "450", "100", "80", "20", "5", "15", "50", "10", "3", "2"]
+        ctx = BattingRowData(
+            cells=cells,
+            player_id=126,
+            player_name="김범준",
+            team_code="HH",
+            series_key="regular",
+            is_basic2=False,
+            year=2026,
+            resolver=_StubPlayerResolver({"김범준": 50710}),
+        )
+        result = _build_batting_data(ctx)
+        assert result["player_id"] == 50710
+
+    def test_resolver_abstention_keeps_href_id(self):
+        cells = ["", "김범준", "HH", "0.300", "120", "450", "100", "80", "20", "5", "15", "50", "10", "3", "2"]
+        ctx = BattingRowData(
+            cells=cells,
+            player_id=126,
+            player_name="김범준",
+            team_code="HH",
+            series_key="regular",
+            is_basic2=False,
+            year=2026,
+            resolver=_StubPlayerResolver({}),
+        )
+        result = _build_batting_data(ctx)
+        assert result["player_id"] == 126
 
 
 class TestExtractBasic2StatByHeader:
