@@ -109,7 +109,7 @@ class TestTheParserLookupNamesTheReason:
 
     def test_an_unregistered_source_is_not_replayable(self) -> None:
         with pytest.raises(SnapshotNotReplayableError, match="no parser registered"):
-            _resolve_parser(self._view(source_key="lg_twins_seat"))
+            _resolve_parser(self._view(source_key="kbo_player_movement"))
 
     def test_an_unlinked_data_source_is_not_replayable(self) -> None:
         with pytest.raises(SnapshotNotReplayableError, match="no linked data source"):
@@ -123,7 +123,7 @@ class TestTheParserLookupNamesTheReason:
 class TestTheBatchValidationMarksIt:
     def test_an_unsupported_source_comes_back_unmeasurable(self, monkeypatch) -> None:
         def raise_not_replayable(snapshot_id, *, session_factory=None):
-            raise SnapshotNotReplayableError("no parser registered for source_key=lg_twins_seat")
+            raise SnapshotNotReplayableError("no parser registered for source_key=kbo_player_movement")
 
         monkeypatch.setattr("src.services.snapshot_replay._recent_snapshot_ids", lambda limit, factory: [344])
         monkeypatch.setattr("src.services.snapshot_replay.validate_snapshot", raise_not_replayable)

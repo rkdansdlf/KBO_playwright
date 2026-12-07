@@ -56,8 +56,8 @@ def _parse_lotte_giants_food(
     return vendors
 
 
-def _parse_jamsil_parking(html: str, _source_key: str, _metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Parse Jamsil stadium parking page (stadium.seoul.go.kr)."""
+def _parse_parking_page(html: str, stadium_id: str) -> list[dict[str, Any]]:
+    """Extract parking fee rules from a stadium parking page."""
     from src.crawlers.parking_crawler import PARKING_FEE_PATTERN
 
     soup = BeautifulSoup(html, "html.parser")
@@ -70,11 +70,139 @@ def _parse_jamsil_parking(html: str, _source_key: str, _metadata: dict[str, Any]
 
     return [
         {
-            "stadium_id": "JAMSIL",
-            "lot_name": "JAMSIL 주차장",
+            "stadium_id": stadium_id,
+            "lot_name": f"{stadium_id} 주차장",
             "fee_rules": fees,
         },
     ]
+
+
+def _parse_jamsil_parking(html: str, _source_key: str, _metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Parse Jamsil stadium parking page (stadium.seoul.go.kr)."""
+    return _parse_parking_page(html, "JAMSIL")
+
+
+def _parse_daegu_parking(html: str, _source_key: str, _metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Parse Daegu parking page (samsunglions.com)."""
+    return _parse_parking_page(html, "DAEGU")
+
+
+def _parse_ssg_parking(html: str, _source_key: str, _metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Parse SSG parking page (ssglanders.com)."""
+    return _parse_parking_page(html, "MUNHAK")
+
+
+def _parse_seat_page(html: str, source_key: str, _metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Replay SeatCrawler section extraction for a snapshot page."""
+    from src.crawlers.seat_crawler import MIN_SEAT_SECTION_NAME_LENGTH, SECTION_PATTERNS
+
+    stadium_id = _SEAT_STADIUM_BY_SOURCE_KEY.get(source_key, "JAMSIL")
+    soup = BeautifulSoup(html, "html.parser")
+    text = soup.get_text(separator=" ", strip=True)
+
+    sections = []
+    seen = set()
+    for pattern in SECTION_PATTERNS:
+        for match in pattern.finditer(text):
+            name = match.group(0).strip()
+            if name in seen or len(name) < MIN_SEAT_SECTION_NAME_LENGTH:
+                continue
+            seen.add(name)
+            sections.append(
+                {
+                    "stadium_id": stadium_id,
+                    "section_name": name,
+                    "section_code": None,
+                    "seat_grade": name,
+                    "source_id": None,
+                },
+            )
+    return sections
+
+
+_SEAT_STADIUM_BY_SOURCE_KEY = {
+    "lg_twins_seat": "JAMSIL",
+    "seoul_stadium_seat": "JAMSIL",
+}
+
+
+def _parse_nc_food(html: str, _source_key: str, _metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Parse NC Dinos stadium food page (ncdinos.com stadium.do)."""
+    from src.crawlers.food_crawler import MENU_PATTERN
+
+    soup = BeautifulSoup(html, "html.parser")
+    text = soup.get_text(separator=" ", strip=True)
+
+    menus = [
+        {"menu_name": name.strip(), "price": int(price_str.replace(",", "")), "category": "etc"}
+        for name, price_str in MENU_PATTERN.findall(text)
+    ]
+    if not menus:
+        return []
+    return [
+        {
+            "vendor": {
+                "stadium_id": "CHANGWON",
+                "vendor_name": "CHANGWON 구장 매점",
+                "order_method": "onsite",
+                "confidence": "low",
+            },
+            "menus": menus,
+        },
+    ]
+
+
+def _parse_today_roster(html: str, _source_key: str, metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Replay the roster crawler's mobile-page parse for a snapshot."""
+    from datetime import datetime
+
+    from src.constants import KST
+    from src.crawlers.roster_transaction_crawler import RosterTransactionCrawler
+
+    fetched_at = (metadata or {}).get("fetched_at")
+    try:
+        target_date = datetime.fromisoformat(str(fetched_at)).date() if fetched_at else datetime.now(KST).date()
+    except ValueError:
+        target_date = datetime.now(KST).date()
+    return RosterTransactionCrawler()._parse_mobile_html(html, target_date)  # noqa: SLF001
+
+
+def _award_type_from_url(source_url: str) -> str:
+    """Map a wikipedia snapshot URL to the award-type label the crawler used."""
+    if "골든글러브" in source_url:
+        return "골든글러브"
+    if "수비상" in source_url:
+        return "수비상"
+    if "신인상" in source_url:
+        return "신인상"
+    return "MVP"
+
+
+def _parse_awards_wikipedia(
+    html: str, _source_key: str, metadata: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Replay AwardCrawler's wikipedia table parse for a snapshot."""
+    from dataclasses import asdict
+
+    from src.crawlers.award_crawler import AwardCrawler
+
+    source_url = str((metadata or {}).get("source_url") or "")
+    soup = BeautifulSoup(html, "html.parser")
+    records = AwardCrawler()._parse_wiki_soup(soup, _award_type_from_url(source_url))  # noqa: SLF001
+    return [asdict(record) for record in records]
+
+
+def _parse_awards_yagoonara(
+    html: str, _source_key: str, _metadata: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Replay AwardCrawler's yagoonara table parse for a snapshot."""
+    from dataclasses import asdict
+
+    from src.crawlers.award_crawler import AwardCrawler
+
+    soup = BeautifulSoup(html, "html.parser")
+    records = AwardCrawler()._parse_yagoonara(soup)  # noqa: SLF001
+    return [asdict(record) for record in records]
 
 
 PARSER_REGISTRY: dict[str, ParserFunc] = {
@@ -101,6 +229,14 @@ PARSER_REGISTRY: dict[str, ParserFunc] = {
     "kiwoom_heroes_ticket": parse_ticket_page,
     "lotte_giants_fnb": _parse_lotte_giants_food,
     "jamsil_parking_official": _parse_jamsil_parking,
+    "daegu_parking": _parse_daegu_parking,
+    "ssg_landers_parking": _parse_ssg_parking,
+    "lg_twins_seat": _parse_seat_page,
+    "seoul_stadium_seat": _parse_seat_page,
+    "nc_dinos_food_seat": _parse_nc_food,
+    "kbo_today_roster": _parse_today_roster,
+    "kbo_awards_wikipedia": _parse_awards_wikipedia,
+    "kbo_awards_yagoonara": _parse_awards_yagoonara,
 }
 
 
