@@ -411,6 +411,76 @@ class TestPitchingPageParsers:
         assert pitchers[123].intentional_walks == 2
         assert pitchers[123].extra_stats["rankings"]["NP"] == 1
 
+    def _run_basic2_page(self, pitchers, monkeypatch, *, player_id=123):
+        class Cell:
+            def __init__(self, text, href=None):
+                self.text = text
+                self.href = href
+
+            def get_attribute(self, name):
+                assert name == "href"
+                return self.href
+
+            def query_selector(self, selector):
+                assert selector == "a"
+                return self if self.href else None
+
+            def text_content(self):
+                return self.text
+
+        headers = [Cell("순위"), Cell("선수명"), Cell("팀명"), Cell("NP"), Cell("IBB")]
+        row = MagicMock()
+        row.query_selector_all.return_value = [
+            Cell("1"),
+            Cell("홍길동", f"/Player/Detail.aspx?playerId={player_id}"),
+            Cell("LG"),
+            Cell("55"),
+            Cell("2"),
+        ]
+        page = MagicMock()
+        page.query_selector_all.side_effect = lambda selector: headers if "thead" in selector else [row]
+        monkeypatch.setenv("KBO_FAST_PARSE", "0")
+        ctx = Basic2PageContext(
+            page=page,
+            season=2025,
+            league="REGULAR",
+            pitchers=pitchers,
+            sort_key="NP",
+        )
+
+        with (
+            patch("src.crawlers.player_pitching_all_series_crawler.retry_wait_for_selector", return_value=True),
+            patch("src.crawlers.player_pitching_all_series_crawler.get_team_mapping_for_year"),
+        ):
+            return parse_basic2_page(ctx)
+
+    def test_parse_basic2_page_enriches_single_team_tuple_row(self, monkeypatch):
+        """by_team 수집에서는 키가 (player_id, team_code) 튜플이라 int 조회가 미스한다.
+
+        선수 행이 정확히 1개면 그 행이 시즌 전체이므로 basic2를 받아야 한다.
+        batting 회귀(`e4655c61`)의 투수 대응 계약이다.
+        """
+        pitchers = {(123, "LG"): PitcherStats(player_id=123, season=2025, league="REGULAR", team_code="LG")}
+        processed = self._run_basic2_page(pitchers, monkeypatch)
+
+        assert processed == 1
+        stats = pitchers[(123, "LG")]
+        assert stats.extra_stats["metrics"]["np"] == 55
+        assert stats.intentional_walks == 2
+
+    def test_parse_basic2_page_skips_team_split_rows(self, monkeypatch):
+        """팀 분할 행 2개에 리그 전체 누적을 쓰면 어느 행도 사실이 아니게 된다."""
+        pitchers = {
+            (123, "LG"): PitcherStats(player_id=123, season=2025, league="REGULAR", team_code="LG"),
+            (123, "SS"): PitcherStats(player_id=123, season=2025, league="REGULAR", team_code="SS"),
+        }
+        processed = self._run_basic2_page(pitchers, monkeypatch)
+
+        assert processed == 0
+        for stats in pitchers.values():
+            assert "np" not in stats.extra_stats.get("metrics", {})
+            assert stats.intentional_walks is None
+
     def test_collect_basic2_adapts_context_and_stops_at_last_page(self):
         pitchers = {123: PitcherStats(player_id=123, season=2025, league="REGULAR")}
         ctx = Basic2AdditionalContext(
@@ -566,7 +636,7 @@ class TestPitchingPageParsers:
         save.assert_called_once_with([stats.to_repository_payload()])
         browser.close.assert_called_once()
 
-    def test_crawl_pitcher_series_orchestrates_by_team_default_skips_basic2(self):
+    def test_crawl_pitcher_series_orchestrates_by_team_default_collects_basic2(self):
         page = MagicMock()
         browser = MagicMock()
         context = MagicMock()
@@ -610,7 +680,9 @@ class TestPitchingPageParsers:
 
         assert result == [stats]
         playwright.chromium.launch.assert_called_once_with(headless=False)
-        collect_basic2.assert_not_called()
+        # basic2는 컬럼 소스다. 팀 분할 여부는 병합 단계(parse_basic2_page)가
+        # 선수별 행 수로 판단하므로, 게이트로 통째로 막지 않는다.
+        collect_basic2.assert_called_once()
         save.assert_called_once_with([stats.to_repository_payload()])
         browser.close.assert_called_once()
 

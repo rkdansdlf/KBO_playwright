@@ -838,6 +838,37 @@ def _update_pitcher_basic2_stats(
         rankings[sort_key] = rank_val  # type: ignore[index]
 
 
+def _basic2_targets(
+    pitchers: dict[int | tuple[int, str | None], PitcherStats],
+) -> dict[int, PitcherStats]:
+    """Resolve which collected row a league-wide basic2 total may enrich.
+
+    The basic2 page is collected without a team filter, so it holds **one
+    season total per player**. A ``by_team`` sweep instead keeps one row per
+    ``(player_id, team_code)``, and for a pitcher traded mid-season each of
+    those rows holds only that team's share. Writing the league total onto
+    one split row states a number the row never had, so players with more
+    than one collected row are excluded rather than guessed at -- the same
+    cardinality rule batting applies in ``_merge_basic2_data``.
+
+    Returns:
+        ``player_id`` -> the player's only collected row, for unambiguous players.
+
+    """
+    targets: dict[int, PitcherStats] = {}
+    split: set[int] = set()
+    for key, stats in pitchers.items():
+        player_id = key[0] if isinstance(key, tuple) else key
+        if player_id in split:
+            continue
+        if player_id in targets:
+            split.add(player_id)
+            del targets[player_id]
+            continue
+        targets[player_id] = stats
+    return targets
+
+
 def parse_basic2_page(ctx: Basic2PageContext) -> int:
     """Parse basic2 page.
 
@@ -867,6 +898,10 @@ def parse_basic2_page(ctx: Basic2PageContext) -> int:
     rows_data = extract_rows_fast(ctx.page, selector="table.tData01", link_query="a") if use_fast else None
     rows = rows_data if rows_data is not None else ctx.page.query_selector_all("table.tData01 tbody tr")
     processed = 0
+    # Collected keys may be (player_id, team_code) tuples in by_team mode, so a
+    # plain int lookup always misses. Resolve unambiguous players once per page
+    # instead of writing the league total onto a team-split row.
+    targets = _basic2_targets(ctx.pitchers)
 
     for row in rows:
         res = _extract_basic2_row_info(row, header_index, use_fast=rows_data is not None)
@@ -874,12 +909,12 @@ def parse_basic2_page(ctx: Basic2PageContext) -> int:
             continue
 
         player_id, cell_text_fn = res
-        if ctx.max_players and player_id not in ctx.pitchers and len(ctx.pitchers) >= ctx.max_players:
+        if ctx.max_players and player_id not in targets and len(ctx.pitchers) >= ctx.max_players:
             continue
 
         if player_id is None:
             continue
-        stats = ctx.pitchers.get(player_id)
+        stats = targets.get(player_id)
         if not stats:
             continue
 
@@ -1347,7 +1382,10 @@ def crawl_pitcher_series(
 
         logger.info("✅ Basic1 수집 완료: 총 %s명", len(pitchers))
 
-        if series_key == "regular" and not by_team:
+        # basic2 is a column source, not a team-split decision: parse_basic2_page
+        # only enriches players whose collected row is the whole season, so it is
+        # safe to run whether or not splits are preserved (batting parity).
+        if series_key == "regular":
             _collect_pitcher_basic2_additional(
                 Basic2AdditionalContext(
                     page=page,
@@ -1359,8 +1397,6 @@ def crawl_pitcher_series(
                     pitchers=pitchers,
                 ),
             )
-        elif by_team:
-            logger.info("[info] 팀별 순회 모드에서는 Basic2(상세 지표) 수집을 건너뜁니다.")
 
         browser.close()
 
