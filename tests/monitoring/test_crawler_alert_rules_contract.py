@@ -142,6 +142,42 @@ UNREFERENCED_METRIC_EXEMPTIONS = {
         "latency SLO work is a separate track; the capture alerts read the ratio counters, and a "
         "slow audit write is reported by the duration histogram rather than paged here"
     ),
+    # --- Scheduler lock waits and reconciliation passes ---------------------
+    # lock_wait records successful acquisitions only (see src/utils/metrics.py):
+    # timeouts are already counted by kbo_scheduler_lock_skip_total, and
+    # observing the full timeout here would hide the distribution that
+    # actually succeeded. The reconciliation series are written on every
+    # pass of a subsystem that ships disabled and is NO-GO-gated for LIMITED
+    # execution, so no production sample exists to calibrate a rule against;
+    # they are read through the /metrics exposition during shadow operation.
+    "kbo_scheduler_lock_wait_seconds": (
+        "successful-acquisition wait distribution for contention analysis; timeouts are counted "
+        "by kbo_scheduler_lock_skip_total and must not be folded into this histogram"
+    ),
+    "kbo_reconciliation_runs_total": (
+        "pass outcomes by mode, read during shadow observation; LIMITED execution is gated off, "
+        "so no calibrated threshold exists yet"
+    ),
+    "kbo_reconciliation_missing_mandatory": (
+        "latest-pass missing-identity count per job, read through the exposition during shadow "
+        "operation; recovery itself is gated off"
+    ),
+    "kbo_reconciliation_unknown_mandatory": (
+        "latest-pass unknown-evidence count per job; UNKNOWN means evidence was not positively "
+        "observed, which is deliberately not an alertable condition"
+    ),
+    "kbo_reconciliation_oldest_missing_age_seconds": (
+        "age of the oldest currently-missing identity at the last pass; diagnostic companion "
+        "to kbo_reconciliation_missing_mandatory"
+    ),
+    "kbo_reconciliation_decisions": (
+        "latest-pass planner decision counts per job/status, read during shadow analysis; "
+        "no threshold calibrated while execution stays gated off"
+    ),
+    "kbo_recovery_attempts_total": (
+        "executor attempt outcomes; only increments in LIMITED mode, which is NO-GO gated off, "
+        "so there is no production sample to calibrate a rule against"
+    ),
 }
 
 
