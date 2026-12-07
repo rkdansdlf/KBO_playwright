@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.db.vector_engine import is_oracle_vector_backend, is_pgvector_available
 from src.services.kbo_entity_resolver import resolve_kbo_entities
+from src.services.rag_index_identity import chunk_content_hash
 from src.services.rag_search_engine import RagSearchEngine
 from src.utils.kbo_entity_extractor import extract_kbo_entities
 
@@ -26,7 +27,7 @@ logger = logging.getLogger(__name__)
 BM25_RRF_WEIGHT = 1.0
 DEFAULT_RRF_K = 2
 DEFAULT_DENSE_RRF_WEIGHT = 2.0
-_SOURCE_FILTERS_WITHOUT_RELIABLE_TEAM_SEASON = {
+_SOURCE_FILTERS_WITHOUT_RELIABLE_ENTITY_KEYS = {
     "game",
     "game_highlights",
     "game_play_by_play",
@@ -139,6 +140,18 @@ def _merge_dense_results(
     for rank, v_item in enumerate(vector_results, start=1):
         if not _matches_dense_filters(v_item, merged_filters):
             continue
+        # A dense hit whose stored hash no longer matches its served content
+        # carries a stale embedding. The sparse/d_dense hash comparison below
+        # cannot catch this in the single-store deployment (both legs read
+        # the same row), so recompute from the served text (audit D-6).
+        # Sampled 2026-12-07: 979 ACTIVE chunks, 0 mismatches -- no false drops.
+        served_hash = v_item.get("content_hash")
+        if served_hash and served_hash != chunk_content_hash(v_item.get("title"), v_item.get("content") or ""):
+            logger.warning(
+                "Skipping stale dense hit for %s: content_hash does not match served content",
+                _result_key(v_item, fallback=str(v_item.get("id") or rank)),
+            )
+            continue
         key = _result_key(v_item, fallback=str(v_item.get("id") or rank))
         if key in rank_map:
             sparse_hash = rank_map[key].get("content_hash")
@@ -224,10 +237,17 @@ def _merge_retrieval_filters(extracted_filters: dict[str, Any], explicit_filters
     """Merge query entities without applying unreliable source-specific filters."""
     merged = dict(extracted_filters)
     source_table = explicit_filters.get("source_table")
-    if source_table in _SOURCE_FILTERS_WITHOUT_RELIABLE_TEAM_SEASON:
+    if source_table in _SOURCE_FILTERS_WITHOUT_RELIABLE_ENTITY_KEYS:
         merged.pop("team_id", None)
         merged.pop("season_year", None)
     merged.update(explicit_filters)
+    if source_table in _SOURCE_FILTERS_WITHOUT_RELIABLE_ENTITY_KEYS:
+        # Game-based chunks do not reliably carry player_id (NULL on many
+        # built rows, e.g. all 2015-10-19 PBP chunks). A resolved player
+        # filter would zero both legs even when source/date match, so it
+        # must be dropped after the merge, not only from extracted filters
+        # (hybrid regression exposed by the D-4 resolver change, 2026-12-07).
+        merged.pop("player_id", None)
     return merged
 
 

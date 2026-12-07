@@ -43,6 +43,7 @@ TEAM_HISTORY_TERMS = ("팀 역사", "역사", "순위와 구장")
 TEAM_INFO_TERMS = ("연고지", "홈구장", "구장")
 #: "경기 일정" asks for fixtures; the game table holds results. Keep it DOCUMENT.
 GAME_RESULT_TERMS = ("결과", "스코어", "대진")
+SCHEDULE_TERMS = ("일정",)
 
 
 def infer_structured_source(
@@ -58,7 +59,9 @@ def infer_structured_source(
     Both the router and the retriever call this one function instead of keeping
     a second copy of the signals.
     """
-    if intent is QueryIntent.GAME_QUERY and extracted.game_date:
+    # A fixture question ("경기 일정") cannot be answered from completed
+    # results; a date alone must not promote it (audit D-5, 2026-12-07).
+    if intent is QueryIntent.GAME_QUERY and extracted.game_date and not _has_any(query, SCHEDULE_TERMS):
         return "game"
     if (
         intent is QueryIntent.GAME_QUERY
@@ -84,10 +87,13 @@ STAT_TERMS = (
     "홈런",
     "안타",
     "타점",
+    "타격 성적",
+    "투구 성적",
     "득점",
     "도루",
     "삼진",
     "볼넷",
+    "평균자책점",
     "방어율",
     "평자",
     "승수",
@@ -155,6 +161,7 @@ def _stat_type(query: str) -> str | None:
     """Extract the canonical statistic requested by a query."""
     lowered = query.lower()
     stat_map = {
+        "투구 성적": "era",
         "순위": "rank",
         "승률": "win_pct",
         "홈런": "home_runs",
@@ -165,6 +172,7 @@ def _stat_type(query: str) -> str | None:
         "출루율": "obp",
         "장타율": "slg",
         "ops": "ops",
+        "평균자책점": "era",
         "방어율": "era",
         "평자": "era",
         "승수": "wins",

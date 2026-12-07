@@ -24,26 +24,32 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-#: ``(label, tokens)`` — every token has to appear in one index definition for
-#: that requirement to count as covered. Tokens are matched against normalized
-#: ``pg_get_indexdef`` output, so they must survive case folding and whitespace
-#: collapsing.
-REQUIRED_SEARCH_INDEXES: tuple[tuple[str, tuple[str, ...]], ...] = (
+#: ``(label, token_groups)`` — a requirement is covered when one index
+#: definition contains every token of at least one group. Tokens are matched
+#: against normalized ``pg_get_indexdef`` output, so they must survive case
+#: folding and whitespace collapsing.
+#:
+#: The dense requirement follows the query shape in ``VectorSearchRepository``:
+#: since the 2026-12-07 D-1 fix the search casts both sides to ``halfvec``, so
+#: only a halfvec expression index can serve it. A plain ``vector_cosine_ops``
+#: index deliberately does **not** satisfy this requirement — accepting either
+#: shape is what let the planner fall back to a sequential scan unnoticed.
+REQUIRED_SEARCH_INDEXES: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
     (
         "lexical candidate index (RagSearchEngine._postgresql_candidates)",
-        ("to_tsvector('simple'", "coalesce(title", "content"),
+        (("to_tsvector('simple'", "coalesce(title", "content"),),
     ),
     (
         "game_date filter index (RagSearchEngine._apply_postgresql_filters)",
-        ("(meta ->> 'game_date'",),
+        (("(meta ->> 'game_date'",),),
     ),
     (
         "dense vector index (VectorSearchRepository)",
-        ("embedding vector_cosine_ops",),
+        (("embedding", "halfvec_cosine_ops"),),
     ),
     (
         "source identity index (ON CONFLICT upserts)",
-        ("source_table", "source_row_id"),
+        (("source_table", "source_row_id"),),
     ),
 )
 
@@ -68,7 +74,10 @@ def missing_search_indexes(index_definitions: Iterable[tuple[str, str]]) -> list
     """
     normalized = [_normalize(definition) for _, definition in index_definitions]
     missing: list[str] = []
-    for label, tokens in REQUIRED_SEARCH_INDEXES:
-        if not any(all(token in definition for token in tokens) for definition in normalized):
+    for label, token_groups in REQUIRED_SEARCH_INDEXES:
+        covered = any(
+            all(token in definition for token in group) for definition in normalized for group in token_groups
+        )
+        if not covered:
             missing.append(label)
     return missing

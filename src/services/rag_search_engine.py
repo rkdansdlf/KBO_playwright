@@ -119,11 +119,14 @@ class RagSearchEngine:
             for keyword in keywords
         }
 
-        # Score chunks with BM25 and apply a small title boost.
+        # Score chunks with BM25 and apply a small title boost. The boost is
+        # applied once per document: applying it per matched keyword made the
+        # factor 1.2**n for n title keywords (audit D-8, 2026-12-07).
         scored: list[tuple[float, RagChunk]] = []
         for c in filtered_chunks:
             score = 0.0
             text = f"{c.title} {c.content}".lower()
+            title_lower = (c.title or "").lower()
             document_length = len(text.split())
             for kw in keywords:
                 kw_lower = kw.lower()
@@ -142,8 +145,8 @@ class RagSearchEngine:
                 )
                 normalization = 1.5 * (1.0 - 0.75 + 0.75 * document_length / max(average_length, 1.0))
                 score += idf * (term_frequency * 2.5) / (term_frequency + normalization)
-                if kw_lower in (c.title or "").lower():
-                    score *= 1.2
+            if any(kw.lower() in title_lower for kw in keywords):
+                score *= 1.2
             scored.append((score, c))
 
         scored.sort(key=lambda x: x[0], reverse=True)

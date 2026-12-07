@@ -24,6 +24,14 @@ GAME_DATE = (
     ("CREATE INDEX idx_rag_chunks_meta_game_date ON public.rag_chunks USING btree (((meta ->> 'game_date'::text)))"),
 )
 DENSE = (
+    "idx_rag_chunks_embedding_halfvec_hnsw",
+    (
+        "CREATE INDEX idx_rag_chunks_embedding_halfvec_hnsw ON public.rag_chunks USING hnsw "
+        "(((embedding)::halfvec(1536)) halfvec_cosine_ops) WITH (m='16', ef_construction='64') "
+        "WHERE (embedding IS NOT NULL)"
+    ),
+)
+DENSE_VECTOR_IVFFLAT = (
     "idx_rag_chunks_embedding_ivfflat",
     (
         "CREATE INDEX idx_rag_chunks_embedding_ivfflat ON public.rag_chunks USING ivfflat "
@@ -98,13 +106,20 @@ def test_whitespace_and_case_do_not_hide_an_index() -> None:
     assert missing_search_indexes([reformatted, *PRODUCTION[1:]]) == []
 
 
-def test_a_hnsw_vector_index_also_satisfies_the_dense_requirement() -> None:
-    """Either ANN access method covers the dense requirement."""
+def test_a_plain_vector_index_does_not_satisfy_the_halfvec_query_shape() -> None:
+    """A vector_cosine_ops index cannot serve the halfvec-cast query (audit D-1).
+
+    The repository casts both sides to halfvec, so a plain vector index would
+    leave the planner on a sequential scan while the audit stayed green.
+    """
     hnsw = (
         "idx_rag_chunks_embedding_hnsw",
         ("CREATE INDEX idx_rag_chunks_embedding_hnsw ON public.rag_chunks USING hnsw (embedding vector_cosine_ops)"),
     )
-    assert missing_search_indexes([LEXICAL, GAME_DATE, hnsw, SOURCE]) == []
+    assert missing_search_indexes([LEXICAL, GAME_DATE, hnsw, SOURCE]) == ["dense vector index (VectorSearchRepository)"]
+    assert missing_search_indexes([LEXICAL, GAME_DATE, DENSE_VECTOR_IVFFLAT, SOURCE]) == [
+        "dense vector index (VectorSearchRepository)"
+    ]
 
 
 def test_a_lexical_index_without_the_title_is_not_coverage() -> None:

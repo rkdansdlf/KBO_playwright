@@ -12,9 +12,10 @@ import logging
 from datetime import date as dt_date
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import String, bindparam, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.constants import RAG_EMBEDDING_DIMENSION
 from src.db.vector_engine import get_vector_session, is_pgvector_available
 from src.models.rag_chunk_vector import RagChunkVector
 from src.services.rag_index_identity import (
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from sqlalchemy.orm import Session
+    from sqlalchemy.sql.elements import BinaryExpression, TextClause
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +60,11 @@ ANN_PROBES = 5
 #: The two index kinds are chosen by the planner, so both parameters are set -- a
 #: search that silently runs on HNSW's default is a search that returns the wrong
 #: rows quickly, which is worse than the slow one it replaced.
+#:
+#: As of the 2026-12-07 audit the production dense index is the halfvec HNSW
+#: expression index ``idx_rag_chunks_embedding_halfvec_hnsw`` (m=16), so
+#: ``ANN_EF_SEARCH`` is the operative knob and ``ANN_PROBES`` is retained only
+#: in case a vector ivfflat index is rebuilt. Both are still set per search.
 ANN_EF_SEARCH = 200
 
 
@@ -88,6 +95,65 @@ def _configure_ann_probes(session: Session) -> None:
             logger.warning("%s not applied; the search will use pgvector's default", setting)
 
 
+def _halfvec_distance_expr(query_vector: list[float]) -> TextClause:
+    """Return the halfvec-cast cosine distance expression for one search.
+
+    The production dense index is an expression HNSW index on
+    ``((embedding)::halfvec(1536)) halfvec_cosine_ops``. A plain
+    ``embedding <=> $vector`` query does not match that expression, so the
+    planner ignores the index and the search becomes a sequential scan over
+    the whole heap (measured 54s cold on 2026-12-07, audit D-1). Casting both
+    sides to ``halfvec`` in the ORDER BY makes the index usable again.
+
+    The query vector travels as a text bind parameter and is cast by the
+    server (``CAST(:qv AS vector)::halfvec``) because SQLAlchemy's
+    ``cast(..., HALFVEC)`` on a Python list chains pgvector's bind processors
+    into a string the halfvec processor then rejects (measured).
+
+    Args:
+        query_vector: Query embedding components (1536 dims in production).
+
+    Returns:
+        A text clause computing halfvec cosine distance (0 = identical).
+
+    """
+    vector_text = "[" + ",".join(repr(float(value)) for value in query_vector) + "]"
+    return text(
+        f"CAST(rag_chunks.embedding AS halfvec({RAG_EMBEDDING_DIMENSION})) <=> "
+        f"CAST(CAST(:qv_text AS vector({RAG_EMBEDDING_DIMENSION})) AS halfvec({RAG_EMBEDDING_DIMENSION}))"
+    ).bindparams(bindparam("qv_text", value=vector_text, type_=String))
+
+
+def _game_date_condition(game_date: dt_date) -> BinaryExpression:
+    """Condition matching a chunk by game date, from column or metadata.
+
+    Game-based chunks built before the date column was populated carry the
+    date only in ``meta`` (measured 2026-12-07: PBP 0/158,857 in the column,
+    158,857/158,857 in meta; game 31/25,314 vs 25,314 in meta). Accepting
+    either source keeps those rows reachable without a data backfill; newly
+    built chunks populate both.
+    """
+    return or_(
+        RagChunkVector.game_date == game_date,
+        RagChunkVector.meta["game_date"].as_string() == game_date.isoformat(),
+    )
+
+
+def _team_condition(team_id: str) -> BinaryExpression:
+    """Condition matching a chunk by team, from column or game metadata.
+
+    ``game`` chunks represent both teams and leave ``team_id`` NULL by
+    construction, carrying ``home_team``/``away_team`` in meta instead.
+    Matching any of the three keeps a one-team filter from silently
+    returning zero dense candidates for game questions.
+    """
+    return or_(
+        RagChunkVector.team_id == team_id,
+        RagChunkVector.meta["home_team"].as_string() == team_id,
+        RagChunkVector.meta["away_team"].as_string() == team_id,
+    )
+
+
 def _scalar_filter_conditions(source_table: str | None, game_date: str | None) -> list[object] | None:
     """Return the conditions an ``IN`` narrowing would read ids through, or None.
 
@@ -111,7 +177,7 @@ def _scalar_filter_conditions(source_table: str | None, game_date: str | None) -
     if game_date:
         parsed = _coerce_game_date(game_date)
         if parsed is not None:
-            conditions.append(RagChunkVector.game_date == parsed)
+            conditions.append(_game_date_condition(parsed))
     return conditions
 
 
@@ -123,11 +189,15 @@ def _filtered_ids(session: Session, conditions: list[object]) -> list[int] | Non
         conditions: Conditions built by :func:`_scalar_filter_conditions`.
 
     Returns:
-        The matching ids, or None when the filter is not selective enough.
+        The matching ids; an empty list when nothing matches (the caller
+        short-circuits instead of running the approximate query, audit D-9),
+        or None when the filter is not selective enough for an IN list.
 
     """
     total = session.execute(select(func.count()).select_from(RagChunkVector).where(*conditions)).scalar()
-    if not total or total > _MAX_EXACT_ID_FILTER:
+    if total == 0:
+        return []
+    if total > _MAX_EXACT_ID_FILTER:
         return None
     return list(session.execute(select(RagChunkVector.id).where(*conditions)).scalars().all())
 
@@ -348,14 +418,14 @@ class VectorSearchRepository:
     ) -> list[dict[str, Any]]:
         _configure_ann_probes(session)
 
-        # cosine_distance: 0 = 동일, 2 = 반대 → score = 1 - distance
-        distance_expr = RagChunkVector.embedding.cosine_distance(query_vector)
-        score_expr = (1 - distance_expr).label("score")
+        # Halfvec-cast cosine distance: 0 = identical, 2 = opposite. The score
+        # exposed to callers is 1 - distance, derived in _load_search_results.
+        distance_expr = _halfvec_distance_expr(query_vector)
 
-        stmt = select(RagChunkVector, score_expr)
+        stmt = select(RagChunkVector, distance_expr)
 
         if team_id:
-            stmt = stmt.where(RagChunkVector.team_id == team_id)
+            stmt = stmt.where(_team_condition(team_id))
         if season_year:
             stmt = stmt.where(RagChunkVector.season_year == season_year)
         if source_table:
@@ -373,7 +443,7 @@ class VectorSearchRepository:
                 # should narrow results, not turn a working query into an error.
                 logger.warning("Ignoring unusable game_date filter: %r", game_date)
             else:
-                stmt = stmt.where(RagChunkVector.game_date == parsed_game_date)
+                stmt = stmt.where(_game_date_condition(parsed_game_date))
         if index_version:
             stmt = stmt.where(RagChunkVector.index_version == index_version)
 
@@ -392,9 +462,9 @@ class VectorSearchRepository:
 
     @staticmethod
     def _load_search_results(session: Session, stmt: object) -> list[dict[str, Any]]:
-        """Load vector rows from a prepared statement."""
+        """Load vector rows from a prepared statement (entity, distance) pairs."""
         results: list[dict[str, Any]] = []
-        for chunk, score in session.execute(stmt):
+        for chunk, distance in session.execute(stmt):
             results.append(
                 {
                     "id": chunk.id,
@@ -415,7 +485,7 @@ class VectorSearchRepository:
                     "index_version": chunk.index_version,
                     "index_status": chunk.index_status,
                     "indexed_at": chunk.indexed_at.isoformat() if chunk.indexed_at else None,
-                    "score": round(float(score), 4),
+                    "score": round(1 - float(distance), 4),
                     "meta": chunk.meta or {},
                 }
             )
