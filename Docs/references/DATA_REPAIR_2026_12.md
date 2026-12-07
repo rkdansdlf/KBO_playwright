@@ -416,7 +416,7 @@ legacy/현행 코드 행이 공존할 수 있다. 7명은 값이 완전히 같�
      `tests/crawlers/` 2,549 passed. (62951 행 삭제도 같은 날 적용: 백업 `psp_62951_hh_pre_20261207T112345.csv`
      sha256 `c62b4955…`, 이후 선수 아웃 38,282 == 팀−EA 38,282로 정확히 닫힘.)
 
-### 3.3 `Team Batting: FAILED` — 같은 중복 위에 `gdp`가 아예 0이다 (미수정)
+### 3.3 `Team Batting: FAILED` — 같은 중복 위에 `gdp`가 아예 0이다 (**해소 — 게이트 PASSED**)
 
 3.2와 같은 분해를 타격에 적용하면 **선수 테이블은 거의 닫히고 팀 테이블이 열린다** —
 투구와 **반대 방향**이다.
@@ -445,6 +445,40 @@ legacy/현행 코드 행이 공존할 수 있다. 7명은 값이 완전히 같�
 **수리 방향(미적용)**: ① 팀 집계에 `gdp`를 넣는다 ② `KH`/`NC`의 +497/+351을 경기 단위로
 분해해 원인을 확정한다 ③ 중복 11행·유령 23행은 3.2와 같은 판단이 필요하다(값이 다른
 `54097`·`54944`·`62700`·`67807`은 **트레이드 분할**일 수 있어 일괄 병합 금지).
+
+**진단 갱신 (2026-12-07 재측정)**:
+
+- 5.1이 지운 순수 중복 5행은 **2026-12-04 15:06에 재생성됐다**(id 541065·541091·541097·
+  541162·541167, walks/hbp/gdp 여전히 NULL). 삭제만으로는 재발을 막지 못함이 실증됐다 —
+  `uq_player_season_batting`의 키에 `team_code`가 있어 PROFILE의 legacy 코드(HT/SK)와
+  크롤의 현행 코드(KIA/SSG) 행이 공존한다. 쓰기 경로 정규화가 별도로 필요하다.
+- 현재 중복 선수는 10명(재생성 5 + `54097`·`54944`·`62700`·`66291`·`67807`).
+  `54944`는 NC AGGREGATED 522와 KH CRAWLER 523 — 둘 다 시즌 합계고 게임 근거는
+  KH 271 + NC 251 = 522다. `62700`은 HH ROLLUP 96(근거 85) + KIA CRAWLER 248(근거 KIA 162,
+  전체 247). `54097` DB ROLLUP 17행은 DB 근거 0인 유령이다.
+- 유령 29행/430 PA를 투구와 같은 방식으로 대조했다: **16행은 실존 근거의 부분집합**,
+  **13행 전부 FALLBACK_AUTO의 시범경기 오라벨**(같은 id의 시범 근거만 존재, 정규 기록 없음).
+- 팀 과잉(+1,100)의 구조: `team_stat_aggregator._source_priority_filter`는
+  (player, season, league, level, **team**) 파티션이라 두 팀 라벨의 시즌 합계 행이
+  **둘 다 통과**해 이중 계상된다(KH +497, NC +351의 주범이 `54944`). 검증기는 선수당
+  1행을 고르므로 둘이 어긋난다. `gdp=0`은 집계기가 gdp를 합산하지 않아서가 아니라
+  **집계 시점에 고른 행들의 gdp가 NULL**이었기 때문이다(basic2 병합 실패 시절 행).
+  팀 행은 2026-07-18 생성 후 재계산된 적이 없다.
+- 처분안: ① 선수 행 정리(순수 중복 사본 5 + `67807` KT 사본 + `54944` KH 사본 +
+  유령 29 + `54097` DB ROLLUP + `62700` HH ROLLUP) → 56,731 PA(게임 56,719 대비 +12 잔차)
+  ② 팀 행 재계산(`recalc_team_stats`)으로 팀==선수(1행 선택) 정합 + gdp 회복
+  ③ 재발 방지: 저장 시 `team_code` 정규화(별도 코드 승인).
+- **적용 (2026-12-07, 승인됨)**: 백업 `psb_cleanup_pre_20261207T113556.csv`(38행,
+  sha256 `38a05734…`) 후 가드 삭제 rowcount 38 — 403→365행, 59,322→**56,731 PA**,
+  유령 0, 잔여 중복은 PA 0인 `66291` EA/DB 쌍뿐. 팀 행 백업(`tsb_batting_pre_…113607`
+  sha256 `4f0a1388…`, `tsp_pitching_pre_…113622` sha256 `a8856144…`) 후
+  `recalc_team_stats --season 2026 --batting-only/--pitching-only --save` 재계산 →
+  팀 PA 56,731·gdp 76으로 선수 합계와 일치. **`quality_gate_check --year 2026` 전 항목
+  PASSED** (Batting/Pitching/PA Formula/Team Batting/Team Pitching).
+- **재발 방지 적용 (`2a17b6b9`)**: `canonical_team_code_for_save`를 저장 계층에 적용해
+  `_batting_row`/`_build_pitching_row`가 시즌 기준 정본 코드(HT→KIA, SK 2015 유지 등)를
+  `team_code`와 `canonical_team_code`에 쓴다. 배치 dedupe 키도 동일 규칙이라 합쳐진다.
+  신규 테스트 9건, repositories+validators+aggregators 1,524 passed.
 
 ### 3.4 그 밖의 미수정 항목
 
