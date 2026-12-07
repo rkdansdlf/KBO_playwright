@@ -128,3 +128,17 @@ class TestResolveEffectiveSeasonType:
         assert season_payload_type(payload) == REGULAR
         payload["season_type_confirmed"] = False
         assert season_payload_type(payload) == EXHIBITION
+
+
+class TestAllstarLeagueCode:
+    def test_allstar_has_a_league_code_outside_postseason_range(self) -> None:
+        from src.utils.season_classification import (
+            ALLSTAR,
+            LEAGUE_CODE_TO_SEASON_TYPE,
+            SEASON_TYPE_TO_LEAGUE_CODE,
+        )
+
+        assert SEASON_TYPE_TO_LEAGUE_CODE[ALLSTAR] == 6
+        assert LEAGUE_CODE_TO_SEASON_TYPE[6] == ALLSTAR
+        # Postseason consumers select codes 2..5; all-star must not be swept in.
+        assert not 2 <= SEASON_TYPE_TO_LEAGUE_CODE[ALLSTAR] <= 5

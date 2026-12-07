@@ -51,6 +51,9 @@ SEASON_TYPE_TO_LEAGUE_CODE: dict[str, int] = {
     SEMI_PLAYOFF: 3,
     PLAYOFF: 4,
     KOREAN_SERIES: 5,
+    # Code 6 keeps the YYYY006 season_id pattern free and stays outside the
+    # 2..5 postseason range consumers select on.
+    ALLSTAR: 6,
 }
 LEAGUE_CODE_TO_SEASON_TYPE: dict[int, str] = {code: key for key, code in SEASON_TYPE_TO_LEAGUE_CODE.items()}
 
