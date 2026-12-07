@@ -214,7 +214,7 @@ class TestResolveUnknownRegistration:
     def test_registers_new_player(self, resolver_with_auto):
         resolver_with_auto.session.execute.return_value.fetchall.side_effect = [
             [],
-            [(SURROGATE_PLAYER_ID_BOUNDARY,)],
+            [],
         ]
         resolver_with_auto.session.execute.return_value.scalar.return_value = SURROGATE_PLAYER_ID_BOUNDARY
         result = resolver_with_auto._resolve_unknown_registration("NewPlayer", "LG", 2024, "10", "key")
@@ -319,9 +319,11 @@ class TestRegisterUnknownPlayer:
     def test_returns_none_on_error(self, resolver_with_auto):
         mock_fetchall = MagicMock()
         mock_fetchall.fetchall.return_value = []
+        mock_official_check = MagicMock()
+        mock_official_check.fetchall.return_value = []
         mock_scalar = MagicMock()
         mock_scalar.scalar.return_value = SURROGATE_PLAYER_ID_BOUNDARY
-        resolver_with_auto.session.execute.side_effect = [mock_fetchall, mock_scalar]
+        resolver_with_auto.session.execute.side_effect = [mock_fetchall, mock_official_check, mock_scalar]
         resolver_with_auto.session.commit.side_effect = RuntimeError("DB error")
         result = resolver_with_auto.register_unknown_player("New", "LG", "10")
         assert result is None

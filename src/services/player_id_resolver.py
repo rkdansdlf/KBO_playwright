@@ -1005,6 +1005,26 @@ class PlayerIdResolver:
             logger.info("   [UNKNOWN PLAYER REUSED] %s (%s) -> %s", name, team_code, existing_id)
             return existing_id
 
+        # Never mint a surrogate identity for a name that already has an
+        # official player_basic row: that fragments one person across a real
+        # id and a >=900000 stub (919 such rows existed by 2026-12-07).
+        # Leaving the id NULL is safer than a false duplicate (audit RC-B).
+        official_rows = self.session.execute(
+            select(PlayerBasic.player_id)
+            .where(
+                PlayerBasic.name == name,
+                PlayerBasic.player_id < SURROGATE_PLAYER_ID_BOUNDARY,
+            )
+            .limit(1)
+        ).fetchall()
+        if len(official_rows):
+            logger.warning(
+                "   [UNKNOWN PLAYER] %s has official player_basic rows but no safe match; "
+                "refusing surrogate registration. Leaving player_id NULL.",
+                name,
+            )
+            return None
+
         logger.info("   [NEW PLAYER ADDED] Auto-registering local profile for %s (%s)", name, team_code)
         # Generate a large fake ID (>900000)
         stmt = (

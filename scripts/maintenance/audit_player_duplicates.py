@@ -32,6 +32,36 @@ def _classify_player_id(player_id: int) -> str:
     return "pseudo"
 
 
+def _position_kind(position: str | None) -> str | None:
+    """Bucket a free-text position into pitcher/fielder for conflict checks."""
+    text = (position or "").strip()
+    if "투수" in text:
+        return "pitcher"
+    if any(
+        kind in text
+        for kind in ("포수", "내야수", "외야수", "지명타자", "루수", "유격수", "중견수", "좌익수", "우익수")
+    ):
+        return "fielder"
+    return None
+
+
+def _evidence_conflict(legacy: dict, modern: dict) -> bool:
+    """Return True when legacy/modern rows carry contradictory identity evidence.
+
+    A name-only 1:1 pair is not enough to call two rows the same person:
+    different known birth dates, or a pitcher/fielder position clash, mean
+    the pair is at least as likely to be two distinct same-name players.
+    Unknown evidence (NULL birth/position, the common case) does not block.
+    """
+    legacy_birth = (legacy.get("birth_date") or "").strip()
+    modern_birth = (modern.get("birth_date") or "").strip()
+    if legacy_birth and modern_birth and legacy_birth != modern_birth:
+        return True
+    legacy_kind = _position_kind(legacy.get("position"))
+    modern_kind = _position_kind(modern.get("position"))
+    return legacy_kind is not None and modern_kind is not None and legacy_kind != modern_kind
+
+
 def audit_player_duplicates(conn: Connection) -> dict:
     """Audit player_basic for names split across legacy/modern ids.
 
@@ -39,7 +69,7 @@ def audit_player_duplicates(conn: Connection) -> dict:
     count of legacy ``player_season_pitching`` rows that fall under clean pairs
     (i.e. the rows that a safe merge would re-point to the modern canonical id).
     """
-    rows = conn.execute(text("SELECT player_id, name, birth_date FROM player_basic")).mappings().fetchall()
+    rows = conn.execute(text("SELECT player_id, name, birth_date, position FROM player_basic")).mappings().fetchall()
 
     by_name: dict[str, list[dict]] = {}
     for row in rows:
@@ -49,6 +79,8 @@ def audit_player_duplicates(conn: Connection) -> dict:
                 "player_id": row["player_id"],
                 "kind": _classify_player_id(row["player_id"]),
                 "has_profile": row["birth_date"] is not None,
+                "birth_date": row["birth_date"],
+                "position": row["position"],
             }
         )
 
@@ -60,7 +92,7 @@ def audit_player_duplicates(conn: Connection) -> dict:
         legacy = [m for m in members if m["kind"] == "legacy"]
         modern = [m for m in members if m["kind"] == "modern"]
         pseudo = [m for m in members if m["kind"] == "pseudo"]
-        if len(legacy) == 1 and len(modern) == 1 and not pseudo:
+        if len(legacy) == 1 and len(modern) == 1 and not pseudo and not _evidence_conflict(legacy[0], modern[0]):
             clean_pairs.append(
                 {
                     "name": name,
