@@ -103,6 +103,11 @@ KBO_RECONCILIATION_UNKNOWN_MANDATORY = Gauge(
     "Mandatory date-scoped jobs whose completion state cannot be determined",
     ["job_id"],
 )
+KBO_RECONCILIATION_DECISIONS = Gauge(
+    "kbo_reconciliation_decisions",
+    "Planner decisions in the latest reconciliation pass, per job and status",
+    ["job_id", "status"],
+)
 KBO_RECONCILIATION_OLDEST_MISSING_AGE_SECONDS = Gauge(
     "kbo_reconciliation_oldest_missing_age_seconds",
     "Age in seconds of the oldest currently-missing mandatory identity",

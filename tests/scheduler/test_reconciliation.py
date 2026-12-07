@@ -152,18 +152,19 @@ class TestExecutor:
     def _decision(self) -> Decision:
         return Decision(_identity("crawl_daily_games"), DecisionStatus.RETRY_ELIGIBLE, "test")
 
-    def test_runner_runs_without_probe_lock_held(self, tmp_path) -> None:
-        """The nested-lock trap: probe must be released before runner() runs,
-        because the job acquires the same tier lock internally.
+    def test_claim_held_across_runner_execution(self, tmp_path) -> None:
+        """The recovery claim (dedicated lock, not a tier lock) is held across
+        the runner so concurrent executors cannot both spend budget; the
+        runner's own internal tier lock is a different lock and stays free.
         """
         held: list[bool] = []
         held_now = {"value": False}
 
         @contextmanager
-        def probe(_tier: str) -> Iterator[None]:
+        def probe(_tier: str) -> Iterator[bool]:
             held_now["value"] = True
             try:
-                yield
+                yield True
             finally:
                 held_now["value"] = False
 
@@ -182,7 +183,7 @@ class TestExecutor:
         )
 
         assert outcome.result == "success"
-        assert held == [False]
+        assert held == [True]
         assert ledger.attempts_for(self._decision().identity.key) == 1
         assert ledger.completed_keys() == {self._decision().identity.key}
 
@@ -457,3 +458,248 @@ class TestMetricsExposition:
         assert families["kbo_reconciliation_oldest_missing_age_seconds"] == "gauge"
         assert families["kbo_recovery_attempts"] == "counter"
         assert families["kbo_scheduler_lock_wait_seconds"] == "histogram"
+
+
+class TestHardeningR1toR7:
+    """SCH-03.1 hardening: claim race, business-date, ledger durability, config."""
+
+    def _eligible(self, job_id: str = "crawl_daily_games", slot_date: date = TODAY) -> Decision:
+        return Decision(_identity(job_id, slot_date), DecisionStatus.RETRY_ELIGIBLE, "test")
+
+    def test_failed_claim_spends_no_budget(self, tmp_path) -> None:
+        @contextmanager
+        def busy(_tier: str) -> Iterator[bool]:
+            yield False
+
+        called: list[bool] = []
+        ledger = AttemptLedger(path=tmp_path / "ledger.json")
+        outcome = execute_decision(
+            self._eligible(),
+            runners={"crawl_daily_games": lambda: called.append(True)},
+            evidence_provider=_StubProvider([EvidenceStatus.MISSING]),
+            ledger=ledger,
+            now=NOW,
+            lock_probe=busy,
+        )
+        assert outcome.result == "claim_busy"
+        assert called == []
+        assert ledger.attempts_for(self._eligible().identity.key) == 0
+
+    def test_concurrent_executor_cannot_double_spend_budget(self, tmp_path) -> None:
+        import threading
+
+        claim = threading.Lock()
+
+        @contextmanager
+        def probe(_tier: str) -> Iterator[bool]:
+            acquired = claim.acquire(blocking=False)
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    claim.release()
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def blocking_runner() -> None:
+            started.set()
+            release.wait(timeout=10)
+
+        ledger = AttemptLedger(path=tmp_path / "ledger.json")
+        provider = _StubProvider([EvidenceStatus.MISSING, EvidenceStatus.COMPLETED])
+        results: list[ExecutionOutcome] = []
+
+        def first() -> None:
+            results.append(
+                execute_decision(
+                    self._eligible(),
+                    runners={"crawl_daily_games": blocking_runner},
+                    evidence_provider=provider,
+                    ledger=ledger,
+                    now=NOW,
+                    lock_probe=probe,
+                )
+            )
+
+        thread = threading.Thread(target=first)
+        thread.start()
+        assert started.wait(timeout=10)
+
+        second = execute_decision(
+            self._eligible(),
+            runners={"crawl_daily_games": lambda: None},
+            evidence_provider=provider,
+            ledger=ledger,
+            now=NOW,
+            lock_probe=probe,
+        )
+        assert second.result == "claim_busy"
+        assert ledger.attempts_for(self._eligible().identity.key) == 1
+
+        release.set()
+        thread.join(timeout=10)
+        assert results[0].result == "success"
+        assert ledger.attempts_for(self._eligible().identity.key) == 1
+
+    def test_previous_day_identity_refused_same_day_only(self, tmp_path) -> None:
+        # Slot 2026-12-06 06:45 (p1p2), executed 2026-12-07 00:30: still inside
+        # the 24h window, but the runner body would crawl *today's* content --
+        # a different business date than the identity claims.
+        called: list[bool] = []
+        outcome = execute_decision(
+            self._eligible("crawl_p1p2_data", slot_date=date(2026, 12, 6)),
+            runners={"crawl_p1p2_data": lambda: called.append(True)},
+            evidence_provider=_StubProvider([EvidenceStatus.MISSING]),
+            ledger=AttemptLedger(path=tmp_path / "ledger.json"),
+            now=datetime(2026, 12, 7, 0, 30, tzinfo=KST),
+        )
+        assert outcome.result == "manual_required"
+        assert "business-date mismatch" in outcome.detail
+        assert called == []
+
+    def test_midnight_crossing_refused_same_day_only(self, tmp_path) -> None:
+        called: list[bool] = []
+        outcome = execute_decision(
+            self._eligible(),
+            runners={"crawl_daily_games": lambda: called.append(True)},
+            evidence_provider=_StubProvider([EvidenceStatus.MISSING]),
+            ledger=AttemptLedger(path=tmp_path / "ledger.json"),
+            now=datetime(2026, 12, 8, 0, 30, tzinfo=KST),
+        )
+        assert outcome.result == "manual_required"
+        assert called == []
+
+    def test_expired_window_refused_at_execution(self, tmp_path) -> None:
+        outcome = execute_decision(
+            self._eligible(),
+            runners={"crawl_daily_games": lambda: None},
+            evidence_provider=_StubProvider([EvidenceStatus.MISSING]),
+            ledger=AttemptLedger(path=tmp_path / "ledger.json"),
+            now=datetime(2026, 12, 8, 7, 5, tzinfo=KST),
+        )
+        assert outcome.result == "manual_required"
+        assert "window expired" in outcome.detail
+
+    def test_dependency_rechecked_at_execution(self, tmp_path) -> None:
+        called: list[bool] = []
+        ledger = AttemptLedger(path=tmp_path / "ledger.json")
+        # First provider call is the dependency re-check (crawl_daily_games).
+        outcome = execute_decision(
+            self._eligible("crawl_p1p2_data"),
+            runners={"crawl_p1p2_data": lambda: called.append(True)},
+            evidence_provider=_StubProvider([EvidenceStatus.MISSING]),
+            ledger=ledger,
+            now=NOW,
+        )
+        assert outcome.result == "blocked_dependency"
+        assert called == []
+        assert ledger.attempts_for(self._eligible("crawl_p1p2_data").identity.key) == 0
+
+    def test_observe_mode_executor_refuses(self, tmp_path) -> None:
+        called: list[bool] = []
+        outcome = execute_decision(
+            self._eligible(),
+            runners={"crawl_daily_games": lambda: called.append(True)},
+            evidence_provider=_StubProvider([EvidenceStatus.MISSING]),
+            ledger=AttemptLedger(path=tmp_path / "ledger.json"),
+            now=NOW,
+            mode="observe",
+        )
+        assert outcome.result == "manual_required"
+        assert called == []
+
+    def test_malformed_ledger_entry_fails_closed(self, tmp_path) -> None:
+        path = tmp_path / "ledger.json"
+        path.write_text('{"k": {"attempts": "two"}}', encoding="utf-8")
+        ledger = AttemptLedger(path=path)
+        ledger.load()
+        assert ledger.load_failed is True
+
+    def test_atomic_save_leaves_no_partial_tmp(self, tmp_path) -> None:
+        ledger = AttemptLedger(path=tmp_path / "ledger.json")
+        ledger.record_attempt("k", result="started", now=NOW)
+        leftovers = [p.name for p in tmp_path.iterdir() if "tmp" in p.name]
+        assert leftovers == []
+        reloaded = AttemptLedger(path=tmp_path / "ledger.json")
+        reloaded.load()
+        assert reloaded.load_failed is False
+        assert reloaded.attempts_for("k") == 1
+
+    def test_prune_drops_only_expired_entries(self, tmp_path) -> None:
+        ledger = AttemptLedger(path=tmp_path / "ledger.json")
+        old = NOW - timedelta(days=40)
+        ledger.data = {
+            "old": {"attempts": 1, "last_result": "failed", "last_attempt_at": old.isoformat()},
+            "recent": {"attempts": 1, "last_result": "failed", "last_attempt_at": NOW.isoformat()},
+            "undated": {"attempts": 1, "last_result": "failed", "last_attempt_at": "not-a-date"},
+        }
+        ledger.record_attempt("new", result="started", now=NOW)
+        assert "old" not in ledger.data
+        assert "recent" in ledger.data
+        assert "undated" in ledger.data
+
+    def test_invalid_mode_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RECONCILIATION_MODE", "observ")
+        assert run_shadow_observation(now=NOW) == []
+
+    def test_invalid_max_per_tick_fails_closed(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+        monkeypatch.setenv("RECONCILIATION_MODE", "limited")
+        monkeypatch.setenv("RECONCILIATION_MAX_PER_TICK", "abc")
+        monkeypatch.setenv("RECONCILIATION_STATE_FILE", str(tmp_path / "ledger.json"))
+        monkeypatch.setattr(reconciliation, "_registry_summary", dict)
+        called: list[bool] = []
+        run_shadow_observation(now=NOW, runners={"crawl_daily_games": lambda: called.append(True)})
+        assert called == []
+
+    def test_custom_policies_honored_by_planner(self) -> None:
+        from datetime import time as dtime
+
+        from src.scheduler.reconciliation import JobPolicy, RecoveryClassification
+
+        custom = JobPolicy(
+            job_id="custom_job",
+            classification=RecoveryClassification.RECONCILE,
+            slot_time=dtime(1, 0),
+            tier="maintenance",
+            evidence_key=None,
+        )
+        decisions = plan(now=NOW, evidence_provider=RegistryEvidenceProvider({}), policies=(custom,))
+        assert decisions
+        assert all(d.identity.job_id == "custom_job" for d in decisions)
+        assert all(d.status is DecisionStatus.UNKNOWN for d in decisions)
+
+    def test_non_reconcile_classification_never_executes(self, tmp_path) -> None:
+        from datetime import time as dtime
+
+        from src.scheduler.reconciliation import JobPolicy, RecoveryClassification
+
+        policy = JobPolicy(
+            job_id="custom_job",
+            classification=RecoveryClassification.MANUAL_ONLY,
+            slot_time=dtime(1, 0),
+            tier="maintenance",
+        )
+        identity = next(i for i in candidate_identities(NOW, (policy,)) if i.job_id == "custom_job")
+        outcome = execute_decision(
+            Decision(identity, DecisionStatus.RETRY_ELIGIBLE, "test"),
+            runners={"custom_job": lambda: None},
+            evidence_provider=_StubProvider([EvidenceStatus.MISSING]),
+            ledger=AttemptLedger(path=tmp_path / "ledger.json"),
+            now=NOW,
+            policy=policy,
+        )
+        assert outcome.result == "manual_required"
+        assert "allowlist" in outcome.detail
+
+    def test_decisions_gauge_distinguishes_statuses(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+        from src.utils.metrics import KBO_RECONCILIATION_DECISIONS
+
+        monkeypatch.setenv("RECONCILIATION_MODE", "observe")
+        monkeypatch.setenv("RECONCILIATION_STATE_FILE", str(tmp_path / "ledger.json"))
+        monkeypatch.setattr(reconciliation, "_registry_summary", dict)
+        run_shadow_observation(now=NOW)
+        eligible = KBO_RECONCILIATION_DECISIONS.labels(job_id="crawl_daily_games", status="RETRY_ELIGIBLE")
+        unknown = KBO_RECONCILIATION_DECISIONS.labels(job_id="compute_standings", status="UNKNOWN")
+        assert eligible._value.get() >= 1.0
+        assert unknown._value.get() >= 1.0

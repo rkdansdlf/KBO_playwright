@@ -52,3 +52,15 @@ Clearing this block requires exactly one of:
   (records the `integration-test-postgres` run as evidence), or
 - provisioning a disposable local/CI PostgreSQL and running the live suite
   against it (never against `bega_prod`).
+
+## Addendum — SCH-03.1 Hardening re-check (2026-12-07, later same day)
+
+Environment re-checked during the hardening pass: `docker`, `podman`,
+`psql`, `postgres`, `initdb`, `pg_ctl` all still absent; no Homebrew
+PostgreSQL; TCP probes to 127.0.0.1 ports 5432/5433/5435/55433 all closed.
+CI venue unchanged (`integration-test-postgres` exists in
+`.github/workflows/test_suite.yml` with an isolated pg16 service, but push
+triggers cover only `main`/`develop` and no dispatch was approved or
+executed). Verdict unchanged: **BLOCKED**. The hardening changes (claim lock,
+atomic ledger) are therefore verified only at mock/SQLite level and must not
+be described as PG-verified.

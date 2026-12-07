@@ -1,0 +1,155 @@
+# SCH-03.1 — Reconciliation Correctness Hardening
+
+Baseline: `e8532aaf` (Phase 3) + `bddcf807` (SCH-03.1 verification), branch
+`release/phase1-5-production-readiness`, HEAD at work start `b30935ac`
+(= origin). This pass fixes correctness defects found by re-deriving the
+executor's concurrency/identity/durability contracts — it does **not**
+activate automatic recovery. Mode remains `disabled` by default; no
+schedule, lock tier, or migration changed.
+
+## R1 — Lock probe / execution race (FIXED, was activation-blocking)
+
+**Defect (REPRODUCED by construction + tests):** the old `_default_lock_probe`
+yielded unconditionally even when `acquire(blocking=False)` failed. Two
+concurrent executors could both pass the probe, both spend attempt budget,
+and both invoke the runner (the job's internal tier lock then serialized the
+bodies, but the *budget* was double-spent and the loser burned an attempt on
+a skip).
+
+**Fix:** recovery now takes a dedicated **claim lock**
+(`ForceProcessLock("reconciliation_claim")`, separate from every tier lock)
+held across check-record-run. Failed claim acquisition spends nothing and
+runs nothing (`claim_busy`). Holding a tier lock across the runner was
+rejected: the job acquires it internally and `ForceProcessLock` is not
+re-entrant for the holding thread — that was the original deadlock trap.
+Normal-vs-recovery exclusion still comes from the job's internal tier lock;
+identity-level duplicate *successful* execution is prevented by the
+evidence re-check inside the claim. Guarantee stated honestly: at-least-once
+bounded attempts, **not** exactly-once.
+
+**Tests:** failed claim spends no budget; two-thread concurrent executors —
+second gets `claim_busy`, exactly 1 attempt spent total; claim held across
+runner (tier lock remains a different lock).
+
+## R2 — Execution identity / business date (FIXED)
+
+**Defect:** runners take no date argument; job bodies derive the processing
+date from the clock at execution time. Recovering yesterday's slot identity
+today would run today's work and misrecord it against yesterday's identity.
+
+**Fix:** `JobPolicy.same_day_only` (default True). Date-scoped crawlers
+(`crawl_daily_games`, `crawl_p0_non_game`, `crawl_p1p2_data`) refuse recovery
+when `logical_slot.date() != execution date` → `manual_required` pointing at
+the existing backfill path. Full-recompute bodies (`compute_standings`,
+`data_integrity_check`, `sync_rag_incremental`) set False because their
+result does not depend on the slot label. Midnight-crossing within the same
+slot date is unaffected.
+
+**Tests:** previous-day identity refused; midnight-crossing (window-open,
+next calendar day) refused with business-date mismatch.
+
+## R3 — Completion evidence coverage (defined; UNKNOWN preserved)
+
+| Job | Completion evidence today | Running evidence | Missing evidence | Target date | Freshness | UNKNOWN when |
+|---|---|---|---|---|---|---|
+| `compute_standings` | none (no registry entry) | none | none trusted | slot−1d | — | always (until probe) |
+| `data_integrity_check` | none (incidents are per-check outcomes, not slot completions) | none | none trusted | slot−1d window | — | always (until probe) |
+| `sync_rag_incremental` | none (`indexed_at` max proves *some* chunk landed, not this slot ran) | none | none trusted | slot−1d season | — | always (until watermark) |
+
+Candidate probes for Phase 4 (designed here, **not** implemented):
+standings — `team_standings_daily` rows for the business date with
+`updated_at >= slot`; integrity — incident-ledger resolution rows for the
+evaluated dates at/after the slot; RAG — per-source max(`indexed_at`) plus a
+run marker. None of these is promoted to MISSING/COMPLETED without the
+freshness rule in the right column being implementable. These three jobs
+remain UNKNOWN and therefore **never auto-execute** — unchanged from Phase 3.
+
+## R4 — Attempt ledger durability (FIXED)
+
+- **Atomic save:** temp file in the same directory + `fsync` + `os.replace`.
+  Readers never see partial JSON; a kill mid-save leaves old or new complete
+  file. Leftover `.tmp` files are ignored by `load`.
+- **Malformed entries fail closed:** `load` validates every entry
+  (`attempts` must be a non-negative int, bool excluded); any malformation
+  sets `load_failed`, executor refuses (`manual_required`), file preserved.
+  (Extends SCH-03.1 V1.)
+- **Pruning:** entries older than 30 days by `last_attempt_at` are dropped on
+  record; unparseable timestamps are kept. Identities expire from candidacy
+  within ~48h, so pruning cannot resurrect budget for a live identity.
+- **Kill-mid-run:** attempt recorded before runner starts (SCH-03.1 test
+  retained); concurrent writers are serialized by the R1 claim lock.
+
+## R5 — Observability correctness (FIXED)
+
+Added `kbo_reconciliation_decisions{job_id,status}` gauge: every (job ×
+status) series is set explicitly each pass (count of identities in that
+status, including 0), so COMPLETED/RUNNING/UNKNOWN/BLOCKED/RETRY_ELIGIBLE/
+RETRY_EXHAUSTED/MANUAL_REQUIRED are distinguishable at a glance instead of
+collapsing into the missing gauge's 0. Existing gauge semantics unchanged;
+labels stay bounded (6 jobs × 9 statuses).
+
+## R6 — Executor eligibility recheck (FIXED)
+
+Planner verdicts are no longer trusted at execution time. Inside the claim,
+the executor re-evaluates with the execution `now`: window expiry,
+business-date applicability, dependency completion (fresh evidence per
+dependency identity), own completion/running state, unknown evidence, and
+remaining budget — any failure refuses without spending an attempt (except
+the pre-recorded attempt once the run actually starts). Mode and RECONCILE
+allowlist are also re-checked in `_precheck`.
+
+## R7 — Configuration & identity contract (FIXED)
+
+- `RECONCILIATION_MODE`: unknown values fail closed to `disabled` (was:
+  behaved like observe).
+- `RECONCILIATION_MAX_PER_TICK`: unparseable values fail closed to 0
+  (was: `int()` raise aborted the pass).
+- `plan(policies=...)` now consistently uses the supplied policy set in
+  `classify`/dependency resolution (was: silent global fallback → KeyError
+  for custom jobs).
+- `ExecutionIdentity.key` format unchanged (ledger compatibility); slots are
+  one-per-day per policy by construction.
+
+## Trigger verification (unchanged design, re-verified)
+
+The 07:05 piggyback on `lock_health_check_job` runs before that job's own
+dependency gate, once per day (misfire grace 600s, coalesce default False,
+max_instances=1, no `coalesce` anywhere in `src/scheduler`). After a >600s
+outage the pass is missed that day but next day's pass still surfaces
+yesterday's identities (window+grace) as MANUAL_REQUIRED. A separate
+reconciliation tick remains a SCH-03.2 decision; not introduced here.
+
+## PostgreSQL integration
+
+Still **BLOCKED** — see addendum in
+`SCHEDULER_PHASE3_PG_INTEGRATION_REPORT.md`. No production PG was used as a
+test target.
+
+## Regression evidence (this run)
+
+- `tests/scheduler/test_reconciliation.py`: **44 passed** (29 prior + 15 new hardening tests)
+- `tests/scheduler/`: **459 passed**
+- Ruff check/format on touched files: clean
+- Parallel-session failures in `tests/repositories/` (2, vector-search SQL
+  shape) remain separated and untouched, as in SCH-03.1.
+
+## Updated release gates
+
+| Gate | Verdict | Change vs SCH-03.1 |
+|---|---|---|
+| Code readiness | **GO** | R1–R7 fixes + tests landed |
+| DISABLED deployment | **GO** | unchanged (default inert) |
+| OBSERVE readiness | **CONDITIONAL GO** | unchanged conditions (deploy fixes, host metrics check, 7-day protocol) |
+| PostgreSQL integration | **NO-GO (BLOCKED)** | unchanged — no isolated PG executed |
+| LIMITED_RECOVERY | **NO-GO** | unchanged — requires PG evidence + shadow data |
+
+## Remaining risks
+
+- Claim lock is host-local (file/advisory via ForceProcessLock on the
+  scheduler host): two scheduler *hosts* would not share the claim — but the
+  tier locks have the same host locality today, and the single-instance PID
+  guard already assumes one scheduler host. Documented, not waived.
+- UNKNOWN-evidence policies (3 of 6 RECONCILE) still cannot be judged;
+  probes are Phase 4.
+- Attempt ledger on host-local disk: host loss resets budgets (fail-safe
+  direction is more attempts, bounded by window+evidence gates).

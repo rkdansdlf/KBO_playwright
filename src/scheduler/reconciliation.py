@@ -34,7 +34,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from src.scheduler.config import KST
+from src.utils.lock import ForceProcessLock
 from src.utils.metrics import (
+    KBO_RECONCILIATION_DECISIONS,
     KBO_RECONCILIATION_MISSING_MANDATORY,
     KBO_RECONCILIATION_OLDEST_MISSING_AGE_SECONDS,
     KBO_RECONCILIATION_RUNS_TOTAL,
@@ -61,9 +63,30 @@ RECONCILIATION_STATE_FILE_ENV = "RECONCILIATION_STATE_FILE"
 _DEFAULT_STATE_FILE = Path("data/last_runs") / "reconciliation_attempts.json"
 
 
+_VALID_MODES = frozenset({"disabled", "observe", "limited"})
+
+
 def reconciliation_mode() -> str:
-    """Return the configured reconciliation mode (default ``disabled``)."""
-    return os.getenv(RECONCILIATION_MODE_ENV, "disabled").strip().lower()
+    """Return the configured reconciliation mode (default ``disabled``).
+
+    Unknown values fail closed to ``disabled``: a typo must never silently
+    widen into observe/limited behaviour.
+    """
+    raw = os.getenv(RECONCILIATION_MODE_ENV, "disabled").strip().lower()
+    if raw not in _VALID_MODES:
+        logger.warning("Invalid %s=%r; treating as disabled (fail-closed)", RECONCILIATION_MODE_ENV, raw)
+        return "disabled"
+    return raw
+
+
+def _max_per_tick() -> int:
+    """Return the per-tick recovery budget; unparseable input fails closed to 0."""
+    raw = os.getenv(RECONCILIATION_MAX_PER_TICK_ENV, "1")
+    try:
+        return max(0, int(raw))
+    except TypeError, ValueError:
+        logger.warning("Invalid %s=%r; treating as 0 recoveries (fail-closed)", RECONCILIATION_MAX_PER_TICK_ENV, raw)
+        return 0
 
 
 def _state_file() -> Path:
@@ -140,6 +163,15 @@ class JobPolicy:
     #: Job-registry key whose snapshot entry is completion evidence, or None
     #: when the job does not register there (evidence stays UNKNOWN).
     evidence_key: str | None = None
+    #: True when the job body derives its processing date from the current
+    #: clock (e.g. the 00:00 finalize processes "yesterday" relative to
+    #: execution time). Recovery of a previous day's identity must then be
+    #: refused: running the body today would process a *different* business
+    #: date than the identity claims, and recording success would misattribute
+    #: it. Full-recompute bodies (season standings, integrity window, RAG
+    #: incremental-by-season) set this False: their result does not depend on
+    #: which label the slot carries.
+    same_day_only: bool = True
 
     def slot_datetime(self, slot_date: date) -> datetime:
         """Return the KST instant of this policy's slot on ``slot_date``."""
@@ -176,6 +208,7 @@ MANDATORY_POLICIES: tuple[JobPolicy, ...] = (
         window=timedelta(hours=24),
         max_attempts=2,
         evidence_key=None,
+        same_day_only=False,
     ),
     JobPolicy(
         job_id="data_integrity_check",
@@ -187,6 +220,7 @@ MANDATORY_POLICIES: tuple[JobPolicy, ...] = (
         window=timedelta(hours=24),
         max_attempts=2,
         evidence_key=None,
+        same_day_only=False,
     ),
     JobPolicy(
         job_id="sync_rag_incremental",
@@ -198,6 +232,7 @@ MANDATORY_POLICIES: tuple[JobPolicy, ...] = (
         window=timedelta(hours=24),
         max_attempts=2,
         evidence_key=None,
+        same_day_only=False,
     ),
     JobPolicy(
         job_id="crawl_p0_non_game",
@@ -334,13 +369,14 @@ class Decision:
     reason: str = ""
 
 
-def classify(  # noqa: PLR0911 - one return per verdict branch is the readable shape here
+def classify(  # noqa: PLR0911, PLR0913 - one return per verdict branch; policy override is keyword-only
     identity: ExecutionIdentity,
     evidence: Evidence,
     *,
     now: datetime,
     attempts: int = 0,
     dependency_statuses: Mapping[str, DecisionStatus] | None = None,
+    policy: JobPolicy | None = None,
 ) -> Decision:
     """Classify one identity. Pure: no I/O, no clock reads beyond ``now``.
 
@@ -349,8 +385,12 @@ def classify(  # noqa: PLR0911 - one return per verdict branch is the readable s
     is a completion, even past the window), then window expiry for missing
     work, then the retry budget for genuinely missing work whose
     dependencies are satisfied.
+
+    ``policy`` defaults to the global mandatory set; ``plan`` passes the
+    policy from the set it was asked to plan, so custom policy sets are
+    honoured consistently instead of silently falling back to globals.
     """
-    policy = _POLICIES_BY_ID[identity.job_id]
+    policy = policy or _POLICIES_BY_ID[identity.job_id]
     if now < identity.logical_slot:
         return Decision(identity, DecisionStatus.NOT_DUE, "slot has not occurred yet")
     if evidence.status is EvidenceStatus.COMPLETED:
@@ -388,7 +428,9 @@ def plan(
     whatever completed yesterday.
     """
     attempts = attempts or {}
-    identities = candidate_identities(now, policies)
+    policy_list = list(policies)
+    policies_by_id = {p.job_id: p for p in policy_list}
+    identities = candidate_identities(now, policy_list)
     by_slot_date: dict[tuple[str, date], ExecutionIdentity] = {
         (identity.job_id, identity.logical_slot.date()): identity for identity in identities
     }
@@ -397,14 +439,14 @@ def plan(
     def decide(identity: ExecutionIdentity) -> Decision:
         if identity.key in decisions:
             return decisions[identity.key]
-        policy = _POLICIES_BY_ID[identity.job_id]
+        policy = policies_by_id[identity.job_id]
         dep_statuses: dict[str, DecisionStatus] = {}
         for dep_id in policy.depends_on:
             dep_identity = by_slot_date.get((dep_id, identity.logical_slot.date()))
-            if dep_identity is None:
+            dep_policy = policies_by_id.get(dep_id) or _POLICIES_BY_ID.get(dep_id)
+            if dep_identity is None or dep_policy is None:
                 dep_statuses[dep_id] = DecisionStatus.MISSING
                 continue
-            dep_policy = _POLICIES_BY_ID[dep_id]
             dep_evidence = evidence_provider.evidence_for(dep_identity, dep_policy)
             if dep_evidence.status is EvidenceStatus.COMPLETED:
                 dep_statuses[dep_id] = DecisionStatus.COMPLETED
@@ -421,11 +463,23 @@ def plan(
             now=now,
             attempts=attempts.get(identity.key, 0),
             dependency_statuses=dep_statuses,
+            policy=policy,
         )
         decisions[identity.key] = decision
         return decision
 
     return [decide(identity) for identity in identities]
+
+
+def _entries_well_formed(raw: dict[str, object]) -> bool:
+    """Return True when every ledger entry has a sane ``attempts`` count."""
+    for entry in raw.values():
+        if not isinstance(entry, dict):
+            return False
+        attempts = entry.get("attempts", 0)
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 0:
+            return False
+    return True
 
 
 @dataclass
@@ -446,9 +500,12 @@ class AttemptLedger:
     def load(self) -> None:
         """Load the ledger file if present.
 
-        Missing file reads as empty (first run). Any other read failure sets
+        Missing file reads as empty (first run). Any other read failure --
+        corrupt JSON, non-object top level, or a malformed entry (non-dict
+        entry, or ``attempts`` that is not a non-negative int) -- sets
         ``load_failed`` so the executor refuses to spend from an unknown
-        budget instead of assuming zero attempts were spent.
+        budget instead of assuming zero attempts were spent. A partially
+        written file can never be observed here: ``save`` is atomic.
         """
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
@@ -460,14 +517,27 @@ class AttemptLedger:
             self.data = {}
             self.load_failed = True
             return
-        self.data = raw if isinstance(raw, dict) else {}
-        if not isinstance(raw, dict):
+        if not isinstance(raw, dict) or not _entries_well_formed(raw):
+            logger.warning("Reconciliation attempt ledger malformed: %s; budget unknown", self.path)
+            self.data = {}
             self.load_failed = True
+            return
+        self.data = raw
 
     def save(self) -> None:
-        """Persist the ledger, creating the parent directory."""
+        """Persist the ledger atomically (temp file in same dir + rename).
+
+        A crash mid-save leaves either the old complete file or the new one;
+        readers never observe partial JSON. The temp file is ignored by
+        ``load`` (different name) and overwritten by the next save.
+        """
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp_path = self.path.parent / f".{self.path.name}.tmp{os.getpid()}"
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.data, ensure_ascii=False, indent=1))
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp_path.replace(self.path)
 
     def attempts_for(self, key: str) -> int:
         """Return recorded attempts for ``key`` (0 when untracked)."""
@@ -477,8 +547,35 @@ class AttemptLedger:
         value = entry.get("attempts", 0)
         return int(value) if isinstance(value, int) else 0
 
+    def prune(self, now: datetime, *, max_age_days: int = 30) -> int:
+        """Drop entries whose last attempt is older than ``max_age_days``.
+
+        Identities expire from candidacy within ~48h, so a 30-day horizon can
+        never resurrect spent budget for a live identity; unparseable
+        timestamps are kept (conservative: never prune what we cannot date).
+        Returns the number of entries removed.
+        """
+        cutoff = now - timedelta(days=max_age_days)
+        removed = 0
+        for key in list(self.data):
+            entry = self.data[key]
+            if not isinstance(entry, dict):
+                continue
+            raw_ts = entry.get("last_attempt_at")
+            try:
+                stamp = datetime.fromisoformat(str(raw_ts))
+            except ValueError:
+                continue
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=KST)
+            if stamp < cutoff:
+                del self.data[key]
+                removed += 1
+        return removed
+
     def record_attempt(self, key: str, *, result: str, now: datetime) -> int:
         """Increment and persist the attempt count for ``key``; return it."""
+        self.prune(now)
         entry = self.data.get(key)
         if not isinstance(entry, dict):
             entry = {"attempts": 0}
@@ -517,64 +614,142 @@ class ExecutionOutcome:
     detail: str = ""
 
 
-def execute_decision(  # noqa: PLR0911, PLR0913 - keyword-only collaborators; one return per outcome branch
+def execute_decision(  # noqa: PLR0913 - keyword-only collaborators; one return per outcome branch
     decision: Decision,
     *,
     runners: Mapping[str, Callable[[], object]],
     evidence_provider: EvidenceProvider,
     ledger: AttemptLedger,
     now: datetime,
-    lock_probe: Callable[[str], AbstractContextManager[object]] | None = None,
+    lock_probe: Callable[[str], AbstractContextManager[bool]] | None = None,
+    mode: str = "limited",
+    policy: JobPolicy | None = None,
 ) -> ExecutionOutcome:
     """Execute one RETRY_ELIGIBLE decision through its existing job function.
 
-    Safety shape:
+    Safety shape (all re-checked here, never trusted from planning time):
 
-    * Only ``RETRY_ELIGIBLE`` decisions run anything.
-    * Evidence is re-checked immediately before running; an identity that
-      completed (or started) in the meantime is not run again.
-    * The tier lock is *probed*, not held, while the runner executes: every
-      scheduled job acquires its own tier lock internally, so holding it
-      here would deadlock against that internal 60s timeout. The probe only
-      serializes recovery attempts against each other at this instant; the
-      runner's internal lock is the real mutual exclusion, and every
-      RECONCILE-classified job body is idempotent.
-    * The attempt is recorded before the runner starts, so a crash mid-run
-      still spends budget (at-least-once attempts, bounded).
+    * Only ``RETRY_ELIGIBLE`` decisions in ``limited`` mode run anything, and
+      only for RECONCILE-classified policies with a registered runner.
+    * A dedicated recovery *claim* lock (not a tier lock) is held across
+      check-record-run. Failed claim acquisition spends no budget and runs
+      nothing. Holding a tier lock across the runner would deadlock against
+      the job's own internal acquisition (ForceProcessLock is not
+      re-entrant), so the claim lock is separate: it serializes recovery
+      executors against each other, while the job's internal tier lock
+      serializes recovery vs the normal scheduled run.
+    * Inside the claim, deadline, business-date applicability, dependency
+      completion, own completion/running state, and remaining budget are
+      all re-evaluated against ``now``. The attempt is recorded before the
+      runner starts, so a crash mid-run still spends budget (at-least-once
+      attempts, bounded -- exactly-once is *not* claimed).
     """
     identity = decision.identity
-    policy = _POLICIES_BY_ID[identity.job_id]
+    resolved = policy or _POLICIES_BY_ID.get(identity.job_id)
+    runner = runners.get(identity.job_id)
+    refusal = _precheck(decision, resolved, runner, ledger, now, mode)
+    if refusal is not None:
+        return refusal
+    # resolved/runner are not None here: _precheck refuses otherwise.
+    if resolved is None or runner is None:  # pragma: no cover - narrowed by _precheck contract
+        msg = "execute_decision reached claim without resolved policy/runner"
+        raise RuntimeError(msg)
+
+    probe: AbstractContextManager[bool] = (
+        lock_probe(resolved.tier) if lock_probe is not None else _default_claim(resolved.tier)
+    )
+    with probe as acquired:
+        if not acquired:
+            return ExecutionOutcome(identity, ran=False, result="claim_busy", detail="recovery claim held elsewhere")
+        refusal = _recheck_inside_claim(identity, resolved, evidence_provider, ledger)
+        if refusal is not None:
+            return refusal
+        ledger.record_attempt(identity.key, result="started", now=now)
+        return _run_and_record_outcome(identity, resolved, runner, evidence_provider, ledger)
+
+
+def _precheck(  # noqa: PLR0911, PLR0913 - one return per gate; keyword context passed explicitly
+    decision: Decision,
+    resolved: JobPolicy | None,
+    runner: Callable[[], object] | None,
+    ledger: AttemptLedger,
+    now: datetime,
+    mode: str,
+) -> ExecutionOutcome | None:
+    """Evaluate static eligibility gates before any claim; None means proceed."""
+    identity = decision.identity
     if decision.status is not DecisionStatus.RETRY_ELIGIBLE:
         return ExecutionOutcome(identity, ran=False, result="skipped", detail=decision.status.value)
-    runner = runners.get(identity.job_id)
+    if mode != "limited":
+        return ExecutionOutcome(identity, ran=False, result="manual_required", detail=f"mode={mode} does not execute")
+    if resolved is None:
+        return ExecutionOutcome(identity, ran=False, result="manual_required", detail="unknown policy for job")
+    if resolved.classification is not RecoveryClassification.RECONCILE:
+        return ExecutionOutcome(
+            identity, ran=False, result="manual_required", detail="job is not on the RECONCILE allowlist"
+        )
     if runner is None:
         return ExecutionOutcome(identity, ran=False, result="manual_required", detail="no runner registered")
     if ledger.load_failed:
         return ExecutionOutcome(
             identity, ran=False, result="manual_required", detail="attempt ledger unreadable; budget unknown"
         )
+    if now >= identity.logical_slot + resolved.window:
+        return ExecutionOutcome(identity, ran=False, result="manual_required", detail="recovery window expired")
+    if resolved.same_day_only and identity.logical_slot.date() != now.date():
+        return ExecutionOutcome(
+            identity,
+            ran=False,
+            result="manual_required",
+            detail=(
+                f"business-date mismatch: slot {identity.logical_slot.date()} but runner would process "
+                f"relative to {now.date()}; use the existing backfill path"
+            ),
+        )
+    return None
 
-    # The probe serializes only the check-and-record segment. It is released
-    # *before* the runner runs: the runner acquires the tier lock internally,
-    # and ForceProcessLock is not re-entrant for the holding thread, so
-    # holding the probe across runner() would make every recovery skip on a
-    # self-inflicted lock timeout.
-    probe: AbstractContextManager[object] = lock_probe(policy.tier) if lock_probe is not None else _null_probe()
-    with probe:
-        # Re-read before judging: the provider's snapshot may predate a
-        # completion recorded moments ago by the normal scheduled run.
-        if isinstance(evidence_provider, RegistryEvidenceProvider):
-            evidence_provider.refresh()
-        fresh = evidence_provider.evidence_for(identity, policy)
-        if fresh.status is EvidenceStatus.COMPLETED:
-            return ExecutionOutcome(identity, ran=False, result="already_completed", detail=fresh.detail)
-        if fresh.status is EvidenceStatus.RUNNING:
-            return ExecutionOutcome(identity, ran=False, result="already_running", detail=fresh.detail)
-        if fresh.status is EvidenceStatus.UNKNOWN:
-            return ExecutionOutcome(identity, ran=False, result="unknown_evidence", detail=fresh.detail)
-        ledger.record_attempt(identity.key, result="started", now=now)
 
-    return _run_and_record_outcome(identity, policy, runner, evidence_provider, ledger)
+def _recheck_inside_claim(  # noqa: PLR0911 - one return per refusal branch
+    identity: ExecutionIdentity,
+    resolved: JobPolicy,
+    evidence_provider: EvidenceProvider,
+    ledger: AttemptLedger,
+) -> ExecutionOutcome | None:
+    """Fresh evidence/budget gates inside the claim; None means proceed to record+run."""
+    # Re-read before judging: the provider's snapshot may predate a
+    # completion recorded moments ago by the normal scheduled run.
+    if isinstance(evidence_provider, RegistryEvidenceProvider):
+        evidence_provider.refresh()
+    for dep_id in resolved.depends_on:
+        dep_policy = _POLICIES_BY_ID.get(dep_id)
+        if dep_policy is None:
+            return ExecutionOutcome(
+                identity, ran=False, result="blocked_dependency", detail=f"unknown dependency policy {dep_id}"
+            )
+        slot_date = identity.logical_slot.date()
+        dep_identity = ExecutionIdentity(
+            job_id=dep_id,
+            business_date=dep_policy.business_date_for(slot_date),
+            logical_slot=dep_policy.slot_datetime(slot_date),
+        )
+        dep_evidence = evidence_provider.evidence_for(dep_identity, dep_policy)
+        if dep_evidence.status is not EvidenceStatus.COMPLETED:
+            return ExecutionOutcome(
+                identity,
+                ran=False,
+                result="blocked_dependency",
+                detail=f"dependency {dep_id} evidence={dep_evidence.status.value}",
+            )
+    fresh = evidence_provider.evidence_for(identity, resolved)
+    if fresh.status is EvidenceStatus.COMPLETED:
+        return ExecutionOutcome(identity, ran=False, result="already_completed", detail=fresh.detail)
+    if fresh.status is EvidenceStatus.RUNNING:
+        return ExecutionOutcome(identity, ran=False, result="already_running", detail=fresh.detail)
+    if fresh.status is EvidenceStatus.UNKNOWN:
+        return ExecutionOutcome(identity, ran=False, result="unknown_evidence", detail=fresh.detail)
+    if ledger.attempts_for(identity.key) >= resolved.max_attempts:
+        return ExecutionOutcome(identity, ran=False, result="retry_exhausted", detail="attempt budget spent")
+    return None
 
 
 def _run_and_record_outcome(
@@ -635,29 +810,31 @@ def default_runners() -> dict[str, Callable[[], object]]:
     }
 
 
-@contextmanager
-def _null_probe() -> Iterator[None]:
-    """No-op probe used when the caller supplies no lock probe."""
-    yield
+_RECOVERY_CLAIM_LOCK: ForceProcessLock | None = None
+
+
+def _claim_lock() -> ForceProcessLock:
+    """Return the process-wide recovery claim lock, created lazily."""
+    global _RECOVERY_CLAIM_LOCK  # noqa: PLW0603 - lazy singleton, same pattern as scheduler locks
+    if _RECOVERY_CLAIM_LOCK is None:
+        _RECOVERY_CLAIM_LOCK = ForceProcessLock("reconciliation_claim")
+    return _RECOVERY_CLAIM_LOCK
 
 
 @contextmanager
-def _default_lock_probe(tier: str) -> Iterator[None]:
-    """Probe-acquire a tier lock non-blocking, solely to serialize attempts.
+def _default_claim(_tier: str) -> Iterator[bool]:
+    """Claim recovery execution rights for one identity, non-blocking.
 
-    Released before the runner executes (see ``execute_decision``); the
-    runner's internal ``_scheduler_job_lock`` is the real exclusion. Yields
-    unconditionally: contention at probe time is a soft signal, and the
-    runner's own guarded lock acquisition decides the outcome.
+    This is a dedicated claim lock, deliberately *not* a scheduler tier lock:
+    it is held across check-record-run to serialize recovery executors,
+    while the runner's own internal tier lock (a different lock) remains
+    free to acquire. Yields whether the claim was acquired; on contention
+    the caller spends no budget and runs nothing.
     """
-    from src.scheduler.locks import DAILY_LOCK, LIVE_LOCK, MAINTENANCE_LOCK
-
-    lock = {"daily_update": DAILY_LOCK, "maintenance": MAINTENANCE_LOCK, "live_refresh": LIVE_LOCK}.get(
-        tier, MAINTENANCE_LOCK
-    )
+    lock = _claim_lock()
     acquired = lock.acquire(blocking=False)
     try:
-        yield
+        yield acquired
     finally:
         if acquired:
             lock.release()
@@ -672,6 +849,30 @@ def _registry_summary() -> Mapping[str, Mapping[str, object]] | None:
     except Exception:  # evidence unavailable must read UNKNOWN, never crash the host job
         logger.exception("Reconciliation evidence unavailable: job registry unreadable")
         return None
+
+
+def _emit_pass_metrics(decisions: list[Decision], current: datetime) -> None:
+    """Publish missing/unknown/decision gauges for one planning pass.
+
+    Every (job, status) combination is set explicitly each pass so a status
+    that stops occurring falls back to 0 instead of going stale.
+    """
+    missing = [d for d in decisions if d.status in (DecisionStatus.MISSING, DecisionStatus.RETRY_ELIGIBLE)]
+    for policy in MANDATORY_POLICIES:
+        count = sum(1 for d in missing if d.identity.job_id == policy.job_id)
+        KBO_RECONCILIATION_MISSING_MANDATORY.labels(job_id=policy.job_id).set(float(count))
+        unknown_count = sum(
+            1 for d in decisions if d.identity.job_id == policy.job_id and d.status is DecisionStatus.UNKNOWN
+        )
+        KBO_RECONCILIATION_UNKNOWN_MANDATORY.labels(job_id=policy.job_id).set(float(unknown_count))
+        for status in DecisionStatus:
+            status_count = sum(1 for d in decisions if d.identity.job_id == policy.job_id and d.status is status)
+            KBO_RECONCILIATION_DECISIONS.labels(job_id=policy.job_id, status=status.value).set(float(status_count))
+    if missing:
+        oldest = min(d.identity.logical_slot for d in missing)
+        KBO_RECONCILIATION_OLDEST_MISSING_AGE_SECONDS.set((current - oldest).total_seconds())
+    else:
+        KBO_RECONCILIATION_OLDEST_MISSING_AGE_SECONDS.set(0.0)
 
 
 def run_shadow_observation(
@@ -698,19 +899,7 @@ def run_shadow_observation(
     provider = RegistryEvidenceProvider(_registry_summary(), ledger.completed_keys())
     decisions = plan(now=current, evidence_provider=provider, attempts=ledger.attempts_map())
 
-    missing = [d for d in decisions if d.status in (DecisionStatus.MISSING, DecisionStatus.RETRY_ELIGIBLE)]
-    for policy in MANDATORY_POLICIES:
-        count = sum(1 for d in missing if d.identity.job_id == policy.job_id)
-        KBO_RECONCILIATION_MISSING_MANDATORY.labels(job_id=policy.job_id).set(float(count))
-        unknown_count = sum(
-            1 for d in decisions if d.identity.job_id == policy.job_id and d.status is DecisionStatus.UNKNOWN
-        )
-        KBO_RECONCILIATION_UNKNOWN_MANDATORY.labels(job_id=policy.job_id).set(float(unknown_count))
-    if missing:
-        oldest = min(d.identity.logical_slot for d in missing)
-        KBO_RECONCILIATION_OLDEST_MISSING_AGE_SECONDS.set((current - oldest).total_seconds())
-    else:
-        KBO_RECONCILIATION_OLDEST_MISSING_AGE_SECONDS.set(0.0)
+    _emit_pass_metrics(decisions, current)
 
     for decision in decisions:
         logger.info(
@@ -724,7 +913,7 @@ def run_shadow_observation(
         )
 
     if mode == "limited":
-        limit = max(0, int(os.getenv(RECONCILIATION_MAX_PER_TICK_ENV, "1") or "1"))
+        limit = _max_per_tick()
         active_runners = runners or default_runners()
         executed = 0
         for decision in decisions:
@@ -738,7 +927,7 @@ def run_shadow_observation(
                 evidence_provider=provider,
                 ledger=ledger,
                 now=current,
-                lock_probe=_default_lock_probe,
+                mode="limited",
             )
             executed += 1
             logger.info(
