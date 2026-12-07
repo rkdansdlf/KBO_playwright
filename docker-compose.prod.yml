@@ -29,7 +29,10 @@
 
 services:
   scheduler:
-    build: .
+    build:
+      context: .
+      args:
+        GIT_SHA: ${KBO_GIT_SHA:-unknown}
     restart: always
     container_name: kbo_scheduler
     logging:
@@ -66,7 +69,10 @@ services:
     command: ["python", "-m", "scripts.scheduler"]
 
   api-server:
-    build: .
+    build:
+      context: .
+      args:
+        GIT_SHA: ${KBO_GIT_SHA:-unknown}
     restart: always
     container_name: kbo_api_server
     logging:

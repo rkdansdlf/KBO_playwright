@@ -47,6 +47,13 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# Deployment provenance: the revision is stamped into the image at build
+# time so a running container can answer "which commit are you?" without a
+# checkout. Compose passes it via KBO_GIT_SHA; CI passes github.sha.
+# ``unknown`` is the honest default when nobody stamps it.
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
+
 # Runtime-only system dependencies (Playwright libs + PostgreSQL client)
 # libatomic1: python:3.14-slim does not ship libatomic.so.1, but the Playwright
 # driver node binary links it at startup.  Without it, `python -m playwright
@@ -104,6 +111,7 @@ COPY --chown=appuser:appuser docker/ ./docker/
 # the runtime reads. The name is case-sensitive on Linux -- it must stay `Docs`.
 COPY --chown=appuser:appuser Docs/robots/ ./Docs/robots/
 COPY --chown=appuser:appuser pyproject.toml ./
+RUN printf '{"git_sha":"%s"}\n' "$GIT_SHA" > BUILD_INFO.json && chown appuser:appuser BUILD_INFO.json
 
 # Strip Windows CRLF from shell scripts (host checkout may use CRLF).
 RUN sed -i 's/\r$//' docker/entrypoint.sh && chmod +x docker/entrypoint.sh

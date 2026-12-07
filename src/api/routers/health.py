@@ -14,6 +14,7 @@ from src.api.auth import get_api_key
 from src.db.engine import get_db_session
 from src.models.game import Game
 from src.models.player import PlayerBasic, PlayerMovement
+from src.utils.build_info import get_build_info
 from src.utils.lock import ProcessLock
 from src.utils.metrics import record_api_cache
 
@@ -49,6 +50,7 @@ def _build_status_payload() -> dict[str, Any]:
         latest_movement_at = latest_movement.created_at.isoformat() if latest_movement else None
 
     payload = {
+        "build": get_build_info(),
         "database": {
             "games_count": game_count,
             "players_count": player_count,

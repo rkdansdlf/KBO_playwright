@@ -99,6 +99,7 @@ from src.scheduler.locks import (
     lock_skip_monitor_job,
 )
 from src.scheduler.metrics import job_lifecycle_listener
+from src.utils.build_info import get_build_info
 from src.utils.metrics import (
     KBO_SCHEDULER_JOB_EXPECTED_INTERVAL_SECONDS,
     KBO_SCHEDULER_JOB_LAST_RUN_TIMESTAMP,
@@ -684,6 +685,18 @@ def _resolve_database_url() -> URL | None:
         return None
 
 
+def _log_build_provenance() -> None:
+    """Log which revision this scheduler process is running.
+
+    Deployment provenance (2026-12-07): the image carries no ``.git``, so
+    without a build-time stamp a long-lived scheduler keeps running an old
+    revision invisibly. ``get_build_info`` resolves env -> ``BUILD_INFO.json``
+    -> git checkout, and reports ``unknown`` rather than guessing.
+    """
+    info = get_build_info()
+    logger.info("Build provenance: git_sha=%s source=%s", info["git_sha"], info["source"])
+
+
 def _log_resolved_database_target() -> None:
     """Log which database the scheduler resolved, and whether it answers.
 
@@ -744,6 +757,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if _dispatch_single_run(args):
         return
     _ensure_single_scheduler_instance()
+    _log_build_provenance()
     _log_resolved_database_target()
     init_sentry()
     start_metrics_server(_env_int("PROMETHEUS_PORT", 8000))

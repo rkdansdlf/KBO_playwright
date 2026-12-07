@@ -23,6 +23,10 @@ ENV PYTHONUNBUFFERED=1 \
 # 작업 디렉토리 설정
 WORKDIR /app
 
+# 배포 provenance: 빌드 시점 리비전을 이미지에 새긴다 (Dockerfile과 동일 계약).
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
+
 # 시스템 패키지 업데이트 및 필수 도구 설치
 # (Playwright 베이스 이미지에 대부분 포함되어 있으나, 추가 도구 설치)
 # libatomic1: python:3.14-slim does not ship libatomic.so.1, but the Playwright
@@ -60,6 +64,7 @@ COPY Docs/ ./Docs/
 COPY migrations/ ./migrations/
 COPY docker/ ./docker/
 COPY pyproject.toml ./
+RUN printf '{"git_sha":"%s"}\n' "$GIT_SHA" > BUILD_INFO.json
 
 # 출력 디렉토리 생성 및 볼륨 마운트 포인트 설정
 RUN mkdir -p /app/data /app/logs && \
