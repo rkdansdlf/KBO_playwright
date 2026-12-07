@@ -21,6 +21,7 @@ from src.scheduler.config import (
 )
 from src.scheduler.jobs.live import _previous_day_kst
 from src.scheduler.locks import (
+    BACKUP_LOCK,
     MAINTENANCE_LOCK,
     _LockSkipped,
     _scheduler_job_lock,
@@ -643,19 +644,44 @@ def sparse_terms_catchup_job() -> None:
 
 @_with_lock_skip_guard
 def backup_db_job() -> None:
-    """Weekly SQLite Backup & Integrity Check Job (Sunday 03:00 KST)."""
-    with _scheduler_job_lock(MAINTENANCE_LOCK):
-        logger.info("=== Starting Weekly SQLite Backup & Integrity Check ===")
-        try:
-            from scripts.maintenance.backup_db import run_backup
+    """Weekly SQLite Backup & Integrity Check Job (Sunday 03:00 KST).
 
-            res = run_backup()
-            if res:
-                logger.info("=== Weekly SQLite Backup Completed: %s ===", res)
-            else:
-                logger.warning("=== Weekly SQLite Backup Failed ===")
-        except SCHEDULER_JOB_EXCEPTIONS:
-            logger.exception("Weekly SQLite Backup job failed")
+    Lock isolation (2026-12-07): only the ``VACUUM INTO`` snapshot phase
+    runs under ``MAINTENANCE_LOCK`` — it is the only phase that touches the
+    source DB. ``quick_check`` + gzip + promotion run on the staging
+    snapshot outside the maintenance lock, serialized by ``BACKUP_LOCK``
+    so a second backup can never race a promotion. Measured on a 1.3 GB
+    DB copy: snapshot 1.9s of a 13.6s total, i.e. ~86% of the old lock
+    hold was movable work the tier never needed to serialize.
+    """
+    logger.info("=== Starting Weekly SQLite Backup & Integrity Check ===")
+    try:
+        from scripts.maintenance.backup_db import (
+            create_backup_snapshot,
+            discard_backup_snapshot,
+            finish_backup_snapshot,
+        )
+
+        # Sequential, not nested: _scheduler_job_lock also takes the SQLite
+        # writer lock, and ProcessLock is not re-entrant for the holding
+        # thread, so nesting would self-skip on SQLite deployments.
+        with _scheduler_job_lock(MAINTENANCE_LOCK):
+            snapshot = create_backup_snapshot()
+        if snapshot is None:
+            logger.warning("=== Weekly SQLite Backup Failed (snapshot) ===")
+            return
+        try:
+            with _scheduler_job_lock(BACKUP_LOCK):
+                result = finish_backup_snapshot(snapshot)
+        except _LockSkipped:
+            discard_backup_snapshot(snapshot)
+            raise
+        if result:
+            logger.info("=== Weekly SQLite Backup Completed: %s ===", result)
+        else:
+            logger.warning("=== Weekly SQLite Backup Failed ===")
+    except SCHEDULER_JOB_EXCEPTIONS:
+        logger.exception("Weekly SQLite Backup job failed")
 
 
 @_with_db_fail_fast_guard

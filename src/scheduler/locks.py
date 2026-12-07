@@ -38,6 +38,10 @@ LIVE_LOCK = ForceProcessLock("live_refresh")
 DAILY_LOCK = ForceProcessLock("daily_update")
 MAINTENANCE_LOCK = ForceProcessLock("maintenance")
 SQLITE_WRITE_LOCK = ForceProcessLock("sqlite_writer")
+#: Serializes backup verify/compress/promote so two backups never race a
+#: promotion. Held only across the out-of-maintenance-lock finish phase;
+#: the snapshot phase before it runs under MAINTENANCE_LOCK instead.
+BACKUP_LOCK = ForceProcessLock("backup_db")
 
 # Last observed cumulative skip totals, keyed by (job_id, lock), for delta computation.
 _LAST_LOCK_SKIP: dict[tuple[str, str], float] = {}
