@@ -33,11 +33,12 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from src.scheduler.config import KST, SCHEDULER_JOB_EXCEPTIONS
+from src.scheduler.config import KST
 from src.utils.metrics import (
     KBO_RECONCILIATION_MISSING_MANDATORY,
     KBO_RECONCILIATION_OLDEST_MISSING_AGE_SECONDS,
     KBO_RECONCILIATION_RUNS_TOTAL,
+    KBO_RECONCILIATION_UNKNOWN_MANDATORY,
     KBO_RECOVERY_ATTEMPTS_TOTAL,
 )
 
@@ -228,18 +229,18 @@ _POLICIES_BY_ID = {policy.job_id: policy for policy in MANDATORY_POLICIES}
 def candidate_identities(now: datetime, policies: Iterable[JobPolicy] = MANDATORY_POLICIES) -> list[ExecutionIdentity]:
     """Return identities whose slot is due and still inside the recovery window.
 
-    A slot becomes a candidate only once its scheduled instant has passed;
-    a slot whose recovery window has also passed is deliberately excluded
-    here -- the planner reports it MANUAL_REQUIRED through ``classify`` when
-    asked about that identity directly, but routine planning does not churn
-    over ancient identities.
+    A slot becomes a candidate only once its scheduled instant has passed.
+    Identities stay candidates for one additional window-length after expiry
+    so ``classify`` can surface them as MANUAL_REQUIRED in routine planning
+    (a scheduler outage longer than the window must not make missed work
+    silently vanish from the report); beyond that grace they drop out.
     """
     identities: list[ExecutionIdentity] = []
     for policy in policies:
         for delta_days in (1, 0):
             slot_date = now.date() - timedelta(days=delta_days)
             slot_dt = policy.slot_datetime(slot_date)
-            if slot_dt <= now < slot_dt + policy.window:
+            if slot_dt <= now < slot_dt + policy.window * 2:
                 identities.append(
                     ExecutionIdentity(
                         job_id=policy.job_id,
@@ -343,16 +344,15 @@ def classify(  # noqa: PLR0911 - one return per verdict branch is the readable s
 ) -> Decision:
     """Classify one identity. Pure: no I/O, no clock reads beyond ``now``.
 
-    Order matters and is the safety contract: not-due and expired-window
-    verdicts first (time cannot be overridden by evidence), then positive
-    evidence states, then the retry budget for genuinely missing work whose
+    Order matters and is the safety contract: NOT_DUE first (the future
+    cannot be recovered), then positive evidence states (a late completion
+    is a completion, even past the window), then window expiry for missing
+    work, then the retry budget for genuinely missing work whose
     dependencies are satisfied.
     """
     policy = _POLICIES_BY_ID[identity.job_id]
     if now < identity.logical_slot:
         return Decision(identity, DecisionStatus.NOT_DUE, "slot has not occurred yet")
-    if now >= identity.logical_slot + policy.window:
-        return Decision(identity, DecisionStatus.MANUAL_REQUIRED, "recovery window expired")
     if evidence.status is EvidenceStatus.COMPLETED:
         return Decision(identity, DecisionStatus.COMPLETED, evidence.detail)
     if evidence.status is EvidenceStatus.RUNNING:
@@ -360,6 +360,8 @@ def classify(  # noqa: PLR0911 - one return per verdict branch is the readable s
     if evidence.status is EvidenceStatus.UNKNOWN:
         return Decision(identity, DecisionStatus.UNKNOWN, evidence.detail)
     # Evidence is MISSING from here.
+    if now >= identity.logical_slot + policy.window:
+        return Decision(identity, DecisionStatus.MANUAL_REQUIRED, "recovery window expired")
     if attempts >= policy.max_attempts:
         return Decision(
             identity,
@@ -436,15 +438,31 @@ class AttemptLedger:
 
     path: Path = field(default_factory=_state_file)
     data: dict[str, dict[str, object]] = field(default_factory=dict)
+    #: True when an existing ledger file could not be read. A missing file is
+    #: a normal first run; a corrupt/unreadable one must not silently reset
+    #: the attempt budget to zero (that would grant unbounded retries).
+    load_failed: bool = False
 
     def load(self) -> None:
-        """Load the ledger file if present; unreadable state reads as empty."""
+        """Load the ledger file if present.
+
+        Missing file reads as empty (first run). Any other read failure sets
+        ``load_failed`` so the executor refuses to spend from an unknown
+        budget instead of assuming zero attempts were spent.
+        """
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except OSError, ValueError:
+        except FileNotFoundError:
             self.data = {}
             return
+        except OSError, ValueError:
+            logger.exception("Reconciliation attempt ledger unreadable: %s", self.path)
+            self.data = {}
+            self.load_failed = True
+            return
         self.data = raw if isinstance(raw, dict) else {}
+        if not isinstance(raw, dict):
+            self.load_failed = True
 
     def save(self) -> None:
         """Persist the ledger, creating the parent directory."""
@@ -531,6 +549,10 @@ def execute_decision(  # noqa: PLR0911, PLR0913 - keyword-only collaborators; on
     runner = runners.get(identity.job_id)
     if runner is None:
         return ExecutionOutcome(identity, ran=False, result="manual_required", detail="no runner registered")
+    if ledger.load_failed:
+        return ExecutionOutcome(
+            identity, ran=False, result="manual_required", detail="attempt ledger unreadable; budget unknown"
+        )
 
     # The probe serializes only the check-and-record segment. It is released
     # *before* the runner runs: the runner acquires the tier lock internally,
@@ -539,6 +561,10 @@ def execute_decision(  # noqa: PLR0911, PLR0913 - keyword-only collaborators; on
     # self-inflicted lock timeout.
     probe: AbstractContextManager[object] = lock_probe(policy.tier) if lock_probe is not None else _null_probe()
     with probe:
+        # Re-read before judging: the provider's snapshot may predate a
+        # completion recorded moments ago by the normal scheduled run.
+        if isinstance(evidence_provider, RegistryEvidenceProvider):
+            evidence_provider.refresh()
         fresh = evidence_provider.evidence_for(identity, policy)
         if fresh.status is EvidenceStatus.COMPLETED:
             return ExecutionOutcome(identity, ran=False, result="already_completed", detail=fresh.detail)
@@ -548,9 +574,25 @@ def execute_decision(  # noqa: PLR0911, PLR0913 - keyword-only collaborators; on
             return ExecutionOutcome(identity, ran=False, result="unknown_evidence", detail=fresh.detail)
         ledger.record_attempt(identity.key, result="started", now=now)
 
+    return _run_and_record_outcome(identity, policy, runner, evidence_provider, ledger)
+
+
+def _run_and_record_outcome(
+    identity: ExecutionIdentity,
+    policy: JobPolicy,
+    runner: Callable[[], object],
+    evidence_provider: EvidenceProvider,
+    ledger: AttemptLedger,
+) -> ExecutionOutcome:
+    """Run the job once and settle its outcome into ledger + metrics.
+
+    Any runner exception spends exactly the one attempt already recorded by
+    the caller; success is proven only by a completed evidence re-read.
+    """
     try:
         runner()
-    except SCHEDULER_JOB_EXCEPTIONS as exc:
+    except Exception as exc:
+        logger.exception("Recovery runner for %s failed; attempt spent", identity.key)
         ledger.set_result(identity.key, result="failed")
         KBO_RECOVERY_ATTEMPTS_TOTAL.labels(job_id=identity.job_id, result="failed").inc()
         return ExecutionOutcome(identity, ran=True, result="failed", detail=str(exc))
@@ -648,6 +690,11 @@ def run_shadow_observation(
     current = now or datetime.now(KST)
     ledger = AttemptLedger()
     ledger.load()
+    if ledger.load_failed:
+        logger.warning(
+            "Reconciliation attempt ledger unreadable (%s); attempts unknown, executor will refuse to run",
+            ledger.path,
+        )
     provider = RegistryEvidenceProvider(_registry_summary(), ledger.completed_keys())
     decisions = plan(now=current, evidence_provider=provider, attempts=ledger.attempts_map())
 
@@ -655,6 +702,10 @@ def run_shadow_observation(
     for policy in MANDATORY_POLICIES:
         count = sum(1 for d in missing if d.identity.job_id == policy.job_id)
         KBO_RECONCILIATION_MISSING_MANDATORY.labels(job_id=policy.job_id).set(float(count))
+        unknown_count = sum(
+            1 for d in decisions if d.identity.job_id == policy.job_id and d.status is DecisionStatus.UNKNOWN
+        )
+        KBO_RECONCILIATION_UNKNOWN_MANDATORY.labels(job_id=policy.job_id).set(float(unknown_count))
     if missing:
         oldest = min(d.identity.logical_slot for d in missing)
         KBO_RECONCILIATION_OLDEST_MISSING_AGE_SECONDS.set((current - oldest).total_seconds())

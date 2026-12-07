@@ -102,7 +102,9 @@ class TestPlannerEvidenceRules:
         provider = RegistryEvidenceProvider({})
         identity = _identity("crawl_daily_games")
         decisions = plan(now=NOW, evidence_provider=provider, attempts={identity.key: 2})
-        decision = next(d for d in decisions if d.identity.job_id == "crawl_daily_games")
+        decision = next(
+            d for d in decisions if d.identity.job_id == "crawl_daily_games" and d.identity.logical_slot.date() == TODAY
+        )
         assert decision.status is DecisionStatus.RETRY_EXHAUSTED
 
     def test_not_due_before_slot(self) -> None:
@@ -269,3 +271,189 @@ class TestShadowModes:
         ledger.load()
         assert ledger.attempts_for(_identity("crawl_daily_games").key) == 1
         assert ledger.completed_keys() == {_identity("crawl_daily_games").key}
+
+
+class TestSch031Findings:
+    """Independent-verification fixes: corrupt ledger, expired surfacing, refresh, isolation."""
+
+    def test_corrupt_ledger_blocks_execution_and_preserves_file(self, tmp_path) -> None:
+        path = tmp_path / "ledger.json"
+        path.write_text("{not json", encoding="utf-8")
+        ledger = AttemptLedger(path=path)
+        ledger.load()
+        assert ledger.load_failed is True
+
+        called: list[bool] = []
+        decision = Decision(_identity("crawl_daily_games"), DecisionStatus.RETRY_ELIGIBLE, "test")
+        outcome = execute_decision(
+            decision,
+            runners={"crawl_daily_games": lambda: called.append(True)},
+            evidence_provider=RegistryEvidenceProvider({}),
+            ledger=ledger,
+            now=NOW,
+        )
+
+        assert outcome.result == "manual_required"
+        assert called == []
+        assert path.read_text(encoding="utf-8") == "{not json"
+
+    def test_missing_ledger_file_is_not_a_failure(self, tmp_path) -> None:
+        ledger = AttemptLedger(path=tmp_path / "absent.json")
+        ledger.load()
+        assert ledger.load_failed is False
+        assert ledger.attempts_for("anything") == 0
+
+    def test_expired_identity_surfaces_as_manual_required(self) -> None:
+        provider = RegistryEvidenceProvider({})
+        later = datetime(2026, 12, 8, 7, 5, tzinfo=KST)
+        decisions = plan(now=later, evidence_provider=provider)
+        # The 2026-12-07 00:00 slot expired at 2026-12-08 00:00 but stays
+        # visible inside the grace window instead of silently vanishing.
+        expired = [d for d in decisions if d.status is DecisionStatus.MANUAL_REQUIRED]
+        assert expired
+        assert all(d.identity.logical_slot.date() == date(2026, 12, 7) for d in expired)
+
+    def test_late_completion_beats_expiry(self) -> None:
+        from src.scheduler.reconciliation import ExecutionIdentity, MANDATORY_POLICIES
+
+        policy = next(p for p in MANDATORY_POLICIES if p.job_id == "crawl_daily_games")
+        identity = ExecutionIdentity(
+            job_id="crawl_daily_games",
+            business_date=date(2026, 12, 6),
+            logical_slot=policy.slot_datetime(date(2026, 12, 7)),
+        )
+        decision = classify(
+            identity,
+            Evidence(EvidenceStatus.COMPLETED, "late but done"),
+            now=datetime(2026, 12, 8, 7, 5, tzinfo=KST),
+        )
+        assert decision.status is DecisionStatus.COMPLETED
+
+    def test_recheck_refreshes_registry_snapshot(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A completion recorded after planning must be seen at re-check time."""
+        fresh_summary = _summary(crawl_daily_games=("success", TODAY.isoformat()))
+        monkeypatch.setattr(reconciliation, "_registry_summary", lambda: fresh_summary)
+        provider = RegistryEvidenceProvider({})  # stale: planned as missing
+        called: list[bool] = []
+        decision = Decision(_identity("crawl_daily_games"), DecisionStatus.RETRY_ELIGIBLE, "test")
+        outcome = execute_decision(
+            decision,
+            runners={"crawl_daily_games": lambda: called.append(True)},
+            evidence_provider=provider,
+            ledger=AttemptLedger(path=tmp_path / "ledger.json"),
+            now=NOW,
+        )
+        assert outcome.result == "already_completed"
+        assert called == []
+
+    def test_unexpected_runner_exception_spends_one_attempt(self, tmp_path) -> None:
+        def boom() -> None:
+            raise AttributeError("programmer error, not a scheduler exception")
+
+        ledger = AttemptLedger(path=tmp_path / "ledger.json")
+        decision = Decision(_identity("crawl_daily_games"), DecisionStatus.RETRY_ELIGIBLE, "test")
+        outcome = execute_decision(
+            decision,
+            runners={"crawl_daily_games": boom},
+            evidence_provider=_StubProvider([EvidenceStatus.MISSING]),
+            ledger=ledger,
+            now=NOW,
+        )
+        assert outcome.result == "failed"
+        assert ledger.attempts_for(decision.identity.key) == 1
+
+    def test_observe_performs_no_database_reachability_probe(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+        """OBSERVE judges from in-memory registry + ledger file only."""
+        from src.scheduler import locks
+
+        def _boom(**_kw: object) -> bool:
+            raise AssertionError("database_reachable must not be called in observe mode")
+
+        monkeypatch.setattr(locks, "database_reachable", _boom)
+        monkeypatch.setenv("RECONCILIATION_MODE", "observe")
+        monkeypatch.setenv("RECONCILIATION_STATE_FILE", str(tmp_path / "ledger.json"))
+        monkeypatch.setattr(reconciliation, "_registry_summary", dict)
+
+        decisions = run_shadow_observation(now=NOW)
+        assert decisions  # judged from memory, no DB touch
+
+
+class TestProcessKillDuringRecovery:
+    def test_attempt_is_spent_when_runner_is_killed(self, tmp_path) -> None:
+        """os._exit inside the runner: the pre-recorded attempt survives."""
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        ledger_path = tmp_path / "ledger.json"
+        repo_root = Path(__file__).resolve().parents[2]
+        code = (
+            "import os\n"
+            "from datetime import datetime\n"
+            "from src.scheduler.config import KST\n"
+            "from src.scheduler.reconciliation import (\n"
+            "    AttemptLedger, Decision, DecisionStatus, Evidence, EvidenceStatus,\n"
+            "    candidate_identities, execute_decision,\n"
+            ")\n"
+            "now = datetime(2026, 12, 7, 7, 5, tzinfo=KST)\n"
+            "identity = next(i for i in candidate_identities(now) if i.job_id == 'crawl_daily_games' and i.logical_slot.date().isoformat() == '2026-12-07')\n"
+            "class P:\n"
+            "    def evidence_for(self, _i, _p):\n"
+            "        return Evidence(EvidenceStatus.MISSING, 'stub')\n"
+            "def boom():\n"
+            "    os._exit(9)\n"
+            f"ledger = AttemptLedger(path=__import__('pathlib').Path({str(ledger_path)!r}))\n"
+            "execute_decision(Decision(identity, DecisionStatus.RETRY_ELIGIBLE, 'test'),\n"
+            "    runners={'crawl_daily_games': boom}, evidence_provider=P(), ledger=ledger, now=now)\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert proc.returncode == 9
+
+        ledger = AttemptLedger(path=ledger_path)
+        ledger.load()
+        assert ledger.load_failed is False
+        assert ledger.attempts_for(f"crawl_daily_games|{YESTERDAY.isoformat()}|{TODAY.isoformat()}") == 1
+        assert ledger.completed_keys() == set()
+
+
+class TestMetricsExposition:
+    def test_phase3_and_lock_wait_metrics_expose_with_low_cardinality(self) -> None:
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parents[2]
+        code = (
+            "from prometheus_client import REGISTRY\n"
+            "from src.utils.metrics import KBO_SCHEDULER_LOCK_WAIT_SECONDS\n"
+            "import src.scheduler.reconciliation  # noqa: F401\n"
+            "KBO_SCHEDULER_LOCK_WAIT_SECONDS.labels(lock='maintenance').observe(0.25)\n"
+            "fams = {m.name: m.type for m in REGISTRY.collect()}\n"
+            "import json; print(json.dumps({k: fams[k] for k in sorted(fams) if 'reconcil' in k or 'lock_wait' in k or 'recovery' in k}))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        import json
+
+        families = json.loads(proc.stdout.strip().splitlines()[-1])
+        # prometheus_client strips the _total suffix from counter family names.
+        assert families["kbo_reconciliation_runs"] == "counter"
+        assert families["kbo_reconciliation_missing_mandatory"] == "gauge"
+        assert families["kbo_reconciliation_unknown_mandatory"] == "gauge"
+        assert families["kbo_reconciliation_oldest_missing_age_seconds"] == "gauge"
+        assert families["kbo_recovery_attempts"] == "counter"
+        assert families["kbo_scheduler_lock_wait_seconds"] == "histogram"
