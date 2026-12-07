@@ -392,6 +392,7 @@ class TestPhase106FLockSkipMonitoring:
                 monkeypatch.setattr(
                     f"{mod_name}._LAST_LOCK_SKIP", {("crawl_p1p2_data", "sqlite_writer"): 0.0}, raising=False
                 )
+                monkeypatch.setattr(f"{mod_name}._LOCK_SKIP_STREAKS", {}, raising=False)
         monkeypatch.setattr("src.notifications.bridge.apply_incidents", mock_apply, raising=False)
 
         lock_skip_monitor_job()
@@ -424,6 +425,7 @@ class TestPhase106FLockSkipMonitoring:
                 monkeypatch.setattr(
                     f"{mod_name}._LAST_LOCK_SKIP", {("crawl_daily_games", "sqlite_writer"): 0.0}, raising=False
                 )
+                monkeypatch.setattr(f"{mod_name}._LOCK_SKIP_STREAKS", {}, raising=False)
         monkeypatch.setattr("src.notifications.bridge.apply_incidents", mock_apply, raising=False)
 
         lock_skip_monitor_job()

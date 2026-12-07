@@ -164,6 +164,7 @@ def test_lock_skip_monitor_alerts_when_threshold_exceeded(monkeypatch) -> None:
     mock_counter.collect.return_value = [metric]
     monkeypatch.setattr(scheduler, "KBO_SCHEDULER_LOCK_SKIP_TOTAL", mock_counter)
     monkeypatch.setattr(scheduler, "_LAST_LOCK_SKIP", {})
+    monkeypatch.setattr(scheduler, "_LOCK_SKIP_STREAKS", {}, raising=False)
     monkeypatch.setattr(scheduler, "LOCK_SKIP_ALERT_THRESHOLD", 5.0)
 
     with patch("src.notifications.bridge.apply_incidents") as apply:
@@ -190,6 +191,7 @@ def test_lock_skip_monitor_no_alert_below_threshold(monkeypatch) -> None:
     mock_counter.collect.return_value = [metric]
     monkeypatch.setattr(scheduler, "KBO_SCHEDULER_LOCK_SKIP_TOTAL", mock_counter)
     monkeypatch.setattr(scheduler, "_LAST_LOCK_SKIP", {})
+    monkeypatch.setattr(scheduler, "_LOCK_SKIP_STREAKS", {}, raising=False)
     monkeypatch.setattr(scheduler, "LOCK_SKIP_ALERT_THRESHOLD", 5.0)
 
     with patch("src.notifications.bridge.apply_incidents") as apply:
@@ -214,6 +216,7 @@ def test_lock_skip_monitor_ignores_counter_created_sample(monkeypatch) -> None:
     mock_counter.collect.return_value = [metric]
     monkeypatch.setattr(scheduler, "KBO_SCHEDULER_LOCK_SKIP_TOTAL", mock_counter)
     monkeypatch.setattr(scheduler, "_LAST_LOCK_SKIP", {})
+    monkeypatch.setattr(scheduler, "_LOCK_SKIP_STREAKS", {}, raising=False)
     monkeypatch.setattr(scheduler, "LOCK_SKIP_ALERT_THRESHOLD", 5.0)
 
     with patch("src.notifications.bridge.apply_incidents") as apply:

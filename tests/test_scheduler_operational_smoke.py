@@ -75,6 +75,7 @@ def test_lock_skip_monitor_handles_counter_reset(monkeypatch) -> None:
     counter.collect.return_value = [SimpleNamespace(samples=[sample])]
     monkeypatch.setattr(scheduler, "KBO_SCHEDULER_LOCK_SKIP_TOTAL", counter)
     monkeypatch.setattr(scheduler, "_LAST_LOCK_SKIP", {key: 10.0})
+    monkeypatch.setattr(scheduler, "_LOCK_SKIP_STREAKS", {}, raising=False)
     monkeypatch.setattr(scheduler, "LOCK_SKIP_ALERT_THRESHOLD", 5.0)
 
     with patch("src.notifications.bridge.apply_incidents") as apply:

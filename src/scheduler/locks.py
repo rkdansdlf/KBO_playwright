@@ -11,11 +11,16 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Any, Protocol, overload
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Mapping
+
+    from src.notifications.alert_dto import AlertEvent
+
+from prometheus_client import Histogram
 
 from src.db.engine import Engine, database_reachable
 from src.scheduler.config import (
@@ -48,6 +53,87 @@ _LAST_LOCK_SKIP: dict[tuple[str, str], float] = {}
 
 #: Namespace for lock-contention incidents, used to reconcile on recovery.
 LOCK_SKIP_KEY_PREFIX = "scheduler:lock_skip:"
+
+#: Consecutive monitor intervals (15 min each) with at least one skip for the
+#: same (job, lock) before the streak rule fires. The per-interval threshold
+#: (``LOCK_SKIP_ALERT_THRESHOLD``, default 5) is unreachable for jobs that
+#: tick hourly or slower — at most one skip per interval exists to count —
+#: so a job skipping every single run forever never alerted. Three intervals
+#: is 45 minutes of continuous skipping: long enough to outlast a normal
+#: nightly-chain neighbour, short enough to catch a stuck tier lock.
+LOCK_SKIP_STREAK_ALERT_INTERVALS = int(os.getenv("LOCK_SKIP_STREAK_ALERT_INTERVALS", "3"))
+
+#: Consecutive-interval skip counts, keyed by (job_id, lock).
+_LOCK_SKIP_STREAKS: dict[tuple[str, str], int] = {}
+
+#: Namespace for long-hold incidents, reconciled separately from skips.
+LOCK_HOLD_KEY_PREFIX = "scheduler:lock_hold:"
+
+#: Seconds a tier lock may be held before the monitor opens an incident.
+#: Basis: nightly-chain slots are spaced 10-30 minutes apart and a job that
+#: cannot take the tier lock within 60s is skipped, not queued -- so any hold
+#: beyond ~30 minutes necessarily collides with at least two downstream
+#: slots. The 2026-12-06 backup incident held MAINTENANCE_LOCK for 96m46s.
+LOCK_HOLD_ALERT_SECONDS = float(os.getenv("LOCK_HOLD_ALERT_SECONDS", "1800"))
+
+#: Seconds spent holding a tier lock, observed on release. Companion to the
+#: wait histogram in ``src.utils.metrics``: wait answers "how long to get
+#: in", this answers "how long did you keep everyone else out". Labels are
+#: lock names only, never job_id (the skip counter owns that axis).
+KBO_SCHEDULER_LOCK_HOLD_SECONDS = Histogram(
+    "kbo_scheduler_lock_hold_seconds",
+    "Seconds a scheduler tier lock was held (observed on release)",
+    ["lock"],
+    buckets=(1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0, 1800.0, 3600.0, 7200.0, float("inf")),
+)
+
+
+@dataclass(frozen=True)
+class _LockHolder:
+    """One in-flight tier-lock acquisition."""
+
+    lock: str
+    job_id: str
+    acquired_monotonic: float
+
+
+_LOCK_HOLDERS: dict[str, _LockHolder] = {}
+_LOCK_HOLDERS_MUTEX = threading.Lock()
+
+
+def _register_lock_holder(lock_name: str, job_id: str, acquired_at: float) -> None:
+    """Record the current holder of a tier lock."""
+    with _LOCK_HOLDERS_MUTEX:
+        _LOCK_HOLDERS[lock_name] = _LockHolder(lock=lock_name, job_id=job_id, acquired_monotonic=acquired_at)
+
+
+def _unregister_lock_holder(lock_name: str, acquired_at: float) -> None:
+    """Remove a holder entry when it still describes this acquisition."""
+    with _LOCK_HOLDERS_MUTEX:
+        current = _LOCK_HOLDERS.get(lock_name)
+        if current is not None and current.acquired_monotonic == acquired_at:
+            del _LOCK_HOLDERS[lock_name]
+
+
+def lock_holder_snapshot(*, now: float | None = None) -> list[dict[str, Any]]:
+    """Return current tier-lock holders with their ages in seconds.
+
+    ``now`` defaults to ``time.monotonic()``; tests pass an explicit value
+    (or insert a holder with an old ``acquired_monotonic``) for a
+    deterministic age without sleeping.
+    """
+    current = time.monotonic() if now is None else now
+    with _LOCK_HOLDERS_MUTEX:
+        holders = list(_LOCK_HOLDERS.values())
+    return [
+        {
+            "lock": holder.lock,
+            "job_id": holder.job_id,
+            "age_seconds": current - holder.acquired_monotonic,
+        }
+        for holder in holders
+    ]
+
 
 #: How long a failed reachability probe is trusted before the next job re-checks.
 #: Long enough that a dead database is discovered once per window rather than
@@ -404,6 +490,7 @@ def _scheduler_job_lock(
     *,
     lock_timeout: float | None = None,
     sqlite_timeout: float | None = None,
+    job_id: str = "unknown",
 ) -> Iterator[None]:
     """Acquire tier lock, and on SQLite additionally acquire the writer lock.
 
@@ -424,13 +511,14 @@ def _scheduler_job_lock(
         acquired = tier_lock.acquire(blocking=True, timeout=timeout)
     except LockAcquisitionError:
         acquired = False
+    lock_name = getattr(tier_lock, "name", "tier")
+    acquired_at = time.monotonic()
     if acquired:
         # Successful waits only (see KBO_SCHEDULER_LOCK_WAIT_SECONDS). A metric
         # failure must never fail the lock acquisition it observes.
         with contextlib.suppress(AttributeError, RuntimeError, TypeError, ValueError):
-            KBO_SCHEDULER_LOCK_WAIT_SECONDS.labels(lock=getattr(tier_lock, "name", "tier")).observe(
-                time.monotonic() - acquire_started
-            )
+            KBO_SCHEDULER_LOCK_WAIT_SECONDS.labels(lock=lock_name).observe(acquired_at - acquire_started)
+        _register_lock_holder(lock_name, job_id, acquired_at)
     if not acquired:
         logger.warning(
             "[%s] Could not acquire tier lock within %ss; skipping job",
@@ -453,7 +541,122 @@ def _scheduler_job_lock(
                 raise _LockSkipped(LOCK_SKIP_SQLITE_WRITER)
             yield
     finally:
+        _unregister_lock_holder(lock_name, acquired_at)
+        with contextlib.suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            KBO_SCHEDULER_LOCK_HOLD_SECONDS.labels(lock=lock_name).observe(time.monotonic() - acquired_at)
         tier_lock.release()
+
+
+class _MetricSample(Protocol):
+    """One labelled sample from a Prometheus counter family."""
+
+    name: str
+    labels: Mapping[str, str]
+    value: float
+
+
+class _MetricFamily(Protocol):
+    """A Prometheus metric family carrying labelled samples."""
+
+    samples: Iterable[_MetricSample]
+
+
+def _collect_skip_events(
+    metrics: Iterable[_MetricFamily],
+    last_skips: dict[tuple[str, str], float],
+    streaks: dict[tuple[str, str], int],
+    threshold: float,
+    streak_intervals: int,
+) -> list[AlertEvent]:
+    """Build skip incidents from one counter snapshot, updating streak state.
+
+    Two rules per (job, lock) key: the per-interval threshold, and a streak
+    rule for jobs that tick slower than the monitor interval (they can only
+    ever skip once per interval, so the threshold is unreachable for them).
+    """
+    from src.notifications.alert_dto import AlertEvent, AlertSeverity, AlertSource
+
+    events: list[AlertEvent] = []
+    emitted: set[tuple[str, str]] = set()
+    for metric in metrics:
+        for sample in metric.samples:
+            if sample.name != "kbo_scheduler_lock_skip_total":
+                continue
+            job_id = sample.labels.get("job_id", "unknown")
+            lock_name = sample.labels.get("lock", "unknown")
+            key = (job_id, lock_name)
+            delta = sample.value - last_skips.get(key, 0.0)
+            last_skips[key] = sample.value
+            streaks[key] = streaks.get(key, 0) + 1 if delta >= 1 else 0
+            streak = streaks[key]
+            if key in emitted or not (delta >= threshold or (delta >= 1 and streak >= streak_intervals)):
+                continue
+            emitted.add(key)
+            logger.warning(
+                "[LockSkipAlert] High lock contention: job=%s lock=%s skips_in_interval=%d (threshold=%d, streak=%d)",
+                job_id,
+                lock_name,
+                int(delta),
+                threshold,
+                streak,
+            )
+            events.append(
+                AlertEvent(
+                    source=AlertSource.SCHEDULER,
+                    component=f"lock:{lock_name}",
+                    severity=AlertSeverity.WARNING,
+                    title=f"스케줄러 락 경합: {job_id}",
+                    message=(
+                        f"{int(delta)}회 스킵 (lock={lock_name}, threshold={threshold}, consecutive_intervals={streak})"
+                    ),
+                    incident_key=f"{LOCK_SKIP_KEY_PREFIX}{job_id}:{lock_name}",
+                    metadata={
+                        "job_id": job_id,
+                        "lock": lock_name,
+                        "skips_in_interval": int(delta),
+                        "threshold": threshold,
+                        "consecutive_intervals": streak,
+                    },
+                ),
+            )
+    return events
+
+
+def _collect_hold_events(hold_threshold: float) -> list[AlertEvent]:
+    """Build long-hold incidents from the current lock holder registry."""
+    from src.notifications.alert_dto import AlertEvent, AlertSeverity, AlertSource
+
+    events: list[AlertEvent] = []
+    for holder in lock_holder_snapshot():
+        age = float(holder["age_seconds"])
+        if age < hold_threshold:
+            continue
+        held_lock = str(holder["lock"])
+        held_job = str(holder["job_id"])
+        logger.warning(
+            "[LockHoldAlert] Tier lock held too long: lock=%s job=%s held_seconds=%d (threshold=%d)",
+            held_lock,
+            held_job,
+            int(age),
+            int(hold_threshold),
+        )
+        events.append(
+            AlertEvent(
+                source=AlertSource.SCHEDULER,
+                component=f"lock:{held_lock}",
+                severity=AlertSeverity.WARNING,
+                title=f"스케줄러 락 장시간 점유: {held_lock}",
+                message=f"{int(age)}초 점유 중 (job={held_job}, threshold={int(hold_threshold)}초)",
+                incident_key=f"{LOCK_HOLD_KEY_PREFIX}{held_lock}",
+                metadata={
+                    "lock": held_lock,
+                    "job_id": held_job,
+                    "held_seconds": int(age),
+                    "threshold": int(hold_threshold),
+                },
+            ),
+        )
+    return events
 
 
 def lock_skip_monitor_job() -> None:
@@ -461,8 +664,17 @@ def lock_skip_monitor_job() -> None:
     logger.info("=== Checking Scheduler Lock Skip Rate ===")
     mod = sys.modules.get("scripts.scheduler") or sys.modules.get("src.scheduler")
     last_skips = getattr(mod, "_LAST_LOCK_SKIP", _LAST_LOCK_SKIP) if mod else _LAST_LOCK_SKIP
+    streaks = getattr(mod, "_LOCK_SKIP_STREAKS", _LOCK_SKIP_STREAKS) if mod else _LOCK_SKIP_STREAKS
     threshold = (
         getattr(mod, "LOCK_SKIP_ALERT_THRESHOLD", LOCK_SKIP_ALERT_THRESHOLD) if mod else LOCK_SKIP_ALERT_THRESHOLD
+    )
+    hold_threshold = (
+        getattr(mod, "LOCK_HOLD_ALERT_SECONDS", LOCK_HOLD_ALERT_SECONDS) if mod else LOCK_HOLD_ALERT_SECONDS
+    )
+    streak_intervals = (
+        getattr(mod, "LOCK_SKIP_STREAK_ALERT_INTERVALS", LOCK_SKIP_STREAK_ALERT_INTERVALS)
+        if mod
+        else LOCK_SKIP_STREAK_ALERT_INTERVALS
     )
     counter = (
         getattr(mod, "KBO_SCHEDULER_LOCK_SKIP_TOTAL", KBO_SCHEDULER_LOCK_SKIP_TOTAL)
@@ -479,52 +691,20 @@ def lock_skip_monitor_job() -> None:
         if not metrics:
             return
 
-        from src.notifications.alert_dto import AlertEvent, AlertSeverity, AlertSource
         from src.notifications.bridge import apply_incidents
 
-        events: list[AlertEvent] = []
-        for metric in metrics:
-            for sample in getattr(metric, "samples", []):
-                if sample.name != "kbo_scheduler_lock_skip_total":
-                    continue
-                job_id = sample.labels.get("job_id", "unknown")
-                lock_name = sample.labels.get("lock", "unknown")
-                key = (job_id, lock_name)
-                current_value = sample.value
-                prev_value = last_skips.get(key, 0.0)
-                delta = current_value - prev_value
-                last_skips[key] = current_value
-                if delta >= threshold:
-                    logger.warning(
-                        "[LockSkipAlert] High lock contention: job=%s lock=%s skips_in_interval=%d (threshold=%d)",
-                        job_id,
-                        lock_name,
-                        int(delta),
-                        threshold,
-                    )
-                    events.append(
-                        AlertEvent(
-                            source=AlertSource.SCHEDULER,
-                            component=f"lock:{lock_name}",
-                            severity=AlertSeverity.WARNING,
-                            title=f"스케줄러 락 경합: {job_id}",
-                            message=f"{int(delta)}회 스킵 (lock={lock_name}, threshold={threshold})",
-                            incident_key=f"{LOCK_SKIP_KEY_PREFIX}{job_id}:{lock_name}",
-                            metadata={
-                                "job_id": job_id,
-                                "lock": lock_name,
-                                "skips_in_interval": int(delta),
-                                "threshold": threshold,
-                            },
-                        ),
-                    )
+        events = _collect_skip_events(metrics, last_skips, streaks, threshold, streak_intervals)
+        hold_events = _collect_hold_events(hold_threshold)
 
-        # Reconcile only within the lock-skip namespace; a run with no
-        # over-threshold keys recovers the previous ones.
+        # Reconcile within each namespace separately. Hold incidents apply
+        # first so the long-standing skip-namespace call stays the last one.
+        apply_incidents(hold_events, reconcile_prefix=LOCK_HOLD_KEY_PREFIX)
         apply_incidents(events, reconcile_prefix=LOCK_SKIP_KEY_PREFIX)
         if events:
             logger.warning("[LockSkipAlert] Opened/renewed %d lock-skip incident(s)", len(events))
-        else:
+        if hold_events:
+            logger.warning("[LockHoldAlert] Opened/renewed %d lock-hold incident(s)", len(hold_events))
+        if not events and not hold_events:
             logger.info("=== Lock Skip Rate Check Passed (no excessive skips) ===")
     except ALERT_EXCEPTIONS:
         logger.exception("Error during lock skip monitor check")

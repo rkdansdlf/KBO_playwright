@@ -665,13 +665,13 @@ def backup_db_job() -> None:
         # Sequential, not nested: _scheduler_job_lock also takes the SQLite
         # writer lock, and ProcessLock is not re-entrant for the holding
         # thread, so nesting would self-skip on SQLite deployments.
-        with _scheduler_job_lock(MAINTENANCE_LOCK):
+        with _scheduler_job_lock(MAINTENANCE_LOCK, job_id="backup_db_weekly"):
             snapshot = create_backup_snapshot()
         if snapshot is None:
             logger.warning("=== Weekly SQLite Backup Failed (snapshot) ===")
             return
         try:
-            with _scheduler_job_lock(BACKUP_LOCK):
+            with _scheduler_job_lock(BACKUP_LOCK, job_id="backup_db_weekly"):
                 result = finish_backup_snapshot(snapshot)
         except _LockSkipped:
             discard_backup_snapshot(snapshot)
