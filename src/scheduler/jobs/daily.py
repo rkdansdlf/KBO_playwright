@@ -1128,6 +1128,18 @@ def rag_vector_backfill_job() -> None:
 
 def lock_health_check_job() -> None:
     """Post-run lock-health verification for the 06:45 P1/P2 job."""
+    # Phase 3 reconciliation shadow observation rides this existing daily
+    # tick instead of registering a new schedule. Default mode is disabled,
+    # in which case this is a no-op and the job behaves exactly as before.
+    # The hook runs before the dependency gate below so a skipped P1/P2 does
+    # not also blind the missed-execution check that exists for that case.
+    try:
+        from src.scheduler.reconciliation import run_shadow_observation
+
+        run_shadow_observation()
+    except Exception:  # shadow observation must never break the host job
+        logger.exception("Reconciliation shadow observation failed; lock health check continues")
+
     _register_job("lock_health_check_job", dependencies=["crawl_p1p2_data_job"])
 
     can_run, reason = _can_run_job("lock_health_check_job")

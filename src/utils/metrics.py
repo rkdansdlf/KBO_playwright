@@ -85,6 +85,29 @@ KBO_SCHEDULER_LOCK_SKIP_TOTAL = Counter(
     ["job_id", "lock"],  # lock: sqlite_writer | live_refresh
 )
 
+#: Reconciliation (Phase 3): missed-execution identification and recovery.
+#: Labels are job_id / mode / result only -- never business_date or run_id,
+#: which would explode cardinality by one series per day forever.
+KBO_RECONCILIATION_RUNS_TOTAL = Counter(
+    "kbo_reconciliation_runs_total",
+    "Reconciliation passes by mode and outcome",
+    ["mode", "result"],
+)
+KBO_RECONCILIATION_MISSING_MANDATORY = Gauge(
+    "kbo_reconciliation_missing_mandatory",
+    "Mandatory date-scoped jobs currently missing completion evidence",
+    ["job_id"],
+)
+KBO_RECONCILIATION_OLDEST_MISSING_AGE_SECONDS = Gauge(
+    "kbo_reconciliation_oldest_missing_age_seconds",
+    "Age in seconds of the oldest currently-missing mandatory identity",
+)
+KBO_RECOVERY_ATTEMPTS_TOTAL = Counter(
+    "kbo_recovery_attempts_total",
+    "Automatic recovery executions by job and outcome",
+    ["job_id", "result"],
+)
+
 #: Seconds spent acquiring a tier lock, per lock tier. Observed only on
 #: successful acquisition -- a timed-out acquisition is already counted by
 #: ``KBO_SCHEDULER_LOCK_SKIP_TOTAL``, and observing the full timeout here
