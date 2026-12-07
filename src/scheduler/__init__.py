@@ -11,6 +11,7 @@ from src.scheduler.config import (
     ALERT_EXCEPTIONS,
     FALSE_ENV_VALUES,
     KST,
+    LOCK_HOLD_ALERT_SECONDS,
     LOCK_SKIP_ALERT_THRESHOLD,
     PROJECT_ROOT,
     SCHEDULER_JOB_EXCEPTIONS,
@@ -97,6 +98,7 @@ from src.scheduler.jobs import (
 )
 from src.scheduler.lock_manager import SchedulerLockManager
 from src.scheduler.locks import (
+    _ACTIVE_LOCK_HOLDS,
     _LAST_LOCK_SKIP,
     _SCHEDULER_PID_FILE,
     DAILY_LOCK,
@@ -132,12 +134,14 @@ __all__ = [
     "FALSE_ENV_VALUES",
     "KST",
     "LIVE_LOCK",
+    "LOCK_HOLD_ALERT_SECONDS",
     "LOCK_SKIP_ALERT_THRESHOLD",
     "MAINTENANCE_LOCK",
     "PROJECT_ROOT",
     "SCHEDULER_JOB_EXCEPTIONS",
     "SQLITE_WRITE_LOCK",
     "SQLITE_WRITE_LOCK_TIMEOUT_SECONDS",
+    "_ACTIVE_LOCK_HOLDS",
     "_LAST_LOCK_SKIP",
     "_SCHEDULER_PID_FILE",
     "_SCHEDULER_REF",

@@ -1,0 +1,236 @@
+# Isolated Phase 7 Staging & Recovery Verification Stack
+#
+# Purpose:
+#   Provide a self-contained, loopback-bound PostgreSQL 16 + pgvector + Redis +
+#   Browserless + Backend + AI + Frontend staging topology completely isolated
+#   from `bega_prod` and `kbo_rag`.
+#
+# Guardrails:
+#   - Every external image is pinned to a digest recorded in Docs/references/COMPOSE_IMAGE_LOCK.md.
+#   - Every published port binds `${BEGA_STAGING_BIND_ADDR:-127.0.0.1}` (never 0.0.0.0).
+#   - `ENVIRONMENT` is explicitly `staging` (never `production`).
+#   - Passwords and internal tokens fail closed with `:?`.
+#
+# Usage:
+#   docker compose -f docker-compose.staging.yml --env-file .env.staging up -d
+#   docker compose -f docker-compose.staging.yml --env-file .env.staging --profile apps up -d
+#   docker compose -f docker-compose.staging.yml --env-file .env.staging --profile tools run --rm crawler-runner \
+#     python -m src.cli.kbo config --env staging --strict --json
+
+services:
+  staging-main-db:
+    image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54
+    container_name: bega_staging_main_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${STAGING_MAIN_DB:-bega_staging}
+      POSTGRES_USER: ${STAGING_DB_USER:-bega_staging_user}
+      POSTGRES_PASSWORD: ${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}
+      TZ: Asia/Seoul
+    ports:
+      - "${BEGA_STAGING_BIND_ADDR:-127.0.0.1}:${STAGING_MAIN_DB_PORT:-15432}:5432"
+    volumes:
+      - staging-main-pg-data:/var/lib/postgresql/data
+    networks:
+      - bega-staging-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  staging-rag-db:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    container_name: bega_staging_rag_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${STAGING_RAG_DB:-kbo_rag_staging}
+      POSTGRES_USER: ${STAGING_DB_USER:-bega_staging_user}
+      POSTGRES_PASSWORD: ${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}
+      TZ: Asia/Seoul
+    ports:
+      - "${BEGA_STAGING_BIND_ADDR:-127.0.0.1}:${STAGING_RAG_DB_PORT:-15433}:5432"
+    volumes:
+      - staging-rag-pg-data:/var/lib/postgresql/data
+    networks:
+      - bega-staging-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    container_name: bega_staging_redis
+    restart: unless-stopped
+    ports:
+      - "${BEGA_STAGING_BIND_ADDR:-127.0.0.1}:${STAGING_REDIS_PORT:-16379}:6379"
+    volumes:
+      - staging-redis-data:/data
+    networks:
+      - bega-staging-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  browserless:
+    image: ghcr.io/browserless/chromium:latest@sha256:ae07025606e03c9b263620aaf4d09c52728f71a104ac7d471a68c23dec72c05f
+    container_name: bega_staging_browserless
+    restart: unless-stopped
+    environment:
+      - MAX_CONCURRENT_SESSIONS=5
+      - CONNECTION_TIMEOUT=300000
+      - KEEP_ALIVE=true
+    networks:
+      - bega-staging-net
+
+  crawler-runner:
+    profiles: ["tools"]
+    build:
+      context: .
+    container_name: bega_staging_crawler_runner
+    environment:
+      ENVIRONMENT: staging
+      TZ: Asia/Seoul
+      RUN_INIT_DB: "0"
+      CHOWN_BIND_MOUNTS: "0"
+      SQLITE_STARTUP_GUARD: "0"
+      PLAYWRIGHT_WS_ENDPOINT: ws://browserless:3000/chromium/playwright
+      DATABASE_URL: "postgresql+psycopg://${STAGING_DB_USER:-bega_staging_user}:${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}@staging-main-db:5432/${STAGING_MAIN_DB:-bega_staging}?keepalives=1&keepalives_idle=60&keepalives_interval=10&keepalives_count=5"
+      PGVECTOR_URL: "postgresql+psycopg://${STAGING_DB_USER:-bega_staging_user}:${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}@staging-rag-db:5432/${STAGING_RAG_DB:-kbo_rag_staging}?keepalives=1&keepalives_idle=60&keepalives_interval=10&keepalives_count=5"
+      RAG_DATABASE_URL: "postgresql+psycopg://${STAGING_DB_USER:-bega_staging_user}:${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}@staging-rag-db:5432/${STAGING_RAG_DB:-kbo_rag_staging}?keepalives=1&keepalives_idle=60&keepalives_interval=10&keepalives_count=5"
+    depends_on:
+      staging-main-db:
+        condition: service_healthy
+      staging-rag-db:
+        condition: service_healthy
+      browserless:
+        condition: service_started
+    volumes:
+      - staging-crawler-data:/app/data
+      - staging-crawler-logs:/app/logs
+    networks:
+      - bega-staging-net
+    command: ["python", "-m", "src.cli.kbo", "config", "--env", "staging", "--strict", "--json"]
+
+  backend:
+    profiles: ["apps"]
+    build:
+      context: ${BEGA_BACKEND_CONTEXT:-../KBO_platform/bega_backend/BEGA_PROJECT}
+    container_name: bega_staging_backend
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: local-postgres
+      TZ: Asia/Seoul
+      LOCAL_POSTGRES_PRIMARY_URL: jdbc:postgresql://staging-main-db:5432/${STAGING_MAIN_DB:-bega_staging}
+      LOCAL_POSTGRES_PRIMARY_USERNAME: ${STAGING_DB_USER:-bega_staging_user}
+      LOCAL_POSTGRES_PRIMARY_PASSWORD: ${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}
+      LOCAL_POSTGRES_BASEBALL_URL: jdbc:postgresql://staging-main-db:5432/${STAGING_MAIN_DB:-bega_staging}
+      LOCAL_POSTGRES_BASEBALL_USERNAME: ${STAGING_DB_USER:-bega_staging_user}
+      LOCAL_POSTGRES_BASEBALL_PASSWORD: ${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      LOCAL_AI_SERVICE_URL: http://ai-chatbot:8001
+      LOCAL_AI_INTERNAL_TOKEN: ${STAGING_AI_INTERNAL_TOKEN:?STAGING_AI_INTERNAL_TOKEN must be set in staging env}
+      LOCAL_JWT_SECRET: ${STAGING_JWT_SECRET:?STAGING_JWT_SECRET must be set in staging env}
+      LOCAL_APP_FRONTEND_URL: http://127.0.0.1:${STAGING_FRONTEND_PORT:-13000}
+      LOCAL_APP_BACKEND_URL: http://127.0.0.1:${STAGING_BACKEND_PORT:-18080}
+      LOCAL_ALLOWED_ORIGINS: http://127.0.0.1:${STAGING_FRONTEND_PORT:-13000},http://localhost:${STAGING_FRONTEND_PORT:-13000}
+    ports:
+      - "${BEGA_STAGING_BIND_ADDR:-127.0.0.1}:${STAGING_BACKEND_PORT:-18080}:8080"
+    depends_on:
+      staging-main-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - bega-staging-net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bash",
+          "-c",
+          "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 45s
+
+  ai-chatbot:
+    profiles: ["apps"]
+    build:
+      context: ${BEGA_AI_CONTEXT:-../KBO_platform/bega_AI}
+    container_name: bega_staging_ai
+    restart: unless-stopped
+    environment:
+      APP_ENV: staging
+      TZ: Asia/Seoul
+      RAG_PROFILE: local-postgres
+      RAG_BACKEND: postgres
+      POSTGRES_DB_URL: postgresql://${STAGING_DB_USER:-bega_staging_user}:${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}@staging-rag-db:5432/${STAGING_RAG_DB:-kbo_rag_staging}
+      AI_BASEBALL_DB_URL: postgresql://${STAGING_DB_USER:-bega_staging_user}:${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}@staging-main-db:5432/${STAGING_MAIN_DB:-bega_staging}
+      AI_INGEST_WORKER_ENABLED: "false"
+      AI_DB_SCHEMA_MODE: ${STAGING_AI_DB_SCHEMA_MODE:-managed}
+      AI_INTERNAL_TOKEN: ${STAGING_AI_INTERNAL_TOKEN:?STAGING_AI_INTERNAL_TOKEN must be set in staging env}
+      CORS_ORIGINS: http://127.0.0.1:${STAGING_FRONTEND_PORT:-13000},http://localhost:${STAGING_FRONTEND_PORT:-13000}
+      LLM_PROVIDER: ${STAGING_LLM_PROVIDER:-openrouter}
+      EMBED_PROVIDER: ${STAGING_EMBED_PROVIDER:-openrouter}
+      OPENROUTER_API_KEY: ${STAGING_OPENROUTER_API_KEY:-}
+      GEMINI_API_KEY: ${STAGING_GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${STAGING_OPENAI_API_KEY:-}
+    ports:
+      - "${BEGA_STAGING_BIND_ADDR:-127.0.0.1}:${STAGING_AI_PORT:-18001}:8001"
+    depends_on:
+      staging-main-db:
+        condition: service_healthy
+      staging-rag-db:
+        condition: service_healthy
+    networks:
+      - bega-staging-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8001/ready >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  frontend:
+    profiles: ["apps"]
+    build:
+      context: ${BEGA_FRONTEND_CONTEXT:-../KBO_platform/bega_frontend}
+      args:
+        VITE_API_BASE_URL: /api
+        VITE_SITE_URL: http://127.0.0.1:${STAGING_FRONTEND_PORT:-13000}
+        VITE_KAKAO_MAP_KEY: ${STAGING_KAKAO_MAP_KEY:-}
+    container_name: bega_staging_frontend
+    restart: unless-stopped
+    ports:
+      - "${BEGA_STAGING_BIND_ADDR:-127.0.0.1}:${STAGING_FRONTEND_PORT:-13000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+      ai-chatbot:
+        condition: service_healthy
+    networks:
+      - bega-staging-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+networks:
+  bega-staging-net:
+    driver: bridge
+
+volumes:
+  staging-main-pg-data:
+  staging-rag-pg-data:
+  staging-redis-data:
+  staging-crawler-data:
+  staging-crawler-logs:

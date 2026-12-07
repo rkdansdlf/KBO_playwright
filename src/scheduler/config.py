@@ -62,6 +62,9 @@ SQLITE_WRITE_LOCK_TIMEOUT_SECONDS = 60.0
 # Alert threshold: number of lock-skips per monitor interval that triggers a warning
 LOCK_SKIP_ALERT_THRESHOLD = float(os.getenv("LOCK_SKIP_ALERT_THRESHOLD", "5"))
 
+# Alert threshold: seconds a tier lock may be held continuously before warning
+LOCK_HOLD_ALERT_SECONDS = float(os.getenv("LOCK_HOLD_ALERT_SECONDS", "1800"))
+
 
 def _scheduler_uses_sqlite_database() -> bool:
     database_url = os.getenv("DATABASE_URL", DATABASE_URL)

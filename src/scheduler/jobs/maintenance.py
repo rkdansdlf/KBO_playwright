@@ -18,6 +18,7 @@ from src.scheduler.config import (
     KST,
     SCHEDULER_JOB_EXCEPTIONS,
     _env_int,
+    _scheduler_uses_sqlite_database,
 )
 from src.scheduler.jobs.live import _previous_day_kst
 from src.scheduler.locks import (
@@ -655,6 +656,23 @@ def backup_db_job() -> None:
     hold was movable work the tier never needed to serialize.
     """
     logger.info("=== Starting Weekly SQLite Backup & Integrity Check ===")
+    if not _scheduler_uses_sqlite_database():
+        # PostgreSQL operational deployment: this job backs up only the local
+        # SQLite file, which shares no resource with PostgreSQL maintenance,
+        # retention, or DLQ jobs -- so no tier lock is taken at all and the
+        # monolithic run_backup path runs lock-free.
+        try:
+            from scripts.maintenance.backup_db import run_backup
+
+            result = run_backup()
+        except SCHEDULER_JOB_EXCEPTIONS:
+            logger.exception("Weekly SQLite Backup job failed")
+            return
+        if result:
+            logger.info("=== Weekly SQLite Backup Completed: %s ===", result)
+        else:
+            logger.warning("=== Weekly SQLite Backup Failed ===")
+        return
     try:
         from scripts.maintenance.backup_db import (
             create_backup_snapshot,
