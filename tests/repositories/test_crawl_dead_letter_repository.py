@@ -95,6 +95,61 @@ class TestCreateAndLookup:
         assert found is letter
 
 
+class TestFindOpenForTarget:
+    """One target can hold several non-resolved letters (one per failing run).
+
+    ``find_open_for_target`` promises the most recently updated one; asking for
+    exactly one row instead raised ``MultipleResultsFound`` and crashed the
+    enqueue path for any target with failure history (seen live on
+    ``20261026HTSS0`` with seven ignored letters).
+    """
+
+    def test_returns_most_recent_of_several_open_letters(self, session: Session) -> None:
+        repo = CrawlDeadLetterRepository(session)
+        older = repo.create_dead_letter(_spec(original_run_id="run-old", dlq_id="older-letter"))
+        newer = repo.create_dead_letter(_spec(original_run_id="run-new", dlq_id="newer-letter"))
+        older.status = DlqStatus.IGNORED.value
+        older.updated_at = datetime.now(UTC) - timedelta(days=1)
+        newer.updated_at = datetime.now(UTC)
+        session.commit()
+
+        found = repo.find_open_for_target(
+            crawler="awards",
+            target_type="award_history",
+            target_id="kbo_awards_yagoonara",
+        )
+
+        assert found is not None
+        assert found.dlq_id == "newer-letter"
+
+    def test_resolved_letter_is_not_open(self, session: Session) -> None:
+        repo = CrawlDeadLetterRepository(session)
+        letter = repo.create_dead_letter(_spec())
+        letter.status = DlqStatus.RESOLVED.value
+        session.commit()
+
+        assert (
+            repo.find_open_for_target(
+                crawler="awards",
+                target_type="award_history",
+                target_id="kbo_awards_yagoonara",
+            )
+            is None
+        )
+
+    def test_no_letters_returns_none(self, session: Session) -> None:
+        repo = CrawlDeadLetterRepository(session)
+
+        assert (
+            repo.find_open_for_target(
+                crawler="awards",
+                target_type="award_history",
+                target_id="kbo_awards_yagoonara",
+            )
+            is None
+        )
+
+
 class TestResolvingATruncatedId:
     """``dlq list`` prints twelve characters, so the prefix has to be usable.
 

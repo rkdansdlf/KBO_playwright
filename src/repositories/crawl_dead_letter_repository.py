@@ -191,7 +191,12 @@ class CrawlDeadLetterRepository:
             if target_id is None
             else stmt.where(CrawlDeadLetter.target_id == target_id)
         )
-        return self.session.execute(stmt.order_by(CrawlDeadLetter.updated_at.desc())).scalar_one_or_none()
+        # ``original_run_id`` is part of the uniqueness key, so several
+        # non-resolved letters can exist for one target. Take the most recent
+        # one instead of demanding exactly one row -- ``scalar_one_or_none``
+        # raised MultipleResultsFound for any target with failure history.
+        stmt = stmt.order_by(CrawlDeadLetter.updated_at.desc(), CrawlDeadLetter.id.desc())
+        return self.session.scalars(stmt).first()
 
     def get_pending(self, *, limit: int = 100) -> list[CrawlDeadLetter]:
         """Return pending letters ordered by their next retry time."""
