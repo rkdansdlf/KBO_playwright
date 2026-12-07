@@ -761,6 +761,16 @@ DB 호스트 복귀 후 재확인한 결과:
   근본 원인은 저장 경로의 비이식성이다: `raw_source_snapshots` 603행 중 Mac 절대경로 157행,
   Windows 절대경로 및 기타 446행. 증거 파일은 스케줄러 호스트에 있고 이 Mac에는 일부만 있다.
   수정 방향: 저장 시 상대경로(`raw/<hash>`)로 바꾸고 기존 행을 마이그레이션한다(코드+데이터, 별도 승인).
+- **스냅샷 경로 이식성 수정 적용 (2026-12-07, 승인됨)**: 코드 `7ae2caff` —
+  `crawl_evidence_repository`가 증거 루트 상대경로를 저장하고 `load_json_artifact`가
+  루트 기준으로 해석한다(기존 절대경로도 호환). 데이터 마이그레이션(백업
+  `snapshots_paths_pre_20261207T120758.csv` sha256 `124b87e3…`,
+  `crawl_evidence_paths_pre_20261207T120758.csv` sha256 `cf6d9c46…`):
+  스냅샷 381행 + 증거 2,997행×3컬럼 상대화, 절대경로 잔여 0. 종단 검증:
+  snapshot 5(`lg_twins_events`, 파일 존재) → `success=true, replayed=3`.
+  표본 100건 실패가 그대로인 것은 Windows 호스트에 있는 증거 파일이 이 Mac에
+  없기 때문이며(환경 문제), 상대경로 덕분에 증거 루트가 있는 호스트에서는 해소된다.
+  남은 간격: 파서 레지스트리 미등록 소스 약 120행(roster/movement/awards/seat 등 14개 키).
 
 ---
 
