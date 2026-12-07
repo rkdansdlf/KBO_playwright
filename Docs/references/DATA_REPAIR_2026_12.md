@@ -771,6 +771,10 @@ DB 호스트 복귀 후 재확인한 결과:
   표본 100건 실패가 그대로인 것은 Windows 호스트에 있는 증거 파일이 이 Mac에
   없기 때문이며(환경 문제), 상대경로 덕분에 증거 루트가 있는 호스트에서는 해소된다.
   남은 간격: 파서 레지스트리 미등록 소스 약 120행(roster/movement/awards/seat 등 14개 키).
+- **파서 레지스트리 보강 적용 (`ead4a9b0`)**: 주차(daegu/ssg)·좌석(lg/seoul)·NC 음식·
+  로스터·위키피디아/야후나라 수상 8개 키 등록. 표본 100건 파서 미등록 실패 20→3건
+  (`kbo_player_movement` JS 파싱, `kbo_team_info` Locator 파싱은 의도적 미등록).
+  실스냅샷 431번(kbo_awards_wikipedia) 28건 파싱·baseline 일치 확인.
 
 ---
 
