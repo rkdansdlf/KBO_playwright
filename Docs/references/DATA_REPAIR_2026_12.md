@@ -743,6 +743,27 @@ c는 `왕옌청 148o(유령) vs 401o(실제)`처럼 **부분집합인지 별개 
 
 ---
 
+## 5.5 운영 검증 재실행 (2026-12-07, 읽기 전용)
+
+DB 호스트 복귀 후 재확인한 결과:
+
+- **DLQ**: pending 0 · due 0 · retrying 0 · stale 0 · exhausted 43(game_detail 42 +
+  team_history 1) · resolved 36 · ignored 840. 큐는 비어 있고 exhausted는 운영자 결정 대기
+  (PCR `20261026HTSS0` 건은 박스스코어 수집으로 해소됐으나 DLQ 행은 여전히 exhausted).
+- **인시던트**: `integrity:child_stats_exist:20261026`은 `data_integrity_checker --date 20261026`
+  통과(exit 0)로 해소 조건 충족 — 다음 스케줄러 검사에서 자동 닫힌다. `quality:daily` 등
+  호스트 정지(10시간 offline) 기간의 OPEN은 게이트가 통과한 지금 정상 실행으로 닫힌다.
+  fallback 2026 포스트시즌 WARNING 6건은 이번 수리의 재계산 실행이 남긴 기록이다.
+- **메트릭** (호스트 API `:8000/metrics`): `kbo_notification_delivery_audit_failures_total` = 0,
+  `kbo_notification_incident_apply_failures_total` = 0. 종전 미검증 항목 해소.
+- **스냅샷 검증**: 표본 100건 전부 실패 — artifact 없음 80건, 파서 미등록 20건,
+  "drifted" 12건은 artifact 부재로 replayed=0이 된 경우다(실제 드리프트 아님).
+  근본 원인은 저장 경로의 비이식성이다: `raw_source_snapshots` 603행 중 Mac 절대경로 157행,
+  Windows 절대경로 및 기타 446행. 증거 파일은 스케줄러 호스트에 있고 이 Mac에는 일부만 있다.
+  수정 방향: 저장 시 상대경로(`raw/<hash>`)로 바꾸고 기존 행을 마이그레이션한다(코드+데이터, 별도 승인).
+
+---
+
 ## 6. 관련 파일
 
 - `src/validators/quality_gate.py` — `_cumulative_row_order` 399, `_cumulative_map` 451,
