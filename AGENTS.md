@@ -289,7 +289,13 @@ All six backfill types are defined in a single `backfill.yml` using a job matrix
 
 ## Anchored Summary
 
-Last updated: 2026-11-28
+Last updated: 2026-12-07
+
+### 2026-12-07: 스케줄러 신뢰성 하드닝 Phase 1+2 — 의존성 증거 날짜 · 자정 경계 · 무락 작성자 (상세: `Docs/references/SCHEDULER_RELIABILITY_PHASE1.md`)
+- **F1 (P1, 재현·수정)**: `_JOB_REGISTRY`의 의존성 증거에 날짜가 없어, 장기 실행 프로세스에서 전날 `crawl_daily_games=SUCCESS`가 오늘 downstream을 통과시켰다. 오늘 업스트림이 DB fail-fast 가드에 등록 전에 스킵되는 경로가 정확히 그 조건이었다. `JobResult.run_date`(KST 실행일, 스냅샷 영속화) 추가, `_can_run_job`이 날짜 불일치 증거를 거부. 미등록 잡=`True` 계약과 WARNING 통과 규칙은 유지.
+- **F2 (P2, 재현·수정)**: 자정을 넘는 LIVE 경기가 재도출 시 `UNRESOLVED_MISSING`으로 LIVE를 잃고, 점수+타격만으로 조기 `COMPLETED`가 됐다. LIVE 보존을 경기일+익일까지로 한정 확장(2일차부터 fall-through), 최근 LIVE 종단에는 릴레이 종료 마커 요구. 과거 경기 도출은 불변.
+- **Phase 2**: `rag_vector_backfill_job`와 `crawl_monthly_unified_audit_job`의 무락 쓰기를 `MAINTENANCE_LOCK`+표준 가드로 감쌌다(monthly는 순환 임포트 때문에 함수 내부 적용). `backfill_missed_daily_crawls`의 `crawl_daily_games` 의존성 게이트 제거 — 자정에 죽은 스케줄러가 다음 아침 재시작해도 복구가 거부되던 결함. 락 대기 히스토그램 `kbo_scheduler_lock_wait_seconds{lock}` 신설(성공 획득만 관측).
+- **남은 것**: H2 후반부(스케줄러가 떠 있는 동안 슬롯 스킵된 날짜 필수 잡의 당일 복구 트리거)는 스케줄 결정 사항으로 미해결. 실 PG advisory lock 라이브 테스트는 격리 PG 부재로 미실행(CI `integration-test-postgres` 몫) — 통과로 표기하지 않음. 운영 프로브(읽기 전용): DLQ pending/retrying 0, exhausted 43(operator 결정 대기).
 
 ### 2026-11-28: 로컬 DB 복구 · 인덱스 재생성 실패 · 데이터 갭만 닫힘
 - **로컬 접속 복구**: `set_db_password.py`(저장 전 SCRAM 검증)로 `.env`를 갱신해 `bega_prod_user/bega_prod`, game 26,525건 확인. NordVPN은 계속 꺼둘 것(켜지면 TCP만 전부 죽는 증상 재현).
