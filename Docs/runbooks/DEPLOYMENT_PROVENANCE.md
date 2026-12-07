@@ -66,3 +66,46 @@ curl -s localhost:8000/status | python3 -c "import sys,json; print(json.load(sys
 - 운영 컨테이너/프로세스가 실제로 어떤 SHA를 들고 있는지는 이 Mac에서
   **미확인(NOT VERIFIED)** — 로컬에 Docker가 없고 스케줄러는 Windows 호스트에서
   돈다. 호스트에서 `docker inspect`와 위 검증 4종을 실행하는 것이 후속 조치다.
+
+## 운영자 배포 체크리스트 (호스트 실행, 야간 체인 외 시간)
+
+2026-12-08 승인 기준 절차. 호스트 스케줄러는 Windows 작업 스케줄러의
+python 프로세스(WINDOWS_SCHEDULER.md §5)이므로 배포 = pull + 재시작이다.
+**00:00–02:40 KST 야간 체인 중에는 재시작하지 않는다.** 이 Mac에서는
+호스트에 SSH가 없고(포트 22 닫힘), SMB 원격 쓰기는 자격증명 경로가 없어
+호스트 실행은 운영자 콘솔에서만 가능하다.
+
+```powershell
+# 0) 진행 중인 잡이 없는 시각인지 확인 (00:00 잡·라이브 시간대 아님)
+Get-Content "<프로젝트 경로>\logs\scheduler.log" -Tail 30
+
+# 1) 코드 갱신 + 배포 SHA 확정
+git fetch origin
+git pull origin release/phase1-5-production-readiness
+$sha = git rev-parse HEAD
+$sha
+
+# 2) 스케줄러 작업 환경변수에 두 값을 추가하고 재시작 (WINDOWS_SCHEDULER.md §5)
+#    KBO_GIT_SHA = $sha
+#    RECONCILIATION_MODE = observe
+Stop-ScheduledTask -TaskName "<작업 이름>"
+Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
+  Where-Object CommandLine -like '*scheduler.py*' | Select-Object ProcessId
+Start-ScheduledTask -TaskName "<작업 이름>"
+
+# 3) 기동 로그에서 provenance 1줄 확인 (source=env 여야 함)
+Get-Content "<프로젝트 경로>\logs\scheduler.log" -Tail 50 | Select-String "Build provenance"
+```
+
+검증:
+
+- 로그 줄의 `git_sha`가 위 `$sha`와 같은지.
+- OBSERVE 결정 로그는 07:05 piggyback 틱에 남는다 — 다음 아침에
+  `reconciliation[observe]` 줄과 결정 분포를 확인한다(실행은 일어나지 않는다).
+- API도 같은 리비전으로 재배포하는 경우: 재기동 후 `/status` 응답의
+  `build.git_sha`가 동일 SHA인지 (REST_API_KEY 인증 필요), `/metrics`의
+  `process_start_time_seconds`가 갱신됐는지.
+
+롤백: `git checkout <이전 SHA>` 후 위 2)~3)을 재실행한다. OBSERVE만 끄려면
+`RECONCILIATION_MODE`를 제거하고 재시작하면 되며(코드 롤백 불요), observe는
+아무것도 실행하지 않으므로 로그로만 판정한다.
