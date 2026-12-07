@@ -791,6 +791,13 @@ DB 호스트 복귀 후 재확인한 결과:
 - **DLQ**: pending 0 · due 0 · retrying 0 · stale 0 · exhausted 43(game_detail 42 +
   team_history 1) · resolved 36 · ignored 840. 큐는 비어 있고 exhausted는 운영자 결정 대기
   (PCR `20261026HTSS0` 건은 박스스코어 수집으로 해소됐으나 DLQ 행은 여전히 exhausted).
+- **DLQ 처분 적용 (2026-12-07, 승인됨)**: 43행 전부 가드 CLI 경유 —
+  KBO 2경기(`20111025SKSS7`·`20150708HTWO0`)는 패치 전송으로 상세를 수집한 뒤 ignore,
+  프리미어12 38경기(국제대회라 네이버/KBO 상세 소스 부재)와 취소된 KS 2경기는 ignore,
+  team_history 1행은 `PERSIST_CONNECTION` 일시 오류라 requeue(스케줄러 재시도 대기).
+  결과: exhausted **0**, ignored 882, pending 1(재큐잉분).
+  주의: 2015년 경기 수집 시 정규화(WO→NX)로 새 게임 행이 생겨 상세 8개 테이블을
+  원본 행으로 이동하고 빈 행을 삭제했다(백업 `*_htnx0_pre_20261207T130041.csv` 9종).
 - **인시던트**: `integrity:child_stats_exist:20261026`은 `data_integrity_checker --date 20261026`
   통과(exit 0)로 해소 조건 충족 — 다음 스케줄러 검사에서 자동 닫힌다. `quality:daily` 등
   호스트 정지(10시간 offline) 기간의 OPEN은 게이트가 통과한 지금 정상 실행으로 닫힌다.
