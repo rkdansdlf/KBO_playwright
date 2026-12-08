@@ -71,6 +71,9 @@ curl -s localhost:8000/status | python3 -c "import sys,json; print(json.load(sys
 
 2026-12-08 승인 기준 절차. 호스트 스케줄러는 Windows 작업 스케줄러의
 python 프로세스(WINDOWS_SCHEDULER.md §5)이므로 배포 = pull + 재시작이다.
+아래 절차를 자동화한 스크립트가 `scripts/deployment/deploy_host.ps1`에
+있으며(Windows 미실행 검증), 같은 단계를 그대로 수행한다:
+`.\scripts\deployment\deploy_host.ps1 -TaskName "<작업 이름>"`
 **00:00–02:40 KST 야간 체인 중에는 재시작하지 않는다.** 이 Mac에서는
 호스트에 SSH가 없고(포트 22 닫힘), SMB 원격 쓰기는 자격증명 경로가 없어
 호스트 실행은 운영자 콘솔에서만 가능하다.
