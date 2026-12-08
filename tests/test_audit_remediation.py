@@ -80,13 +80,17 @@ def test_audit_batting_remediation_within_threshold(tmp_path):
         session.add(game_bat)
 
         # Seed Official Player Season Batting with mismatch (hits=5 instead of 2)
+        # team_code is the canonical "DB": season rows are stored canonical, and
+        # the save path canonicalizes the OB payload to DB before upserting on
+        # (player_id, season, league, level, team_code) -- seeding OB here
+        # would insert a second row instead of updating this one.
         off_bat = PlayerSeasonBatting(
             player_id=1001,
             season=2025,
             league="REGULAR",
             level="KBO1",
             source="CRAWLER",
-            team_code="OB",
+            team_code="DB",
             games=1,
             plate_appearances=4,
             at_bats=4,
@@ -341,13 +345,16 @@ def test_audit_pitching_remediation_within_threshold(tmp_path):
         session.commit()
 
         # Seed official season pitching with mismatched values
+        # team_code is canonical "DB" for the same reason as the batting seed:
+        # the save path canonicalizes OB -> DB and upserts on team_code, so an
+        # OB seed would be left untouched beside the inserted DB row.
         off_pitch = PlayerSeasonPitching(
             player_id=5001,
             season=2025,
             league="REGULAR",
             level="KBO1",
             source="CRAWLER",
-            team_code="OB",
+            team_code="DB",
             games=1,
             wins=3,  # Mismatch! (should be 1 from game data)
             losses=0,
