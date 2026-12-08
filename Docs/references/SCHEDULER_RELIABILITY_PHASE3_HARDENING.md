@@ -140,8 +140,20 @@ test target.
 | Code readiness | **GO** | R1–R7 fixes + tests landed |
 | DISABLED deployment | **GO** | unchanged (default inert) |
 | OBSERVE readiness | **CONDITIONAL GO** | unchanged conditions (deploy fixes, host metrics check, 7-day protocol) |
-| PostgreSQL integration | **NO-GO (BLOCKED)** | unchanged — no isolated PG executed |
-| LIMITED_RECOVERY | **NO-GO** | unchanged — requires PG evidence + shadow data |
+| PostgreSQL integration | **CONDITIONAL GO** | updated 2026-12-08: CI run 48063013555 `integration-test-postgres` SUCCESS incl. advisory-lock multiprocess/disconnect test PASSED on isolated PG16; reconciliation-specific PG concurrency still not directly run |
+| LIMITED_RECOVERY | **NO-GO** | PG primitive verified, but reconciliation-on-PG run + 7-day OBSERVE data still missing |
+
+### Post-hardening addendum (2026-12-08, SCH-03.2 Step 1)
+
+CI dispatch on `ee6874ec` (run 48063013555): lint, migration-apply,
+integration-test (SQLite), integration-test-postgres and slow-no-network
+succeeded. Failures were confined to parallel-session domains and do not
+touch reconciliation: `test_audit_remediation` thresholds (pass locally in
+isolation; full-suite interference suspected), phase7 staging digest doc
+(the lock-doc update exists only in the parallel session's uncommitted
+tree), and rag-acceptance's missing dense vector index in the CI test DB.
+Stage A/B host deployment remains operator-console-only (no SSH/SMB write
+path from this environment); see `SCHEDULER_PHASE3_PG_INTEGRATION_REPORT.md`.
 
 ## Remaining risks
 

@@ -53,6 +53,49 @@ Clearing this block requires exactly one of:
 - provisioning a disposable local/CI PostgreSQL and running the live suite
   against it (never against `bega_prod`).
 
+## Result — CI dispatch evidence (2026-12-08)
+
+`workflow_dispatch` run **48063013555** on
+`release/phase1-5-production-readiness` @ `ee6874ec` (approved as SCH-03.2
+Step 1). Job results:
+
+| Job | Result |
+|---|---|
+| lint | success |
+| migration-apply | success |
+| integration-test (SQLite) | success |
+| **integration-test-postgres** | **success** |
+| slow-no-network | success |
+| test (3.14) | failure — 3 tests in parallel-session domains (audit-remediation counts ×2, phase7 digest doc ×1; all pass locally, see verification addendum) |
+| rag-acceptance | failure — dense vector index missing in CI test DB (parallel RAG domain) |
+| test (3.15) | cancelled |
+
+The isolated PG16 service job ran
+`test_live_postgres_advisory_lock_multiprocess_and_disconnect_release`
+**PASSED** (0.86s) — two-process advisory-lock competition and release on
+process kill are now verified on real PostgreSQL, in isolation, never
+against production. The reconciliation claim lock
+(`ForceProcessLock("reconciliation_claim")`) uses the same advisory-lock
+machinery when `DATABASE_URL` is PostgreSQL, but reconciliation-specific
+concurrency (claim vs tier lock, executor vs normal job) was **not** run
+against PG in this run — those tests are unit-level. Gate B therefore moves
+BLOCKED → **CONDITIONAL GO** (primitive verified; reconciliation-on-PG run
+still outstanding), and LIMITED_RECOVERY **remains NO-GO** until that run
+plus 7-day OBSERVE shadow data exist.
+
+## Host deployment status (Stage A/B)
+
+Host execution is operator-console-only from this environment (no SSH;
+SMB write path has no credential route — `Docs/runbooks/DEPLOYMENT_PROVENANCE.md`
+lines 74–76). Stage A (DISABLED deploy) and Stage B (OBSERVE activation)
+were therefore **not executed from here**; the runbook steps in
+`SCHEDULER_PHASE3_DEPLOYMENT_RUNBOOK.md` plus the host checklist in
+`DEPLOYMENT_PROVENANCE.md` (pull + `KBO_GIT_SHA` + `RECONCILIATION_MODE`
++ restart outside 00:00–02:40 KST) are the executable path. Note the host
+checklist sets `observe` at deploy time, i.e. it folds Stage A+B into one
+restart — acceptable because OBSERVE is judge-only, but the 7-day protocol
+clock starts at that restart.
+
 ## Addendum — SCH-03.1 Hardening re-check (2026-12-07, later same day)
 
 Environment re-checked during the hardening pass: `docker`, `podman`,
