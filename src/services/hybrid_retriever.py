@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.db.vector_engine import is_oracle_vector_backend, is_pgvector_available
 from src.services.kbo_entity_resolver import resolve_kbo_entities
-from src.services.rag_index_identity import chunk_content_hash
+from src.services.rag_index_identity import stored_content_hash_matches
 from src.services.rag_search_engine import RagSearchEngine
 from src.utils.kbo_entity_extractor import extract_kbo_entities
 
@@ -145,8 +145,13 @@ def _merge_dense_results(
         # cannot catch this in the single-store deployment (both legs read
         # the same row), so recompute from the served text (audit D-6).
         # Sampled 2026-12-07: 979 ACTIVE chunks, 0 mismatches -- no false drops.
+        # Both writers' algorithms are accepted (2026-12-10): rows ingested
+        # through bega_AI store its content-only hash, which the canonical
+        # title+content recompute cannot reproduce.
         served_hash = v_item.get("content_hash")
-        if served_hash and served_hash != chunk_content_hash(v_item.get("title"), v_item.get("content") or ""):
+        if served_hash and not stored_content_hash_matches(
+            v_item.get("title"), v_item.get("content") or "", served_hash
+        ):
             logger.warning(
                 "Skipping stale dense hit for %s: content_hash does not match served content",
                 _result_key(v_item, fallback=str(v_item.get("id") or rank)),

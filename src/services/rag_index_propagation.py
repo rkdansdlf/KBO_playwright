@@ -14,7 +14,7 @@ from src.models.rag_chunk import RagChunk
 from src.models.rag_chunk_vector import RagChunkVector
 from src.repositories.rag_chunk_repository import RagChunkRepository
 from src.repositories.vector_search_repository import VectorSearchRepository
-from src.services.rag_index_identity import chunk_content_hash, current_index_version
+from src.services.rag_index_identity import chunk_content_hash, current_index_version, embedding_stamp_fields
 from src.services.rag_vector_reactivation import (
     CLEANUP_TOMBSTONE_META_KEY,
     apply_vector_tombstone_columns,
@@ -178,6 +178,48 @@ def _vector_row(payload: dict[str, Any], index_status: str, now: datetime) -> di
     }
 
 
+def _stamp_update_rows(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build stamp-column UPDATE rows from payload meta fingerprints (D-10).
+
+    The stamp columns exist on PostgreSQL but are deliberately not mapped on
+    the ORM models: the Oracle chain has no such columns, and mapping them
+    would break every Oracle ``select(RagChunk)``. Stamps are therefore
+    written with a dialect-guarded Core UPDATE keyed by source identity.
+    """
+    rows: list[dict[str, Any]] = []
+    for payload in payloads:
+        stamp = embedding_stamp_fields(payload.get("meta"))
+        if stamp["embedding_model"] is None:
+            continue
+        rows.append(
+            {
+                "source_table": str(payload["source_table"]),
+                "source_row_id": str(payload["source_row_id"]),
+                "embedding_model": stamp["embedding_model"],
+                "embedding_dim": stamp["embedding_dim"],
+                "embedding_version": stamp["embedding_version"],
+            }
+        )
+    return rows
+
+
+def _apply_stamp_columns(session: Session, payloads: list[dict[str, Any]]) -> None:
+    """Persist stamp columns for a just-upserted batch (PostgreSQL only)."""
+    if session.get_bind().dialect.name != "postgresql":
+        return
+    rows = _stamp_update_rows(payloads)
+    if not rows:
+        return
+    session.execute(
+        sa.text(
+            "UPDATE rag_chunks SET embedding_model = :embedding_model, "
+            "embedding_dim = :embedding_dim, embedding_version = :embedding_version "
+            "WHERE source_table = :source_table AND source_row_id = :source_row_id"
+        ),
+        rows,
+    )
+
+
 def _bulk_upsert_sparse(session: Session, payloads: list[dict[str, Any]], index_status: str) -> None:
     """Bulk upsert sparse rows using PostgreSQL's conflict-aware insert."""
     from sqlalchemy.dialects.postgresql import insert
@@ -214,6 +256,7 @@ def _bulk_upsert_sparse(session: Session, payloads: list[dict[str, Any]], index_
             where=(RagChunk.index_status != "PURGED"),
         )
     )
+    _apply_stamp_columns(session, payloads)
 
 
 def _bulk_upsert_vector(session: Session, payloads: list[dict[str, Any]], index_status: str) -> None:
@@ -263,6 +306,7 @@ def _bulk_upsert_vector(session: Session, payloads: list[dict[str, Any]], index_
             where=(RagChunkVector.index_status != "PURGED"),
         )
     )
+    _apply_stamp_columns(session, payloads)
 
     if index_status == "ACTIVE":
         keys = [(str(payload["source_table"]), str(payload["source_row_id"])) for payload in payloads]

@@ -19,7 +19,14 @@ from src.models.rag_chunk import RagChunk
 from src.services.hybrid_retriever import _merge_dense_results, _merge_retrieval_filters
 from src.services.kbo_entity_resolver import resolve_kbo_entities
 from src.services.query_router import QueryIntent, QueryRouter, infer_structured_source
-from src.services.rag_index_identity import chunk_content_hash
+from src.repositories.rag_chunk_repository import RagChunkRepository
+from src.services.rag_index_identity import (
+    ai_service_content_hash,
+    chunk_content_hash,
+    embedding_stamp_fields,
+    stored_content_hash_matches,
+)
+from src.services.rag_index_propagation import _stamp_update_rows
 from src.services.rag_search_engine import RagSearchEngine
 from src.utils.kbo_entity_extractor import ExtractedKboEntities
 
@@ -177,6 +184,105 @@ def test_dense_only_stale_hit_is_not_merged() -> None:
         {},
     )
     assert rank_map == {}
+
+
+def test_dense_only_ai_style_hashed_hit_is_merged() -> None:
+    """A dense-only hit hashed by bega_AI's ingest normalization is kept, not dropped as stale."""
+    rank_map: dict[str, dict[str, object]] = {}
+    content = "AI 경로로 적재된 콘텐츠입니다"
+    ai_hash = ai_service_content_hash(content)
+    # Precondition: the two writers' algorithms genuinely disagree on this text,
+    # so a canonical-only recompute would (wrongly) drop the hit.
+    assert ai_hash != chunk_content_hash("title", content)
+    _merge_dense_results(
+        rank_map,
+        [
+            {
+                "source_table": "news",
+                "source_row_id": "n1",
+                "title": "title",
+                "content": content,
+                "content_hash": ai_hash,
+                "document_type": "news",
+                "meta": {},
+            }
+        ],
+        None,
+        {},
+    )
+    assert "news:n1" in rank_map
+
+
+def test_stored_hash_matcher_accepts_both_writers_and_rejects_drift() -> None:
+    """The dual-algorithm matcher accepts canonical and AI hashes, rejects drift and empty."""
+    title = "제목"
+    content = "본문  CONTENT"
+    assert stored_content_hash_matches(title, content, chunk_content_hash(title, content))
+    assert stored_content_hash_matches(title, content, ai_service_content_hash(content))
+    assert not stored_content_hash_matches(title, "rewritten 본문", chunk_content_hash(title, content))
+    assert not stored_content_hash_matches(title, content, "0" * 64)
+    assert not stored_content_hash_matches(title, content, None)
+    assert not stored_content_hash_matches(title, content, "")
+
+
+def test_embedding_stamp_fields_parse_meta_fingerprint() -> None:
+    """Column stamps derive from the meta fingerprint; absent/malformed stays unstamped."""
+    fp = "perplexity/pplx-embed-v1-4b:1536:rag-v1"
+    assert embedding_stamp_fields({"embedding_fingerprint": fp}) == {
+        "embedding_model": "perplexity/pplx-embed-v1-4b",
+        "embedding_dim": 1536,
+        "embedding_version": 2,
+    }
+    unstamped = {"embedding_model": None, "embedding_dim": None, "embedding_version": None}
+    assert embedding_stamp_fields(None) == unstamped
+    assert embedding_stamp_fields({}) == unstamped
+    assert embedding_stamp_fields({"embedding_fingerprint": "no-colons"}) == unstamped
+    assert embedding_stamp_fields({"embedding_fingerprint": "model:notanint:rag-v1"}) == unstamped
+
+
+def test_stamp_update_rows_derive_from_meta_fingerprint() -> None:
+    """Stamp UPDATE rows derive from payload meta; unstamped payloads produce none."""
+    payloads = [
+        {
+            "source_table": "game",
+            "source_row_id": "g1",
+            "meta": {"embedding_fingerprint": "perplexity/pplx-embed-v1-4b:1536:rag-v1"},
+        },
+        {"source_table": "game", "source_row_id": "g2", "meta": {}},
+    ]
+    assert _stamp_update_rows(payloads) == [
+        {
+            "source_table": "game",
+            "source_row_id": "g1",
+            "embedding_model": "perplexity/pplx-embed-v1-4b",
+            "embedding_dim": 1536,
+            "embedding_version": 2,
+        }
+    ]
+
+
+def test_repository_upsert_with_fingerprint_meta_works_on_sqlite() -> None:
+    """Single-store upsert accepts fingerprint meta on SQLite (stamp UPDATE is PG-gated)."""
+    engine = create_engine("sqlite:///:memory:")
+    RagChunk.__table__.create(engine)
+    session = sessionmaker(bind=engine)()
+    repo = RagChunkRepository(session)
+    count = repo.upsert_chunks(
+        [
+            {
+                "title": "t",
+                "content": "c",
+                "source_table": "news",
+                "source_row_id": "n9",
+                "meta": {"embedding_fingerprint": "perplexity/pplx-embed-v1-4b:1536:rag-v1"},
+                "embedding": [0.1, 0.2],
+            }
+        ]
+    )
+    session.commit()
+    assert count == 1
+    row = session.execute(select(RagChunk).where(RagChunk.source_row_id == "n9")).scalars().one()
+    assert row.meta["embedding_fingerprint"] == "perplexity/pplx-embed-v1-4b:1536:rag-v1"
 
 
 def _memory_session() -> object:

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from datetime import date
@@ -32,6 +33,75 @@ def chunk_content_hash(title: str | None, content: str) -> str:
     """Return the stable SHA-256 identity for a canonical chunk."""
     normalized = normalize_chunk_text(title, content)
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+_BEGA_SOURCE_LINE_RE = re.compile(r"(?m)^\s*(?:출처|source)\s*:.*$")
+
+
+def ai_service_content_hash(content: str) -> str:
+    """Return the content hash bega_AI's ingest path stores for the same text.
+
+    ``bega_AI/app/core/rag_storage.py:content_hash`` normalizes differently
+    from :func:`chunk_content_hash` (content only, source lines stripped,
+    casefolded), so rows written through the AI ingest router carry hashes
+    the canonical function cannot reproduce. Readers that re-verify stored
+    hashes must accept either algorithm or they drop healthy AI-written
+    chunks (contract matrix in ``BEGA_CROSS_REPO_AUDIT_20261207.md``).
+    """
+    without_source = _BEGA_SOURCE_LINE_RE.sub("", content or "")
+    normalized = " ".join(without_source.split()).casefold()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def stored_content_hash_matches(title: str | None, content: str, stored: str | None) -> bool:
+    """Return True when a stored hash matches the content under either writer's algorithm.
+
+    An empty stored hash never matches; callers that treat a missing hash as
+    "cannot verify" keep their own ``if stored`` guard before calling.
+    """
+    if not stored:
+        return False
+    return stored == chunk_content_hash(title, content) or stored == ai_service_content_hash(content)
+
+
+# Column-stamp scheme version mirrored with bega_AI's
+# ``DEFAULT_RAG_EMBEDDING_VERSION`` (app/core/rag_storage.py). The generation
+# gate in bega_AI filters on (embedding_model, embedding_dim,
+# embedding_version); KBO writers stamp the same triple so both stamp systems
+# converge on the columns (see BEGA_CROSS_REPO_AUDIT_20261207.md, D-10).
+CANONICAL_EMBEDDING_VERSION = 2
+
+
+def embedding_stamp_fields(meta: object) -> dict[str, Any]:
+    """Derive column stamps from a chunk payload's meta fingerprint.
+
+    Parses ``{model}:{dim}:{chunking}`` (the format KBO builders stamp into
+    meta; bega_AI's ingest path never writes it) into the
+    ``embedding_model`` / ``embedding_dim`` / ``embedding_version`` columns.
+    Returns all-None fields when the fingerprint is absent or malformed, so
+    unstamped payloads stay unstamped instead of claiming a scheme.
+    """
+    empty: dict[str, Any] = {"embedding_model": None, "embedding_dim": None, "embedding_version": None}
+    if not isinstance(meta, dict):
+        return empty
+    fingerprint = meta.get("embedding_fingerprint")
+    if not isinstance(fingerprint, str) or not fingerprint:
+        return empty
+    try:
+        model, dim_text, _chunking = fingerprint.rsplit(":", 2)
+    except ValueError:
+        return empty
+    try:
+        dim = int(dim_text)
+    except ValueError:
+        return empty
+    if not model or dim <= 0:
+        return empty
+    return {
+        "embedding_model": model,
+        "embedding_dim": dim,
+        "embedding_version": CANONICAL_EMBEDDING_VERSION,
+    }
 
 
 def _identity_part(value: object | None) -> str:

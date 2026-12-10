@@ -6,13 +6,18 @@ import os
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, insert, select, text, update
 
 from src.constants import KST
 from src.db.engine import get_rag_index_session
 from src.models.rag_chunk import RagChunk
 from src.models.rag_chunk_term import RagChunkTerm
-from src.services.rag_index_identity import ACTIVE_INDEX_STATUS, chunk_content_hash, current_index_version
+from src.services.rag_index_identity import (
+    ACTIVE_INDEX_STATUS,
+    chunk_content_hash,
+    current_index_version,
+    embedding_stamp_fields,
+)
 from src.services.rag_sparse_terms import build_term_rows
 
 if TYPE_CHECKING:
@@ -142,6 +147,7 @@ class RagChunkRepository:
     ) -> int:
         """Upsert chunks into an explicitly managed session."""
         upserted_count = 0
+        stamp_rows: list[dict[str, Any]] = []
         terms_enabled = self._term_index_enabled(session)
 
         now = datetime.now(KST)
@@ -156,6 +162,17 @@ class RagChunkRepository:
             source_row_id = chunk_data.get("source_row_id", meta.get("source_row_id", ""))
             content_hash = chunk_data.get("content_hash") or chunk_content_hash(title, content)
             index_version = chunk_data.get("index_version") or current_index_version()
+            stamp = embedding_stamp_fields(meta)
+            if stamp["embedding_model"] is not None:
+                stamp_rows.append(
+                    {
+                        "source_table": str(source_table),
+                        "source_row_id": str(source_row_id),
+                        "embedding_model": stamp["embedding_model"],
+                        "embedding_dim": stamp["embedding_dim"],
+                        "embedding_version": stamp["embedding_version"],
+                    }
+                )
             index_status = chunk_data.get("index_status") or ACTIVE_INDEX_STATUS
 
             season_year = chunk_data.get("season_year", meta.get("season_year"))
@@ -225,6 +242,18 @@ class RagChunkRepository:
                 session.flush()
 
         session.flush()
+        # Stamp columns exist only on PostgreSQL (not mapped on the ORM model
+        # because the Oracle chain lacks them); persist them by identity now
+        # that the rows are flushed. See rag_index_propagation._apply_stamp_columns.
+        if stamp_rows and session.get_bind().dialect.name == "postgresql":
+            session.execute(
+                text(
+                    "UPDATE rag_chunks SET embedding_model = :embedding_model, "
+                    "embedding_dim = :embedding_dim, embedding_version = :embedding_version "
+                    "WHERE source_table = :source_table AND source_row_id = :source_row_id"
+                ),
+                stamp_rows,
+            )
         return upserted_count
 
     @staticmethod
