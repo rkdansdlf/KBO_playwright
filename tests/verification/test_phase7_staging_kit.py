@@ -7,7 +7,6 @@ import json
 import re
 import subprocess
 import sys
-import textwrap
 import urllib.error
 from pathlib import Path
 from typing import Any
@@ -494,12 +493,44 @@ class TestPhase7StagingVerify:
                 "postgresql://127.0.0.1:15432/bega_staging",
                 None,
             ),
+            (
+                "postgresql://:p%40ss@127.0.0.1:15432/bega_staging",
+                "postgresql://127.0.0.1:15432/bega_staging",
+                "p@ss",
+            ),
+            (
+                "postgresql://bega_user:@127.0.0.1:15432/bega_staging",
+                "postgresql://bega_user:@127.0.0.1:15432/bega_staging",
+                None,
+            ),
+            (
+                "postgresql://bega_user@127.0.0.1:15432/bega_staging?password=p%40ss%3Aw%2Frd",
+                "postgresql://bega_user@127.0.0.1:15432/bega_staging",
+                "p@ss:w/rd",
+            ),
+            (
+                "postgresql://bega_user@127.0.0.1:15432/bega_staging?sslmode=require&password=p%40ss%3Aw%2Frd&connect_timeout=5&application_name=kbo",
+                "postgresql://bega_user@127.0.0.1:15432/bega_staging?sslmode=require&connect_timeout=5&application_name=kbo",
+                "p@ss:w/rd",
+            ),
+            (
+                "postgresql://bega_user:ui%40pw@127.0.0.1:15432/bega_staging?sslmode=require&password=q%40pw&connect_timeout=5",
+                "postgresql://bega_user@127.0.0.1:15432/bega_staging?sslmode=require&connect_timeout=5",
+                "ui@pw",
+            ),
         ],
     )
     def test_split_dsn_password(self, dsn: str, expected_clean: str, expected_pw: str | None) -> None:
         clean, pw = p7.split_dsn_password(dsn)
         assert clean == expected_clean
         assert pw == expected_pw
+
+    def test_split_dsn_password_invalid_url_does_not_leak_raw_dsn(self) -> None:
+        bad_dsn = "postgresql://bega_user:SuperSecret@[::1/bega_staging"
+        with pytest.raises(ValueError) as exc_info:
+            p7.split_dsn_password(bad_dsn)
+        assert "SuperSecret" not in str(exc_info.value)
+        assert bad_dsn not in str(exc_info.value)
 
     def test_no_passwords_in_argv_and_pgpassword_in_env_across_stages(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -524,6 +555,8 @@ class TestPhase7StagingVerify:
                         Path(arg.removeprefix("--file=")).write_bytes(b"dump-bytes")
             if cmd[0] == "psql" and any("pg_extension" in arg for arg in cmd):
                 return subprocess.CompletedProcess(cmd, 0, "kbo_rag_staging|0.8.0\n", "")
+            if cmd[0] == "psql" and any("information_schema.columns" in arg for arg in cmd):
+                return subprocess.CompletedProcess(cmd, 0, "is_active\nindex_status\n", "")
             if cmd[0] == "psql" and any("game_total" in arg for arg in cmd):
                 return subprocess.CompletedProcess(cmd, 0, "game_total|1\n", "")
             if cmd[0] == "psql" and any("rag_chunks_total" in arg for arg in cmd):
@@ -532,12 +565,39 @@ class TestPhase7StagingVerify:
 
         monkeypatch.setattr(p7.subprocess, "run", _fake_run)
 
-        assert p7.run_preflight(cfg).status == "PASS"
-        assert p7.run_backup(cfg).status == "PASS"
-        assert p7.run_migrations(cfg).status == "PASS"
-        assert p7.run_restore_drill(cfg).status == "PASS"
+        results = [
+            p7.run_preflight(cfg),
+            p7.run_backup(cfg),
+            p7.run_migrations(cfg),
+            p7.run_crawl_idempotency(cfg),
+            p7.run_rag_audit(cfg),
+            p7.run_restore_drill(cfg),
+        ]
+        for res in results:
+            assert res.status == "PASS", f"{res.stage}: {res.summary}"
+            for cmd_preview in res.commands:
+                assert encoded_pw not in cmd_preview, (res.stage, cmd_preview)
+                assert decoded_pw not in cmd_preview, (res.stage, cmd_preview)
 
         assert calls
+        psql_calls = [entry for entry in calls if entry[0][0] == "psql"]
+        pg_dump_calls = [entry for entry in calls if entry[0][0] == "pg_dump"]
+        pg_restore_dbname_calls = [
+            entry
+            for entry in calls
+            if entry[0][0] == "pg_restore" and any(arg.startswith("--dbname=") for arg in entry[0])
+        ]
+        bash_calls = [entry for entry in calls if entry[0][0] == "bash"]
+        migrate_calls = [
+            entry for entry in calls if "-m" in entry[0] and "src.cli.apply_postgres_migrations" in entry[0]
+        ]
+
+        assert psql_calls
+        assert pg_dump_calls
+        assert pg_restore_dbname_calls
+        assert bash_calls
+        assert migrate_calls
+
         for cmd, env in calls:
             joined = " ".join(cmd)
             assert encoded_pw not in joined, cmd
@@ -552,6 +612,8 @@ class TestPhase7StagingVerify:
                 assert encoded_pw not in ai_url and decoded_pw not in ai_url
             if "-m" in cmd and "src.cli.apply_postgres_migrations" in cmd:
                 assert env.get("PGPASSWORD") == decoded_pw, cmd
+                db_url = env.get("DATABASE_URL", "")
+                assert encoded_pw not in db_url and decoded_pw not in db_url
 
     def test_passwordless_dsn_preserves_existing_pgpassword(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -612,6 +674,78 @@ class TestPhase7StagingVerify:
             assert "postgresql://127.0.0.1:15432/bega_staging" in joined
             assert "***" in joined
 
+    def test_sanitize_stderr_text_preserves_non_pg_schemes_punct_and_encoded_variants(self, tmp_path: Path) -> None:
+        base = _make_valid_config(tmp_path, secret="p%40ss%3aw%2frd")
+        cfg = p7.StagingConfig(
+            **{
+                **base.__dict__,
+                "rag_cli_dsn": "postgresql://rag_user:ui%40pw@127.0.0.1:15433/kbo_rag_staging?password=q%40pw",
+            }
+        )
+        raw_stderr = (
+            "see https://docs.example.com/a?b=1 and HTTPS://STATUS.EXAMPLE.COM/check "
+            "and file:///var/log/pg.sql and unix:///var/run/pg/.s.PGSQL.5432; "
+            "'postgresql://bega_staging_user:p%40ss%3aw%2frd@127.0.0.1:15432/bega_staging' "
+            '"postgresql://bega_staging_user:p%40ss%3aw%2frd@127.0.0.1:15432/bega_staging", '
+            "`postgresql://bega_staging_user:p%40ss%3aw%2frd@127.0.0.1:15432/bega_staging` "
+            "[postgresql://bega_staging_user:p%40ss%3aw%2frd@127.0.0.1:15432/bega_staging] "
+            "{postgresql://bega_staging_user:p%40ss%3aw%2frd@127.0.0.1:15432/bega_staging} "
+            "(POSTGRESQL+psycopg://bega_staging_user:p%40ss%3aw%2frd@127.0.0.1:15432/bega_staging); "
+            "postgres://bega_staging_user:p%40ss%3aw%2frd@127.0.0.1:15432/bega_staging: "
+            "upper=p%40ss%3Aw%2Frd lower=p%40ss%3aw%2frd decoded=p@ss:w/rd "
+            "both_ui=ui@pw both_q=q@pw both_q_enc=q%40pw"
+        )
+        sanitized = p7.sanitize_stderr_text(raw_stderr, cfg)
+
+        assert "https://docs.example.com/a?b=1" in sanitized
+        assert "HTTPS://STATUS.EXAMPLE.COM/check" in sanitized
+        assert "file:///var/log/pg.sql" in sanitized
+        assert "unix:///var/run/pg/.s.PGSQL.5432" in sanitized
+        assert "'postgresql://127.0.0.1:15432/bega_staging'" in sanitized
+        assert '"postgresql://127.0.0.1:15432/bega_staging",' in sanitized
+        assert "`postgresql://127.0.0.1:15432/bega_staging`" in sanitized
+        assert "[postgresql://127.0.0.1:15432/bega_staging]" in sanitized
+        assert "{postgresql://127.0.0.1:15432/bega_staging}" in sanitized
+        assert "(POSTGRESQL+psycopg://127.0.0.1:15432/bega_staging);" in sanitized
+        assert "postgres://127.0.0.1:15432/bega_staging:" in sanitized
+        for leaked in ("p%40ss%3Aw%2Frd", "p%40ss%3aw%2frd", "p@ss:w/rd", "ui@pw", "q@pw", "q%40pw"):
+            assert leaked not in sanitized
+
+    def test_run_migrations_bega_ai_column_verification(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        bega_ai_dir = tmp_path / "bega_AI"
+        (bega_ai_dir / "scripts").mkdir(parents=True)
+        (bega_ai_dir / "scripts" / "migrate_ai_runtime_schema.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        cfg = _make_valid_config(tmp_path, bega_ai_dir=bega_ai_dir)
+        monkeypatch.setattr(p7.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+        col_stdout = {"value": "is_active\nindex_status\n"}
+        col_queries: list[list[str]] = []
+
+        def _fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "psql" and any("information_schema.columns" in arg for arg in cmd):
+                col_queries.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, col_stdout["value"], "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(p7.subprocess, "run", _fake_run)
+
+        pass_res = p7.run_migrations(cfg)
+        assert pass_res.status == "PASS", pass_res.summary
+        assert len(col_queries) == 1
+        assert "-At" in col_queries[0]
+        assert "column_name IN ('is_active','index_status')" in col_queries[0][-1]
+
+        col_stdout["value"] = "index_status\n"
+        missing_active = p7.run_migrations(cfg)
+        assert missing_active.status == "FAIL"
+        assert "is_active" in missing_active.summary
+
+        col_stdout["value"] = ""
+        empty_res = p7.run_migrations(cfg)
+        assert empty_res.status == "FAIL"
+        assert "is_active" in empty_res.summary
+        assert "index_status" in empty_res.summary
+
     def test_rehearsal_workflow_contract_and_missing_report_handling(self, tmp_path: Path) -> None:
         raw_text = REHEARSAL_WORKFLOW.read_text(encoding="utf-8")
         assert "ALTER TABLE rag_chunks" not in raw_text
@@ -640,7 +774,7 @@ class TestPhase7StagingVerify:
 
         match = re.search(r"python - <<'PY'\n(.*?)\nPY", run_script, flags=re.DOTALL)
         assert match is not None
-        heredoc_code = textwrap.dedent(match.group(1))
+        heredoc_code = match.group(1)
 
         missing_proc = subprocess.run(
             [sys.executable, "-c", heredoc_code],
@@ -714,3 +848,62 @@ class TestPhase7StagingVerify:
         assert main_creates and "127.0.0.1:15432/postgres" in main_creates[0][1]
         assert rag_creates and "127.0.0.1:15433/postgres" in rag_creates[0][1]
         assert len(rag_drops) >= 2 and all("127.0.0.1:15433/postgres" in c[1] for c in rag_drops)
+
+    @pytest.mark.parametrize(
+        "rag_restore_dsn",
+        [
+            "postgresql://rag_admin:rag%40secret%2F1@127.0.0.1:15433/kbo_rag_restore_verify",
+        ],
+    )
+    def test_restore_drill_split_derived_admin_dsn_uses_pgpassword_and_clean_argv(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        rag_restore_dsn: str,
+    ) -> None:
+        encoded_rag_pw = "rag%40secret%2F1"
+        decoded_rag_pw = "rag@secret/1"
+        base = _make_valid_config(tmp_path)
+        cfg = p7.StagingConfig(**{**base.__dict__, "restore_rag_dsn": rag_restore_dsn})
+        cfg.backup_dir.mkdir(parents=True, exist_ok=True)
+        main_dump = cfg.backup_dir / "bega_staging.dump"
+        rag_dump = cfg.backup_dir / "kbo_rag_staging.dump"
+        main_dump.write_bytes(b"dummy-main-dump")
+        rag_dump.write_bytes(b"dummy-rag-dump")
+        (cfg.backup_dir / "SHA256SUMS").write_text(
+            f"{p7._sha256_file(main_dump)}  {main_dump.name}\n{p7._sha256_file(rag_dump)}  {rag_dump.name}\n",
+            encoding="utf-8",
+        )
+        (cfg.backup_dir / "main_pre_manifest.txt").write_text("game_total|1\n", encoding="utf-8")
+        (cfg.backup_dir / "rag_pre_manifest.txt").write_text("rag_chunks_total|1\n", encoding="utf-8")
+
+        monkeypatch.setattr(p7.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.delenv("PGPASSWORD", raising=False)
+        calls: list[tuple[list[str], dict[str, str]]] = []
+
+        def _ok_subprocess(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            calls.append((list(cmd), dict(kwargs.get("env") or {})))
+            if cmd[0] == "psql" and "UNION ALL" in cmd[-1]:
+                if "game_total" in cmd[-1]:
+                    return subprocess.CompletedProcess(cmd, 0, "game_total|1\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "rag_chunks_total|1\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(p7.subprocess, "run", _ok_subprocess)
+        res = p7.run_restore_drill(cfg)
+        assert res.status == "PASS", res.summary
+
+        derived_admin_calls = [
+            (cmd, env) for cmd, env in calls if cmd[0] == "psql" and "127.0.0.1:15433/postgres" in cmd[1]
+        ]
+        assert len(derived_admin_calls) >= 3
+        for cmd, env in derived_admin_calls:
+            joined = " ".join(cmd)
+            assert encoded_rag_pw not in joined
+            assert decoded_rag_pw not in joined
+            assert env.get("PGPASSWORD") == decoded_rag_pw
+            assert cmd[1].startswith("postgresql://rag_admin@127.0.0.1:15433/postgres")
+
+        for preview in res.commands:
+            assert encoded_rag_pw not in preview
+            assert decoded_rag_pw not in preview

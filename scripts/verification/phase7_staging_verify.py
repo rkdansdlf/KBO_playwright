@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import parse_qs, unquote, urlparse, urlsplit, urlunparse, urlunsplit
+from urllib.parse import parse_qs, quote, unquote, urlparse, urlsplit, urlunparse, urlunsplit
 
 from src.db.url_sanitizer import sanitize_database_url
 
@@ -204,24 +204,72 @@ def ensure_valid_staging_config(config: StagingConfig) -> None:
 
 
 _DSN_TOKEN_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>]+")
+_PG_SCHEME_RE = re.compile(r"^(?:postgres|postgresql(?:\+[a-zA-Z0-9_.-]+)?)$", re.IGNORECASE)
+_DSN_TRAILING_PUNCT = ",.;:)]}'\"`"
+
+
+def _is_pg_dsn(value: str) -> bool:
+    if "://" not in value:
+        return False
+    scheme = value.split("://", 1)[0]
+    return bool(_PG_SCHEME_RE.match(scheme))
+
+
+def _strip_userinfo_password(netloc: str) -> tuple[str, str | None, str | None]:
+    if not netloc or "@" not in netloc:
+        return netloc, None, None
+    userinfo, hostport = netloc.rsplit("@", 1)
+    if ":" not in userinfo:
+        return netloc, None, None
+    user, _, raw_pw = userinfo.partition(":")
+    if not raw_pw:
+        return netloc, None, None
+    clean_netloc = f"{user}@{hostport}" if user else hostport
+    return clean_netloc, unquote(raw_pw), raw_pw
+
+
+def _strip_query_password(query: str) -> tuple[str, str | None, list[str]]:
+    if not query:
+        return query, None, []
+    kept_params: list[str] = []
+    raw_passwords: list[str] = []
+    query_pw: str | None = None
+    removed = False
+    for item in query.split("&"):
+        key, sep, raw_val = item.partition("=")
+        if sep == "=" and (key == "password" or unquote(key) == "password"):
+            removed = True
+            if raw_val:
+                raw_passwords.append(raw_val)
+                query_pw = unquote(raw_val)
+        else:
+            kept_params.append(item)
+    return ("&".join(kept_params) if removed else query), query_pw, raw_passwords
+
+
+def _parse_dsn_credentials(dsn: str) -> tuple[str, str | None, tuple[str, ...]]:
+    """Extract (clean_dsn, effective_decoded_password, raw_password_tokens) from a DSN."""
+    if not dsn or "://" not in dsn:
+        return dsn, None, ()
+    try:
+        parts = urlsplit(dsn)
+    except ValueError:
+        msg = f"Invalid database URL: {sanitize_database_url(dsn)}"
+        raise ValueError(msg) from None
+
+    new_netloc, userinfo_pw, raw_userinfo_pw = _strip_userinfo_password(parts.netloc)
+    new_query, query_pw, raw_query_pws = _strip_query_password(parts.query)
+
+    raw_secrets = ([raw_userinfo_pw] if raw_userinfo_pw else []) + raw_query_pws
+    effective_pw = userinfo_pw if userinfo_pw is not None else query_pw
+    clean_dsn = urlunsplit((parts.scheme, new_netloc, parts.path, new_query, parts.fragment))
+    return clean_dsn, effective_pw, tuple(raw_secrets)
 
 
 def split_dsn_password(dsn: str) -> tuple[str, str | None]:
     """Split a PostgreSQL DSN into (dsn_without_password, decoded_password_or_none)."""
-    if not dsn or "://" not in dsn:
-        return dsn, None
-    parts = urlsplit(dsn)
-    if not parts.netloc or "@" not in parts.netloc:
-        return dsn, None
-    userinfo, hostport = parts.netloc.rsplit("@", 1)
-    if ":" not in userinfo:
-        return dsn, None
-    user, _, raw_password = userinfo.partition(":")
-    if not raw_password:
-        return dsn, None
-    new_netloc = f"{user}@{hostport}" if user else hostport
-    clean_dsn = urlunsplit((parts.scheme, new_netloc, parts.path, parts.query, parts.fragment))
-    return clean_dsn, unquote(raw_password)
+    clean_dsn, password, _ = _parse_dsn_credentials(dsn)
+    return clean_dsn, password
 
 
 def _extract_config_secrets(config: StagingConfig) -> list[str]:
@@ -238,16 +286,12 @@ def _extract_config_secrets(config: StagingConfig) -> list[str]:
     for dsn in dsns:
         if not dsn:
             continue
-        _, decoded_pw = split_dsn_password(dsn)
-        if decoded_pw:
-            secrets.add(decoded_pw)
-        parts = urlsplit(dsn)
-        if "@" in parts.netloc:
-            userinfo, _ = parts.netloc.rsplit("@", 1)
-            if ":" in userinfo:
-                _, _, raw_pw = userinfo.partition(":")
-                if raw_pw:
-                    secrets.add(raw_pw)
+        _, _, raw_passwords = _parse_dsn_credentials(dsn)
+        for raw_pw in raw_passwords:
+            decoded = unquote(raw_pw)
+            for candidate in (raw_pw, decoded, quote(decoded, safe="")):
+                if candidate:
+                    secrets.add(candidate)
     return sorted(secrets, key=len, reverse=True)
 
 
@@ -256,9 +300,9 @@ def sanitize_stderr_text(text: str, config: StagingConfig) -> str:
 
     def _replace_dsn(match: re.Match[str]) -> str:
         token = match.group(0)
-        if token.startswith(("http://", "https://", "ws://", "wss://")):
+        if not _is_pg_dsn(token):
             return token
-        core = token.rstrip(",.;)")
+        core = token.rstrip(_DSN_TRAILING_PUNCT)
         suffix = token[len(core) :]
         return f"{sanitize_database_url(core)}{suffix}"
 
@@ -588,6 +632,55 @@ def run_backup(config: StagingConfig) -> StageResult:
     return StageResult("backup", "PASS", "Main + RAG manifests, custom dumps, and SHA256SUMS verified", cmds)
 
 
+def _verify_bega_ai_columns(
+    ai_schema_proc: subprocess.CompletedProcess[str] | None,
+    cmds: list[str],
+) -> StageResult | None:
+    if ai_schema_proc is None:
+        return None
+    found_columns = {line.strip() for line in ai_schema_proc.stdout.splitlines() if line.strip()}
+    missing_columns = [col for col in ("is_active", "index_status") if col not in found_columns]
+    if missing_columns:
+        return StageResult(
+            "migrations",
+            "FAIL",
+            f"bega_AI schema verification missing rag_chunks columns: {', '.join(missing_columns)}",
+            cmds,
+            {"missing_columns": missing_columns},
+        )
+    return None
+
+
+def _run_bega_ai_migrations(
+    config: StagingConfig,
+    cmds: list[str],
+) -> tuple[list[subprocess.CompletedProcess[str]], subprocess.CompletedProcess[str] | None, StageResult | None]:
+    if config.bega_ai_dir is None:
+        return [], None, None
+    if not config.dry_run and (blocked := _blocked_missing_bins("migrations", ("psql",))):
+        return [], None, blocked
+    script_path = config.bega_ai_dir / "scripts" / "migrate_ai_runtime_schema.sh"
+    clean_rag_cli_dsn, rag_cli_pw = split_dsn_password(config.rag_cli_dsn)
+    ai_env = _pg_env_overrides(rag_cli_pw, {"AI_SCHEMA_DB_URL": clean_rag_cli_dsn})
+    ai_procs = [
+        _run_cmd(["bash", str(script_path)], config=config, recorded_commands=cmds, env_overrides=ai_env)
+        for _ in range(2)
+    ]
+    ai_schema_proc = _run_psql(
+        config.rag_cli_dsn,
+        (
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema='public' AND table_name='rag_chunks' "
+            "AND column_name IN ('is_active','index_status') "
+            "ORDER BY column_name;"
+        ),
+        config=config,
+        recorded_commands=cmds,
+        tuples_only=True,
+    )
+    return ai_procs, ai_schema_proc, None
+
+
 def run_migrations(config: StagingConfig) -> StageResult:
     """Verify 2x idempotent migrations for KBO_playwright, bega_AI, and bega_backend."""
     cmds: list[str] = []
@@ -621,30 +714,10 @@ def run_migrations(config: StagingConfig) -> StageResult:
             )
         )
 
-    if config.bega_ai_dir is not None:
-        if blocked := (None if config.dry_run else _blocked_missing_bins("migrations", ("psql",))):
-            return blocked
-        script_path = config.bega_ai_dir / "scripts" / "migrate_ai_runtime_schema.sh"
-        clean_rag_cli_dsn, rag_cli_pw = split_dsn_password(config.rag_cli_dsn)
-        ai_env = _pg_env_overrides(rag_cli_pw, {"AI_SCHEMA_DB_URL": clean_rag_cli_dsn})
-        for _ in range(2):
-            procs.append(
-                _run_cmd(
-                    ["bash", str(script_path)],
-                    config=config,
-                    recorded_commands=cmds,
-                    env_overrides=ai_env,
-                )
-            )
-        procs.append(
-            _run_psql(
-                config.rag_cli_dsn,
-                "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='rag_chunks' AND column_name='index_status';",
-                config=config,
-                recorded_commands=cmds,
-                tuples_only=True,
-            )
-        )
+    ai_procs, ai_schema_proc, ai_blocked = _run_bega_ai_migrations(config, cmds)
+    if ai_blocked is not None:
+        return ai_blocked
+    procs.extend(ai_procs)
 
     if config.bega_backend_dir is not None:
         procs.append(
@@ -659,7 +732,8 @@ def run_migrations(config: StagingConfig) -> StageResult:
     if config.dry_run:
         return StageResult("migrations", "DRY_RUN", "Idempotent migration verification plan validated", cmds)
 
-    failures = [p for p in procs if p.returncode != 0]
+    all_procs = [*procs, ai_schema_proc] if ai_schema_proc is not None else procs
+    failures = [p for p in all_procs if p.returncode != 0]
     if failures:
         return StageResult(
             "migrations",
@@ -668,6 +742,8 @@ def run_migrations(config: StagingConfig) -> StageResult:
             cmds,
             {"stderr": _format_failure_stderr(failures, config)},
         )
+    if column_failure := _verify_bega_ai_columns(ai_schema_proc, cmds):
+        return column_failure
     return StageResult("migrations", "PASS", "All configured migration chains applied and verified idempotently", cmds)
 
 
