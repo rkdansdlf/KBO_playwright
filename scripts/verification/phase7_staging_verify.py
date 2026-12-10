@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlunparse
 
 from src.db.url_sanitizer import sanitize_database_url
 
@@ -779,37 +779,55 @@ def run_service_contracts(config: StagingConfig) -> StageResult:
     return StageResult("service-contracts", "PASS", "Backend, AI, Frontend health and contract checks passed", cmds)
 
 
+def _admin_dsn_for_target(target_dsn: str, fallback_admin_dsn: str) -> str:
+    if not target_dsn:
+        return fallback_admin_dsn
+    parsed_target = urlparse(target_dsn)
+    parsed_fallback = urlparse(fallback_admin_dsn)
+    if (parsed_target.hostname, parsed_target.port) != (parsed_fallback.hostname, parsed_fallback.port):
+        return urlunparse(parsed_target._replace(path="/postgres", query="", fragment=""))
+    return fallback_admin_dsn
+
+
 def _cleanup_restore_dbs(config: StagingConfig, cmds: list[str]) -> None:
     if not config.restore_admin_dsn:
         return
-    for db_name in (RESTORE_MAIN_DB_NAME, RESTORE_RAG_DB_NAME):
-        _run_psql(
-            config.restore_admin_dsn,
-            f"DROP DATABASE IF EXISTS {db_name};",
-            config=config,
-            recorded_commands=cmds,
-        )
+    main_admin = _admin_dsn_for_target(config.restore_main_dsn, config.restore_admin_dsn)
+    rag_admin = _admin_dsn_for_target(config.restore_rag_dsn, config.restore_admin_dsn)
+    _run_psql(
+        main_admin,
+        f"DROP DATABASE IF EXISTS {RESTORE_MAIN_DB_NAME};",
+        config=config,
+        recorded_commands=cmds,
+    )
+    _run_psql(
+        rag_admin,
+        f"DROP DATABASE IF EXISTS {RESTORE_RAG_DB_NAME};",
+        config=config,
+        recorded_commands=cmds,
+    )
 
 
 def _prepare_restore_dbs(config: StagingConfig, cmds: list[str]) -> list[subprocess.CompletedProcess[str]]:
+    main_admin = _admin_dsn_for_target(config.restore_main_dsn, config.restore_admin_dsn)
+    rag_admin = _admin_dsn_for_target(config.restore_rag_dsn, config.restore_admin_dsn)
     return [
         _run_psql(
-            config.restore_admin_dsn,
+            main_admin,
             f"DROP DATABASE IF EXISTS {RESTORE_MAIN_DB_NAME};",
             config=config,
             recorded_commands=cmds,
         ),
         _run_psql(
-            config.restore_admin_dsn,
+            rag_admin,
             f"DROP DATABASE IF EXISTS {RESTORE_RAG_DB_NAME};",
             config=config,
             recorded_commands=cmds,
         ),
+        _run_psql(main_admin, f"CREATE DATABASE {RESTORE_MAIN_DB_NAME};", config=config, recorded_commands=cmds),
+        _run_psql(rag_admin, f"CREATE DATABASE {RESTORE_RAG_DB_NAME};", config=config, recorded_commands=cmds),
         _run_psql(
-            config.restore_admin_dsn, f"CREATE DATABASE {RESTORE_MAIN_DB_NAME};", config=config, recorded_commands=cmds
-        ),
-        _run_psql(
-            config.restore_admin_dsn, f"CREATE DATABASE {RESTORE_RAG_DB_NAME};", config=config, recorded_commands=cmds
+            config.restore_main_dsn, "CREATE EXTENSION IF NOT EXISTS vector;", config=config, recorded_commands=cmds
         ),
         _run_psql(
             config.restore_rag_dsn, "CREATE EXTENSION IF NOT EXISTS vector;", config=config, recorded_commands=cmds

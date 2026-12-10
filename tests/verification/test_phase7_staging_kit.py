@@ -123,6 +123,12 @@ class TestStagingComposeContract:
         assert "keepalives=1" in crawler_env["DATABASE_URL"]
         assert "keepalives=1" in crawler_env["PGVECTOR_URL"]
 
+    def test_staging_dbs_use_pgvector_image(self) -> None:
+        doc = _load_staging()
+        services = doc["services"]
+        for name in ("staging-main-db", "staging-rag-db"):
+            assert services[name]["image"].startswith("pgvector/pgvector:pg16@sha256:"), name
+
     def test_staging_env_example_exists_without_real_credentials(self) -> None:
         assert STAGING_ENV_EXAMPLE.exists()
         content = STAGING_ENV_EXAMPLE.read_text(encoding="utf-8")
@@ -350,3 +356,45 @@ class TestPhase7StagingVerify:
         tail_sql = [" ".join(c) for c in invoked[-2:]]
         assert any(f"DROP DATABASE IF EXISTS {p7.RESTORE_MAIN_DB_NAME};" in item for item in tail_sql)
         assert any(f"DROP DATABASE IF EXISTS {p7.RESTORE_RAG_DB_NAME};" in item for item in tail_sql)
+
+    def test_restore_drill_targets_split_rag_server_for_create_and_drop(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        cfg = _make_valid_config(tmp_path)
+        cfg.backup_dir.mkdir(parents=True, exist_ok=True)
+        main_dump = cfg.backup_dir / "bega_staging.dump"
+        rag_dump = cfg.backup_dir / "kbo_rag_staging.dump"
+        main_dump.write_bytes(b"dummy-main-dump")
+        rag_dump.write_bytes(b"dummy-rag-dump")
+        (cfg.backup_dir / "SHA256SUMS").write_text(
+            f"{p7._sha256_file(main_dump)}  {main_dump.name}\n{p7._sha256_file(rag_dump)}  {rag_dump.name}\n",
+            encoding="utf-8",
+        )
+        (cfg.backup_dir / "main_pre_manifest.txt").write_text("game_total|1\n", encoding="utf-8")
+        (cfg.backup_dir / "rag_pre_manifest.txt").write_text("rag_chunks_total|1\n", encoding="utf-8")
+
+        monkeypatch.setattr(p7.shutil, "which", lambda name: f"/usr/bin/{name}")
+        invoked: list[list[str]] = []
+
+        def _ok_subprocess(cmd: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            invoked.append(cmd)
+            if cmd[0] == "psql" and "UNION ALL" in cmd[-1]:
+                if "game_total" in cmd[-1]:
+                    return subprocess.CompletedProcess(cmd, 0, "game_total|1\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "rag_chunks_total|1\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(p7.subprocess, "run", _ok_subprocess)
+        res = p7.run_restore_drill(cfg)
+        assert res.status == "PASS", res.summary
+
+        main_creates = [c for c in invoked if c[0] == "psql" and f"CREATE DATABASE {p7.RESTORE_MAIN_DB_NAME};" in c[-1]]
+        rag_creates = [c for c in invoked if c[0] == "psql" and f"CREATE DATABASE {p7.RESTORE_RAG_DB_NAME};" in c[-1]]
+        rag_drops = [
+            c for c in invoked if c[0] == "psql" and f"DROP DATABASE IF EXISTS {p7.RESTORE_RAG_DB_NAME};" in c[-1]
+        ]
+        assert main_creates and "127.0.0.1:15432/postgres" in main_creates[0][1]
+        assert rag_creates and "127.0.0.1:15433/postgres" in rag_creates[0][1]
+        assert len(rag_drops) >= 2 and all("127.0.0.1:15433/postgres" in c[1] for c in rag_drops)
