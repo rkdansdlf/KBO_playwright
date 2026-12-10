@@ -412,10 +412,13 @@ jobs:
         run: python -m src.cli.bootstrap_rag_eval_corpus --apply --json
       # The schema above comes from ORM create_all, which does not build the
       # expression/vector indexes production gets from migrations. Apply the
-      # same migration files after the corpus is loaded (ivfflat clusters on
-      # existing rows) so audit_rag_index checks what production has.
-      # Split mode: dense vector index lives in the vector store (006), so
-      # 068 (shared-DB ivfflat) is not applied to the primary store.
+      # same migration files after the corpus is loaded (both index types build
+      # on existing rows) so audit_rag_index checks what production has.
+      # Split mode: the dense vector index lives in the vector store, so 068
+      # (shared-DB ivfflat) is not applied to the primary store.
+      # 007 (not 006) is the dense index: the search path casts to halfvec, and
+      # production carries the halfvec HNSW index, so 006's `vector_cosine_ops`
+      # shape no longer satisfies `rag_search_index_contract`.
       - name: Apply primary RAG search index migrations
         env:
           RAG_TEST_DB_URL: postgresql+psycopg://postgres:postgres@localhost:5432/kbo_rag_primary
@@ -445,7 +448,7 @@ jobs:
           import os
 
           engine = create_engine_for_url(os.environ['PGVECTOR_TEST_URL'])
-          sql = Path('migrations/pgvector/006_embedding_ivfflat_index.sql').read_text(encoding='utf-8')
+          sql = Path('migrations/pgvector/007_embedding_halfvec_index.sql').read_text(encoding='utf-8')
           with engine.begin() as conn:
               for stmt in split_sql_statements(sql):
                   conn.exec_driver_sql(stmt)

@@ -7,6 +7,9 @@ formatting PostgreSQL actually produces rather than a tidy approximation.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 from src.services.rag_search_index_contract import (
     REQUIRED_SEARCH_INDEXES,
     missing_search_indexes,
@@ -130,3 +133,51 @@ def test_a_lexical_index_without_the_title_is_not_coverage() -> None:
     )
     missing = missing_search_indexes([content_only, GAME_DATE, DENSE, SOURCE])
     assert missing == ["lexical candidate index (RagSearchEngine._postgresql_candidates)"]
+
+
+# --- the files that build the indexes ---------------------------------------
+#
+# The contract above is only worth anything if some committed migration builds
+# the shape it requires. Until 2026-12-10 none did: `migrations/pgvector/006`
+# still created an ivfflat `vector_cosine_ops` index, the halfvec HNSW index
+# production carries had been built outside the chain, and CI's rag-acceptance
+# job applied 006 and then failed the audit. The check below reads the chain
+# itself, so a shape change has to reach a migration file, not just the code.
+
+PGVECTOR_MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations" / "pgvector"
+_CREATE_INDEX = re.compile(r"CREATE\s+(?:UNIQUE\s+)?INDEX\b.*?;", re.IGNORECASE | re.DOTALL)
+
+
+def _chain_index_definitions(*names: str) -> list[tuple[str, str]]:
+    """Return ``(file name, CREATE INDEX statement)`` pairs from the pgvector chain."""
+    definitions: list[tuple[str, str]] = []
+    for name in names:
+        sql = (PGVECTOR_MIGRATIONS / name).read_text(encoding="utf-8")
+        definitions.extend((name, statement) for statement in _CREATE_INDEX.findall(sql))
+    return definitions
+
+
+def test_the_pgvector_chain_builds_the_dense_index_the_contract_requires() -> None:
+    """A fresh environment must be able to reproduce production's dense index."""
+    chain = _chain_index_definitions("006_embedding_ivfflat_index.sql", "007_embedding_halfvec_index.sql")
+    missing = missing_search_indexes(chain)
+    assert "dense vector index (VectorSearchRepository)" not in missing
+    assert any("halfvec_cosine_ops" in statement.replace(" ", "") for _, statement in chain)
+
+
+def test_the_legacy_ivfflat_file_alone_still_leaves_the_dense_index_missing() -> None:
+    """Documents why 007 exists: 006's shape cannot serve the halfvec query."""
+    legacy = _chain_index_definitions("006_embedding_ivfflat_index.sql")
+    assert "dense vector index (VectorSearchRepository)" in missing_search_indexes(legacy)
+
+
+def test_the_halfvec_index_keeps_productions_parameters_and_partial_predicate() -> None:
+    """m/ef_construction and the partial predicate decide which rows the index covers."""
+    ((_, statement),) = [
+        pair for pair in _chain_index_definitions("007_embedding_halfvec_index.sql") if "halfvec_cosine_ops" in pair[1]
+    ]
+    normalized = " ".join(statement.lower().split())
+    assert "using hnsw" in normalized
+    assert "m = 16" in normalized
+    assert "ef_construction = 64" in normalized
+    assert "where embedding is not null" in normalized
