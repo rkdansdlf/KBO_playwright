@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.db.engine import SessionLocal
 from src.repositories.parking_lot_repository import ParkingFeeKindRepository, ParkingLotRepository
+from src.repositories.player_repository import PlayerRepository
 from src.repositories.roster_transaction_repository import RosterTransactionRepository
 from src.repositories.source_registry_repository import (
     DataSourceRepository,
@@ -138,9 +139,30 @@ def _save_food(session: Session, data: Sequence[dict]) -> SaveOutcome:
     return SaveOutcome(saved=saved, failed=failed)
 
 
+def _save_player_movement(session: Session, data: Sequence[dict]) -> SaveOutcome:
+    """Persist Trade.aspx movement rows through the crawler's own saver.
+
+    ``PlayerRepository.save_player_movements`` upserts on
+    (movement_date, team_code, player_name, section) and resolves team/player
+    identity itself, so a replayed snapshot lands exactly as the live crawl
+    would have written it.
+    """
+    repo = PlayerRepository(session)
+    saved = failed = 0
+    for item in data:
+        try:
+            repo.save_player_movements([item])
+            saved += 1
+        except (*PERSIST_EXCEPTIONS, KeyError):
+            failed += 1
+            logger.exception("Player movement save failed: %s", item.get("player_name", ""))
+    return SaveOutcome(saved=saved, failed=failed)
+
+
 _DOMAIN_SAVERS: dict[str, Callable[[Session, Sequence[dict]], SaveOutcome]] = {
     "parking": _save_parking,
     "food": _save_food,
+    "player_movement": _save_player_movement,
 }
 
 

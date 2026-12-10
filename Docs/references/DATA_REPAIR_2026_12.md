@@ -571,6 +571,141 @@ legacy/현행 코드 행이 공존할 수 있다. 7명은 값이 완전히 같�
   재수집 중 투수 `hit_batters`에 볼넷+사구 합계(`bbhp`)가 그대로 들어가는 파서 버그를
   발견해 수정했다(`0e650d70`) — 다른 연도의 Naver 수집분에도 같은 왜곡이 있을 수 있다.
 
+### 3.6 `bbhp` 왜곡 전 연도 전수 조사 — **APPLIED / VERIFIED (2026-12-10)**
+
+**판정 기준**: Naver 투수 행의 `bbhp`는 **볼넷 + 사구 합계**다. 따라서 저장된
+`hit_batters = bbhp`는 항등식 `사구 = bbhp − 볼넷`의 역을 적용해야 원값이 된다.
+연도·리그별로 `hit_batters / (walks_allowed + 배팅 hbp)` 비율을 재면 왜곡 여부가
+1.0(왜곡) / 0.1~0.2(정상)로 갈린다. 정상 KBO의 사구는 볼넷의 10~15%다.
+
+**왜곡이 확인된 (연도, 리그 코드)**: 2008·2009·2010(REGULAR), 2015~2019(REGULAR,
+2018/2019는 전시 포함), 2021(전시), 2024·2025(올스타), **2026 REGULAR·전시·WC·준PO**.
+2026이 가장 심각했다 — 게임 레벨 사구 6,157 vs 공식 시즌 행 838(7.3배).
+
+**적용**: `hit_batters = GREATEST(hit_batters − walks_allowed, 0)` —
+백업 `data/repair_backups/gps_bbhp_pre_20261210T035019.csv`(sha256 `f6762d0b…`,
+11,504행, 값이 바뀌는 행만) → **11,504행 UPDATE**(rowcount 일치 단정) → 별도 연결 검증.
+
+| 연도/리그 | 정정 후 투구 HBP | 배팅 HBP | 차이 |
+|---|---|---|---|
+| 2026 REGULAR | **838** | 838 | 0 |
+| 2026 전시/WC/준PO/PO | 67/2/3/4 | 67/2/3/4 | 0 |
+| 2024 올스타·2025 올스타 | 0/2 | 0/2 | 0 |
+| 2021 전시 | 35 | 35 | 0 |
+| 2019 REGULAR | 78 | 78 | 0 |
+| 2016 REGULAR | 113 | 113 | 0 |
+| 2008 / 2009 | 268 / 323 | 267 / 321 | +1 / +2 |
+| 2010 / 2015 / 2017 / 2018 | 626 / 124 / 129 / 109 | 650 / 131 / 128 / 113 | −24 / −7 / +1 / −4 |
+
+잔차는 그 해 원천 코퍼스가 부분 결손이라 `bbhp`가 0으로 저장된 행이 남은 것이다
+(음수는 `GREATEST`로 0 처리, 2행).
+
+**시즌·팀 누적 전파 정정 (같은 날 2차)**: 게임 레벨만 고치면 게임 집계에서 파생된
+`player_season_pitching` 행이 옛 값을 그대로 유지한다. 실제로 2008~2019의
+`MANUAL_RECALC`/`FINAL_VERIFICATION` 행은 `hbp/볼넷 = 1.10~1.20`(bbhp 그대로)이었고,
+공식 크롤인 `PROFILE` 행만 `0.12~0.23`이었다. `player_id`로 게임 합계와 대조해
+**1,043행**을 정정했다(백업 `psp_bbhp_pre_20261210T035605.csv`, sha256 `bd71b101…`,
+시즌 2008:111·2009:127·2010:163·2015:132·2016:137·2017:115·2018:136·2019:122,
+HBP 합계 11,258 → **1,758**). `team_season_pitching`은 2026-07-18 스냅샷이라 함께 낡아
+있었으므로(합계 12,679) 백업(`tsp_bbhp_pre_20261210T035641.csv`, sha256 `e815f33d…`,
+93행) 후 `recalc_team_stats --type pitching --save`로 8개 시즌을 재계산했다.
+
+정정 후 `hbp/볼넷`은 `MANUAL_RECALC` **0.12~0.20**, `PROFILE` 0.12~0.21로 정상 범위다.
+게이트는 2008·2009·2010·2016·2017·2018·2019 전 항목 PASSED, **2015만 개인
+Batting/Pitching FAILED**인데 이는 `Transactional PA > Cumulative PA` 20건·
+`Transactional Outs > Cumulative Outs` 6건으로, 손대지 않은 PA·아웃 누적의 부분
+코퍼스 문제다(부분 결손 시즌이라 이번 정정과 무관, 종전부터 존재).
+
+`team_season_pitching`의 구 프랜차이즈 코드 행(`SK`·`NX`·`WO`)은 대응하는 선수 행이
+없어 재계산이 닿지 않는다(SK 2018 HBP 41 vs 선수 합 0). 플레이어가 `SSG`/`KH`로
+적재된 별개 문제이며 백업 대조로 **이번 변경 전과 동일함**을 확인했다 — 손대지 않고
+보고만 한다.
+
+**같은 조사에서 드러난 별개 결함 — 투구 볼넷 자체가 비어 있는 시즌**:
+`game_pitching_stats.walks_allowed`를 게임 단위로 배팅 볼넷과 비교하면 다음 시즌은
+**경기 대부분에서 0**이다(값 누락이며 계산 결과가 아니다). `bbhp` 정정으로는 고칠 수 없다.
+
+| 시즌 | 완료 경기 | `pitBB=0` 경기 | 게임 BB / 배팅 BB |
+|---|---|---|---|
+| 2020 | 720 | 352 | 2,768 / 5,237 (53%) |
+| 2021 | 720 | **717** | 21 / 5,699 (0%) |
+| 2022 | 730 | **715** | 38 / 4,752 (1%) |
+| 2023 | 720 | **714** | 53 / 4,962 (1%) |
+| 2025 | 736 | **734** | 11 / 5,038 (0%) |
+
+2024·2026은 100%(2024는 재수집으로 복구). 2011~2019는 투구·배팅이 **같이** 낮아
+(2016년 타격 SO/경기 2.1 vs 정상 13~15) 볼넷만의 문제가 아니라 그 코퍼스 자체가
+부분 결손이다 — 이는 재수집 없이는 원리적으로 복원 불가다. 2001~2007은 원천 부재.
+
+**따라서 남은 조치**는 위 5개 시즌(약 3,630경기)의 Naver 레코드 재수집이며,
+2024에서 검증한 절차(백업 → prefetch → `force=True` 재수집 → 시즌 행 갱신 →
+`recalc_team_stats` → 게이트)를 그대로 쓴다. 별도 승인 대상으로 남긴다.
+
+### 3.7 2026 팀 집계 5개월 지연 — **APPLIED / VERIFIED (2026-12-10)**
+
+`team_season_batting`/`team_season_pitching`의 2026 REGULAR 행이 **2026-07-18 15:25**
+생성본이어서 8~11월 경기가 반영되지 않았다(게이트 `Team Batting`/`Team Pitching` FAILED:
+KH at_bats +243, HH runs_allowed +14 등). 파생 집계이므로 원천에서 재계산했다 —
+백업 `tsb_2026_pre_20261210T125150.csv`(sha256 `951fe208…`),
+`tsp_2026_pre_…`(sha256 `6dee56c5…`) → `recalc_team_stats --season 2026 --type all --save`
+(각 10행 UPSERT) → **2026 게이트 전 항목 PASSED**.
+
+정합 확인: 2026 REGULAR 사구 **게임 838 = 시즌 892(공식 누적) = 팀 855**(집계 시점 차),
+볼넷 게임 5,319 = 배팅 5,319.
+
+### 3.8 RAG 올스타 청크 메타 정합 — **APPLIED / VERIFIED (2026-12-10)**
+
+15개 올스타 경기(`kbo_seasons.league_type_code=6`, 2010~2026)의 청크 190행이
+`league_type_code=0`(정규시즌, 163행) 또는 `4`(플레이오프, 27행 — 2026 올스타분)로
+저장돼 있었다. 2026분은 올스타 시즌이 code=4 "플레이오프"로 잘못 저장돼 있던 시절의
+잔재다. `WHERE league_type_code=0` 필터 검색이 올스타 경기를 정규시즌 경기로,
+`code=4` 필터가 2026 올스타를 플레이오프 경기로 반환하는 오염이었다.
+
+**결정**: `ALLSTAR`(6)는 `build_rag_index._INDEXED_SEASON_TYPE_CODES`에 **넣지 않는다**
+(시범경기와 같은 취급 — 시즌 질의가 묻는 경기가 아니다). 대신 기존 청크의 메타만
+정본 코드로 정합한다. 임베딩·본문은 건드리지 않는다(`content_hash`에 리그 코드가 없음).
+
+- 게임 스코프 5종 116행: 기존 스크립트 `backfill_rag_league_type_codes --apply`
+  (백업 `rag_league_codes_20261210T181643.csv`, sha256 `92c379bc…`,
+  scanned=231,012 · pending=116 · updated=116 — pending 전량이 올스타분과 일치).
+- 레거시 소스(game_summary 64 · game_metadata 5 · game_flow_summary 5) 74행:
+  `meta.game_id`가 올스타 경기인 행을 code=6으로. 백업
+  `rag_allstar_legacy_pre_20261210T092931.csv`(sha256 `5adcc2e9…`) → 74행 UPDATE.
+- 별도 연결 검증: 올스타 15경기 청크 190행 **전부 `league_type_code=6`**, 잔여 0.
+
+남은 것: 2024·2025 올스타에는 `game` 소스 청크가 없다(인덱싱 제외 정책상 재생성되지
+않음). 포함하려면 `_INDEXED_SEASON_TYPE_CODES`에 `ALLSTAR`를 넣는 코드 변경이 필요하고,
+그 결정은 별도로 남긴다.
+
+### 3.9 스냅샷 파서 `kbo_player_movement` 등록 — **APPLIED / VERIFIED (2026-12-10)**
+
+`raw_source_snapshots` 631건 중 파서가 등록되지 않은 소스키는 7종 36건이었다
+(`kbo_player_movement` 19 · `kbo_player_register` 8 · `mlbpark_bullpen` 3 ·
+`naver_sports_news` 2 · `kbo_team_info` 2 · `kbo_official_events` 1 ·
+`kbo_team_history` 1). 우선순위에 따라 `kbo_player_movement`부터 등록했다.
+
+- **파서** (`src/parsers/registry.py::_parse_player_movement`): 크롤러의 인페이지
+  추출(`.tbl-type02` tbody 행, 일자/구분/팀/선수/비고, 셀 5개 미만·일자 없음 행 제외)을
+  오프라인으로 재현한다. 실측: 로컬 아티팩트 9건 중 스냅샷 1·2·110은 20행, 28·56은
+  0행(빈 연도 페이지)으로 파싱되고, 스냅샷 1의 20행은 `player_movements`에 이미
+  저장된 행과 **20/20 일치**했다.
+- **저장 도메인 신설** (`src/services/snapshot_persist.py::_save_player_movement`):
+  종전 `target_domain='roster'`는 `RosterTransactionRepository`로 잘못 배선돼 있었다
+  (레코드 형식이 달라 `dedupe_key` KeyError로 전량 실패했을 것). 크롤러 자신의
+  `PlayerRepository.save_player_movements` 업서트(일자+팀+선수+구분)를 타는
+  `player_movement` 도메인을 만들고, 시드(`seed_data_sources.py`)와 DB 행의
+  `target_domain`을 정정했다(백업 `ds_movement_domain_pre_20261210T093407.csv`,
+  sha256 `b785d98b…`).
+- **종단 검증**: 스냅샷 1에 대해 가드 2종(`KBO_ALLOW_SNAPSHOT_REPLAY=1` +
+  `KBO_ALLOW_SNAPSHOT_PERSIST=1`)으로 `snapshot replay --apply --persist` →
+  parsed 20 · success, `player_movements` 6,599행 **불변**(멱등 업서트 확인),
+  스냅샷 `parse_status='done'`.
+- 테스트: 파서 4건 + persist 2건 신규, 미등록 예시 테스트의 키를 `kbo_team_history`로
+  교체(계약 변경에 맞춤). 관련 102건 통과, ruff clean.
+
+남은 미등록 6종 17건은 우선순위를 새로 정해야 한다 — 특히 `kbo_player_register`(8건)는
+`kbo_today_roster`와 같은 `roster` 도메인이라 기존 파서 재사용이 가능해 보인다.
+
 ### 3.5 Step 7 역사 백로그 계획 (unreconciled 전 연도 1,113행)
 
 전 연도 `unreconciled_pa` 1,115행(2026 2행은 위에서 수정)의 분해:

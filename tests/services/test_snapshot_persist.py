@@ -77,6 +77,57 @@ def _event_parser(title: str = "t"):
     return _parse
 
 
+def test_player_movement_domain_is_supported() -> None:
+    assert "player_movement" in supported_domains()
+
+
+def test_persist_player_movement_writes_movements(session_factory, tmp_path: Path, monkeypatch) -> None:
+    from src.models.player import PlayerBasic, PlayerMovement
+    from src.models.team import Team
+
+    with session_factory() as _probe:
+        engine = _probe.get_bind()
+    Team.__table__.create(engine, checkfirst=True)
+    PlayerBasic.__table__.create(engine, checkfirst=True)
+    PlayerMovement.__table__.create(engine, checkfirst=True)
+
+    artifact = tmp_path / "snap.bin"
+    artifact.write_text("<html/>", encoding="utf-8")
+    snapshot_id = _seed(
+        session_factory,
+        raw_path=str(artifact),
+        target_domain="player_movement",
+        source_key="kbo_player_movement",
+    )
+
+    def _movement_parser(_text, _source_key, _metadata=None) -> list[dict]:
+        return [
+            {
+                "date": "2026-01-15",
+                "section": "트레이드",
+                "team_code": "KIA",
+                "player_name": "홍길동",
+                "remarks": "비고",
+            }
+        ]
+
+    monkeypatch.setattr("src.services.snapshot_replay.get_parser", lambda _key: _movement_parser)
+
+    result = persist_snapshot(snapshot_id, session_factory=session_factory)
+    assert result.success is True
+    assert result.saved == 1
+    with session_factory() as session:
+        rows = session.query(PlayerMovement).all()
+        assert len(rows) == 1
+        assert rows[0].player_name == "홍길동"
+        assert rows[0].section == "트레이드"
+
+    # Re-persist is an upsert on the movement identity, not a duplicate.
+    persist_snapshot(snapshot_id, session_factory=session_factory)
+    with session_factory() as session:
+        assert session.query(PlayerMovement).count() == 1
+
+
 def _parse_status(session_factory: sessionmaker, snapshot_id: int) -> str:
     with session_factory() as session:
         snapshot = RawSourceSnapshotRepository(session).get_by_id(snapshot_id)

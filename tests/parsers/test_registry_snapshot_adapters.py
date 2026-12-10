@@ -79,6 +79,58 @@ class TestRosterAdapter:
         assert by_action["deregistered"]["player_id"] == 67890
 
 
+MOVEMENT_HTML = """
+<html><body>
+<table class="tbl-type02">
+<thead><tr><th>일자</th><th>구분</th><th>팀</th><th>선수</th><th>비고</th></tr></thead>
+<tbody>
+<tr><td>2026-01-15</td><td>트레이드</td><td>KIA</td><td>홍길동</td><td>김철수 ↔ 홍길동</td></tr>
+<tr><td>2026-01-16</td><td>FA</td><td>LG</td><td>김철수 투수</td><td></td></tr>
+<tr><td>2026-01-17</td><td>신인</td><td>두산</td></tr>
+<tr><td></td><td>웨이버</td><td>SSG</td><td>이영희</td><td>방출</td></tr>
+</tbody>
+</table>
+</body></html>
+"""
+
+
+class TestPlayerMovementAdapter:
+    """Offline replay of PlayerMovementCrawler's Trade.aspx table read."""
+
+    def test_player_movement_registered(self):
+        assert "kbo_player_movement" in PARSER_REGISTRY
+
+    def test_extracts_rows_in_crawler_shape(self):
+        parser = get_parser("kbo_player_movement")
+        result = parser(MOVEMENT_HTML, "kbo_player_movement", {})
+        assert result == [
+            {
+                "date": "2026-01-15",
+                "section": "트레이드",
+                "team_code": "KIA",
+                "player_name": "홍길동",
+                "remarks": "김철수 ↔ 홍길동",
+            },
+            {
+                "date": "2026-01-16",
+                "section": "FA",
+                "team_code": "LG",
+                "player_name": "김철수 투수",
+                "remarks": "",
+            },
+        ]
+
+    def test_short_and_dateless_rows_are_skipped(self):
+        parser = get_parser("kbo_player_movement")
+        result = parser(MOVEMENT_HTML, "kbo_player_movement", {})
+        assert len(result) == 2
+        assert all(r["date"] and r["section"] for r in result)
+
+    def test_missing_table_returns_empty(self):
+        parser = get_parser("kbo_player_movement")
+        assert parser("<html><body>검색 결과가 없습니다</body></html>", "kbo_player_movement", {}) == []
+
+
 class TestAwardAdapters:
     def test_award_keys_registered(self):
         assert "kbo_awards_wikipedia" in PARSER_REGISTRY

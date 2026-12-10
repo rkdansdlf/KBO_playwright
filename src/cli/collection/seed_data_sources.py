@@ -151,7 +151,7 @@ SEED_DATA: list[dict] = [
     {
         "source_key": "kbo_player_movement",
         "source_type": "official_kbo",
-        "target_domain": "roster",
+        "target_domain": "player_movement",
         "reliability": "high",
         "crawl_frequency": "daily",
         "base_url": "https://www.koreabaseball.com/Player/Trade.aspx",

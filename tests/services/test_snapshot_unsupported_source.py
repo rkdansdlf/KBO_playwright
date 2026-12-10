@@ -109,7 +109,7 @@ class TestTheParserLookupNamesTheReason:
 
     def test_an_unregistered_source_is_not_replayable(self) -> None:
         with pytest.raises(SnapshotNotReplayableError, match="no parser registered"):
-            _resolve_parser(self._view(source_key="kbo_player_movement"))
+            _resolve_parser(self._view(source_key="kbo_team_history"))
 
     def test_an_unlinked_data_source_is_not_replayable(self) -> None:
         with pytest.raises(SnapshotNotReplayableError, match="no linked data source"):

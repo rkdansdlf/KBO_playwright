@@ -192,6 +192,45 @@ def _parse_awards_wikipedia(
     return [asdict(record) for record in records]
 
 
+#: Trade.aspx movement rows are Date / Section / Team / Player / Remarks.
+_MOVEMENT_MIN_CELLS = 5
+
+
+def _parse_player_movement(
+    html: str, _source_key: str, _metadata: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Replay PlayerMovementCrawler's Trade.aspx table read for a snapshot.
+
+    Mirrors the crawler's in-page extraction exactly: the ``.tbl-type02``
+    table's body rows, columns Date / Section / Team / Player / Remarks,
+    rows with fewer than five cells or no date skipped. Records keep the
+    crawler's shape because ``PlayerRepository.save_player_movements``
+    consumes it.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    table = soup.select_one(".tbl-type02")
+    if table is None:
+        return []
+    records: list[dict[str, Any]] = []
+    for tr in table.select("tbody tr"):
+        cells = [td.get_text(strip=True) for td in tr.find_all("td")]
+        if len(cells) < _MOVEMENT_MIN_CELLS:
+            continue
+        date_raw, section, team_code, player_name, remarks = cells[:_MOVEMENT_MIN_CELLS]
+        if not date_raw or not section:
+            continue
+        records.append(
+            {
+                "date": date_raw,
+                "section": section,
+                "team_code": team_code,
+                "player_name": player_name,
+                "remarks": remarks,
+            }
+        )
+    return records
+
+
 def _parse_awards_yagoonara(
     html: str, _source_key: str, _metadata: dict[str, Any] | None = None
 ) -> list[dict[str, Any]]:
@@ -235,6 +274,7 @@ PARSER_REGISTRY: dict[str, ParserFunc] = {
     "seoul_stadium_seat": _parse_seat_page,
     "nc_dinos_food_seat": _parse_nc_food,
     "kbo_today_roster": _parse_today_roster,
+    "kbo_player_movement": _parse_player_movement,
     "kbo_awards_wikipedia": _parse_awards_wikipedia,
     "kbo_awards_yagoonara": _parse_awards_yagoonara,
 }
