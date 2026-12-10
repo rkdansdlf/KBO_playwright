@@ -83,7 +83,7 @@ Get-Content .\logs\scheduler.log -Tail 50
 
 ## CI/CD Pipeline
 
-19 GitHub Actions workflows under `.github/workflows/`:
+20 GitHub Actions workflows under `.github/workflows/`:
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
@@ -106,6 +106,7 @@ Get-Content .\logs\scheduler.log -Tail 50
 | `oci_connection_probe.yml` | Manual | Legacy Oracle ADB read-only connection probe |
 | `security_audit.yml` | Scheduled + manual | Dependency security audit |
 | `docker_build.yml` | Manual / push | Container build and publish |
+| `phase7_staging_rehearsal.yml` | Manual (`workflow_dispatch`) | Ephemeral PG16 + pgvector Phase 7 staging rehearsal (preflight, migrations, backup, restore-drill) |
 
 See [`AGENTS.md`](AGENTS.md) for required secrets and composite actions.
 
