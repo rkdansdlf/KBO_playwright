@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit, urlunsplit
 
 from src.db.url_sanitizer import sanitize_database_url
 
@@ -202,6 +203,82 @@ def ensure_valid_staging_config(config: StagingConfig) -> None:
         raise StagingGuardError("; ".join(errors))
 
 
+_DSN_TOKEN_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>]+")
+
+
+def split_dsn_password(dsn: str) -> tuple[str, str | None]:
+    """Split a PostgreSQL DSN into (dsn_without_password, decoded_password_or_none)."""
+    if not dsn or "://" not in dsn:
+        return dsn, None
+    parts = urlsplit(dsn)
+    if not parts.netloc or "@" not in parts.netloc:
+        return dsn, None
+    userinfo, hostport = parts.netloc.rsplit("@", 1)
+    if ":" not in userinfo:
+        return dsn, None
+    user, _, raw_password = userinfo.partition(":")
+    if not raw_password:
+        return dsn, None
+    new_netloc = f"{user}@{hostport}" if user else hostport
+    clean_dsn = urlunsplit((parts.scheme, new_netloc, parts.path, parts.query, parts.fragment))
+    return clean_dsn, unquote(raw_password)
+
+
+def _extract_config_secrets(config: StagingConfig) -> list[str]:
+    secrets: set[str] = set()
+    dsns = (
+        config.main_sqlalchemy_dsn,
+        config.rag_sqlalchemy_dsn,
+        config.main_cli_dsn,
+        config.rag_cli_dsn,
+        config.restore_admin_dsn,
+        config.restore_main_dsn,
+        config.restore_rag_dsn,
+    )
+    for dsn in dsns:
+        if not dsn:
+            continue
+        _, decoded_pw = split_dsn_password(dsn)
+        if decoded_pw:
+            secrets.add(decoded_pw)
+        parts = urlsplit(dsn)
+        if "@" in parts.netloc:
+            userinfo, _ = parts.netloc.rsplit("@", 1)
+            if ":" in userinfo:
+                _, _, raw_pw = userinfo.partition(":")
+                if raw_pw:
+                    secrets.add(raw_pw)
+    return sorted(secrets, key=len, reverse=True)
+
+
+def sanitize_stderr_text(text: str, config: StagingConfig) -> str:
+    """Redact credentials from DSN tokens and raw secrets in subprocess stderr."""
+
+    def _replace_dsn(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token.startswith(("http://", "https://", "ws://", "wss://")):
+            return token
+        core = token.rstrip(",.;)")
+        suffix = token[len(core) :]
+        return f"{sanitize_database_url(core)}{suffix}"
+
+    sanitized = _DSN_TOKEN_RE.sub(_replace_dsn, text)
+    for secret in _extract_config_secrets(config):
+        sanitized = sanitized.replace(secret, "***")
+    return sanitized.strip()
+
+
+def _format_failure_stderr(failures: list[subprocess.CompletedProcess[str]], config: StagingConfig) -> list[str]:
+    return [sanitize_stderr_text(f.stderr, config) for f in failures if f.stderr and f.stderr.strip()]
+
+
+def _pg_env_overrides(password: str | None, extra: dict[str, str] | None = None) -> dict[str, str] | None:
+    merged: dict[str, str] = dict(extra) if extra else {}
+    if password is not None:
+        merged["PGPASSWORD"] = password
+    return merged or None
+
+
 def sanitize_command_preview(parts: list[str]) -> str:
     """Format a shell command list with any embedded database URLs sanitized."""
     sanitized_parts: list[str] = []
@@ -277,11 +354,58 @@ def _run_psql(
     recorded_commands: list[str],
     tuples_only: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    cmd = ["psql", dsn, "-v", "ON_ERROR_STOP=1"]
+    clean_dsn, password = split_dsn_password(dsn)
+    cmd = ["psql", clean_dsn, "-v", "ON_ERROR_STOP=1"]
     if tuples_only:
         cmd.extend(["-At", "-F", "|"])
     cmd.extend(["-c", sql])
-    return _run_cmd(cmd, config=config, recorded_commands=recorded_commands)
+    return _run_cmd(
+        cmd,
+        config=config,
+        recorded_commands=recorded_commands,
+        env_overrides=_pg_env_overrides(password),
+    )
+
+
+def _run_pg_dump(
+    dsn: str,
+    dump_path: Path,
+    *,
+    config: StagingConfig,
+    recorded_commands: list[str],
+) -> subprocess.CompletedProcess[str]:
+    clean_dsn, password = split_dsn_password(dsn)
+    cmd = ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", f"--file={dump_path}", clean_dsn]
+    return _run_cmd(
+        cmd,
+        config=config,
+        recorded_commands=recorded_commands,
+        env_overrides=_pg_env_overrides(password),
+    )
+
+
+def _run_pg_restore(
+    dsn: str,
+    dump_path: Path,
+    *,
+    config: StagingConfig,
+    recorded_commands: list[str],
+) -> subprocess.CompletedProcess[str]:
+    clean_dsn, password = split_dsn_password(dsn)
+    cmd = [
+        "pg_restore",
+        "--no-owner",
+        "--no-privileges",
+        "--exit-on-error",
+        f"--dbname={clean_dsn}",
+        str(dump_path),
+    ]
+    return _run_cmd(
+        cmd,
+        config=config,
+        recorded_commands=recorded_commands,
+        env_overrides=_pg_env_overrides(password),
+    )
 
 
 def _sha256_file(path: Path) -> str:
@@ -313,19 +437,24 @@ def _verify_sha256_manifest(manifest_path: Path, base_dir: Path) -> list[str]:
     return mismatches
 
 
-def fetch_json(url: str, *, timeout: float = 10.0) -> tuple[int, Any]:
-    """Perform an HTTP GET and return (status_code, decoded_json)."""
+def fetch_json(url: str, *, timeout: float = 10.0, expect_json: bool = True) -> tuple[int, Any]:
+    """Perform an HTTP GET and return (status_code, decoded_json_or_text)."""
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"}:
         msg = f"Unsupported URL scheme: {url}"
         raise ValueError(msg)
-    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    accept = "application/json" if expect_json else "text/plain, */*"
+    req = urllib.request.Request(url, headers={"Accept": accept}, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8")
+            body = resp.read().decode("utf-8", errors="strict" if expect_json else "replace")
+            if not expect_json:
+                return resp.status, body
             return resp.status, json.loads(body) if body.strip() else {}
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
+        if not expect_json:
+            return exc.code, body
         try:
             payload = json.loads(body) if body.strip() else {}
         except json.JSONDecodeError:
@@ -390,6 +519,7 @@ def run_preflight(config: StagingConfig) -> StageResult:
         "SELECT current_database(), extversion FROM pg_extension WHERE extname = 'vector';",
         config=config,
         recorded_commands=cmds,
+        tuples_only=True,
     )
     if config.dry_run:
         return StageResult("preflight", "DRY_RUN", "Preflight command plan validated", cmds)
@@ -401,9 +531,9 @@ def run_preflight(config: StagingConfig) -> StageResult:
             "FAIL",
             "Preflight command(s) failed",
             cmds,
-            {"stderr": [f.stderr.strip() for f in failures if f.stderr]},
+            {"stderr": _format_failure_stderr(failures, config)},
         )
-    if "vector" not in rag_proc.stdout and not rag_proc.stdout.strip():
+    if not rag_proc.stdout.strip():
         return StageResult("preflight", "FAIL", "pgvector extension missing in staging RAG DB", cmds)
     return StageResult("preflight", "PASS", "Host binaries, kbo config, and staging DBs verified", cmds)
 
@@ -429,16 +559,8 @@ def run_backup(config: StagingConfig) -> StageResult:
     rag_manifest_proc = _run_psql(
         config.rag_cli_dsn, RAG_MANIFEST_SQL, config=config, recorded_commands=cmds, tuples_only=True
     )
-    main_dump_proc = _run_cmd(
-        ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", f"--file={main_dump}", config.main_cli_dsn],
-        config=config,
-        recorded_commands=cmds,
-    )
-    rag_dump_proc = _run_cmd(
-        ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", f"--file={rag_dump}", config.rag_cli_dsn],
-        config=config,
-        recorded_commands=cmds,
-    )
+    main_dump_proc = _run_pg_dump(config.main_cli_dsn, main_dump, config=config, recorded_commands=cmds)
+    rag_dump_proc = _run_pg_dump(config.rag_cli_dsn, rag_dump, config=config, recorded_commands=cmds)
     main_list_proc = _run_cmd(["pg_restore", "--list", str(main_dump)], config=config, recorded_commands=cmds)
     rag_list_proc = _run_cmd(["pg_restore", "--list", str(rag_dump)], config=config, recorded_commands=cmds)
 
@@ -453,7 +575,7 @@ def run_backup(config: StagingConfig) -> StageResult:
             "FAIL",
             "Backup or archive verification failed",
             cmds,
-            {"stderr": [f.stderr.strip() for f in failures if f.stderr]},
+            {"stderr": _format_failure_stderr(failures, config)},
         )
 
     (config.backup_dir / "main_pre_manifest.txt").write_text(main_manifest_proc.stdout, encoding="utf-8")
@@ -479,6 +601,8 @@ def run_migrations(config: StagingConfig) -> StageResult:
         ):
             return blocked
 
+    clean_main_sqla_dsn, main_sqla_pw = split_dsn_password(config.main_sqlalchemy_dsn)
+    sqla_env = _pg_env_overrides(main_sqla_pw, {"DATABASE_URL": clean_main_sqla_dsn})
     procs: list[subprocess.CompletedProcess[str]] = []
     for extra in ([], [], ["--check"]):
         procs.append(
@@ -488,11 +612,12 @@ def run_migrations(config: StagingConfig) -> StageResult:
                     "-m",
                     "src.cli.apply_postgres_migrations",
                     "--url",
-                    config.main_sqlalchemy_dsn,
+                    clean_main_sqla_dsn,
                     *extra,
                 ],
                 config=config,
                 recorded_commands=cmds,
+                env_overrides=sqla_env,
             )
         )
 
@@ -500,13 +625,15 @@ def run_migrations(config: StagingConfig) -> StageResult:
         if blocked := (None if config.dry_run else _blocked_missing_bins("migrations", ("psql",))):
             return blocked
         script_path = config.bega_ai_dir / "scripts" / "migrate_ai_runtime_schema.sh"
+        clean_rag_cli_dsn, rag_cli_pw = split_dsn_password(config.rag_cli_dsn)
+        ai_env = _pg_env_overrides(rag_cli_pw, {"AI_SCHEMA_DB_URL": clean_rag_cli_dsn})
         for _ in range(2):
             procs.append(
                 _run_cmd(
                     ["bash", str(script_path)],
                     config=config,
                     recorded_commands=cmds,
-                    env_overrides={"AI_SCHEMA_DB_URL": config.rag_cli_dsn},
+                    env_overrides=ai_env,
                 )
             )
         procs.append(
@@ -539,7 +666,7 @@ def run_migrations(config: StagingConfig) -> StageResult:
             "FAIL",
             "Migration or schema check failed",
             cmds,
-            {"stderr": [f.stderr.strip() for f in failures if f.stderr]},
+            {"stderr": _format_failure_stderr(failures, config)},
         )
     return StageResult("migrations", "PASS", "All configured migration chains applied and verified idempotently", cmds)
 
@@ -623,7 +750,7 @@ def run_crawl_idempotency(config: StagingConfig) -> StageResult:
             "FAIL",
             "Crawl or post-crawl quality gate failed",
             cmds,
-            {"stderr": [f.stderr.strip() for f in failures if f.stderr]},
+            {"stderr": _format_failure_stderr(failures, config)},
         )
     diff = diff_manifests(c1.stdout, c2.stdout)
     if diff:
@@ -696,7 +823,7 @@ def run_rag_audit(config: StagingConfig) -> StageResult:
             "FAIL",
             "RAG audit checks failed",
             cmds,
-            {"stderr": [f.stderr.strip() for f in failures if f.stderr]},
+            {"stderr": _format_failure_stderr(failures, config)},
         )
     return StageResult(
         "rag-audit",
@@ -727,6 +854,23 @@ def _verify_unresolved_games(games: list[dict[str, Any]]) -> str | None:
             return f"Expected gameStatusKr='결과 확인 중', got {item.get('gameStatusKr')!r}"
         if item.get("homeScore") is not None or item.get("awayScore") is not None:
             return "UNRESOLVED_MISSING game leaked non-null homeScore/awayScore"
+    return None
+
+
+def _check_service_endpoint(name: str, url: str, cmds: list[str]) -> StageResult | None:
+    try:
+        status, payload = fetch_json(url, expect_json=False) if name == "frontend_health" else fetch_json(url)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+        logger.warning("service-contract probe failed: %s (%s): %s", name, url, exc)
+        return StageResult("service-contracts", "FAIL", f"{name} request failed: {exc}", cmds)
+    if status != 200:
+        return StageResult("service-contracts", "FAIL", f"{name} returned HTTP {status}", cmds)
+    if name == "backend_health" and isinstance(payload, dict) and payload.get("status") != "UP":
+        return StageResult("service-contracts", "FAIL", f"backend_health status={payload.get('status')!r}", cmds)
+    if name == "backend_unresolved":
+        err = _verify_unresolved_games(_extract_games_list(payload))
+        if err:
+            return StageResult("service-contracts", "FAIL", err, cmds)
     return None
 
 
@@ -762,19 +906,8 @@ def run_service_contracts(config: StagingConfig) -> StageResult:
         return StageResult("service-contracts", "DRY_RUN", "Service contract HTTP probe plan validated", cmds)
 
     for name, url in checks:
-        try:
-            status, payload = fetch_json(url)
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
-            logger.warning("service-contract probe failed: %s (%s): %s", name, url, exc)
-            return StageResult("service-contracts", "FAIL", f"{name} request failed: {exc}", cmds)
-        if status != 200:
-            return StageResult("service-contracts", "FAIL", f"{name} returned HTTP {status}", cmds)
-        if name == "backend_health" and isinstance(payload, dict) and payload.get("status") != "UP":
-            return StageResult("service-contracts", "FAIL", f"backend_health status={payload.get('status')!r}", cmds)
-        if name == "backend_unresolved":
-            err = _verify_unresolved_games(_extract_games_list(payload))
-            if err:
-                return StageResult("service-contracts", "FAIL", err, cmds)
+        if failed := _check_service_endpoint(name, url, cmds):
+            return failed
 
     return StageResult("service-contracts", "PASS", "Backend, AI, Frontend health and contract checks passed", cmds)
 
@@ -845,30 +978,8 @@ def _execute_restore_and_diff(config: StagingConfig, main_dump: Path, rag_dump: 
     if any(p.returncode != 0 for p in prep_procs):
         return StageResult("restore-drill", "FAIL", "Failed creating isolated restore verify databases", cmds)
 
-    rmain = _run_cmd(
-        [
-            "pg_restore",
-            "--no-owner",
-            "--no-privileges",
-            "--exit-on-error",
-            f"--dbname={config.restore_main_dsn}",
-            str(main_dump),
-        ],
-        config=config,
-        recorded_commands=cmds,
-    )
-    rrag = _run_cmd(
-        [
-            "pg_restore",
-            "--no-owner",
-            "--no-privileges",
-            "--exit-on-error",
-            f"--dbname={config.restore_rag_dsn}",
-            str(rag_dump),
-        ],
-        config=config,
-        recorded_commands=cmds,
-    )
+    rmain = _run_pg_restore(config.restore_main_dsn, main_dump, config=config, recorded_commands=cmds)
+    rrag = _run_pg_restore(config.restore_rag_dsn, rag_dump, config=config, recorded_commands=cmds)
     if rmain.returncode != 0 or rrag.returncode != 0:
         return StageResult("restore-drill", "FAIL", "pg_restore failed on isolated verify DB", cmds)
 
@@ -906,30 +1017,8 @@ def run_restore_drill(config: StagingConfig) -> StageResult:
 
     if config.dry_run:
         _prepare_restore_dbs(config, cmds)
-        _run_cmd(
-            [
-                "pg_restore",
-                "--no-owner",
-                "--no-privileges",
-                "--exit-on-error",
-                f"--dbname={config.restore_main_dsn}",
-                str(main_dump),
-            ],
-            config=config,
-            recorded_commands=cmds,
-        )
-        _run_cmd(
-            [
-                "pg_restore",
-                "--no-owner",
-                "--no-privileges",
-                "--exit-on-error",
-                f"--dbname={config.restore_rag_dsn}",
-                str(rag_dump),
-            ],
-            config=config,
-            recorded_commands=cmds,
-        )
+        _run_pg_restore(config.restore_main_dsn, main_dump, config=config, recorded_commands=cmds)
+        _run_pg_restore(config.restore_rag_dsn, rag_dump, config=config, recorded_commands=cmds)
         _run_psql(config.restore_main_dsn, MAIN_MANIFEST_SQL, config=config, recorded_commands=cmds, tuples_only=True)
         _run_psql(config.restore_rag_dsn, RAG_MANIFEST_SQL, config=config, recorded_commands=cmds, tuples_only=True)
         _cleanup_restore_dbs(config, cmds)

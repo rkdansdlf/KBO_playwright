@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import subprocess
+import sys
+import textwrap
+import urllib.error
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -16,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 STAGING_COMPOSE = ROOT / "docker-compose.staging.yml"
 STAGING_ENV_EXAMPLE = ROOT / "docker" / "staging.env.example"
 IMAGE_LOCK_DOC = ROOT / "Docs" / "references" / "COMPOSE_IMAGE_LOCK.md"
+REHEARSAL_WORKFLOW = ROOT / ".github" / "workflows" / "phase7_staging_rehearsal.yml"
 
 DIGEST_PATTERN = re.compile(r"@sha256:[0-9a-f]{64}$")
 
@@ -32,33 +38,55 @@ def _env_items(service: dict) -> list[str]:
 
 
 def _make_valid_config(
-    tmp_path: Path, *, dry_run: bool = False, unresolved_date: str | None = None
+    tmp_path: Path,
+    *,
+    dry_run: bool = False,
+    unresolved_date: str | None = None,
+    secret: str | None = None,
+    bega_ai_dir: Path | None = None,
 ) -> p7.StagingConfig:
-    secret = "SuperSecretStagingPw_9988"
+    resolved_secret = "SuperSecretStagingPw_9988" if secret is None else secret
+    auth = f"bega_staging_user:{resolved_secret}@" if resolved_secret else "bega_staging_user@"
     return p7.StagingConfig(
         environment="staging",
         target_date="20260415",
         target_year=2026,
         backup_dir=tmp_path / "backup",
         main_sqlalchemy_dsn=(
-            f"postgresql+psycopg://bega_staging_user:{secret}@127.0.0.1:15432/bega_staging"
+            f"postgresql+psycopg://{auth}127.0.0.1:15432/bega_staging"
             "?keepalives=1&keepalives_idle=60&keepalives_interval=10&keepalives_count=5"
         ),
         rag_sqlalchemy_dsn=(
-            f"postgresql+psycopg://bega_staging_user:{secret}@127.0.0.1:15433/kbo_rag_staging"
+            f"postgresql+psycopg://{auth}127.0.0.1:15433/kbo_rag_staging"
             "?keepalives=1&keepalives_idle=60&keepalives_interval=10&keepalives_count=5"
         ),
-        main_cli_dsn=f"postgresql://bega_staging_user:{secret}@127.0.0.1:15432/bega_staging",
-        rag_cli_dsn=f"postgresql://bega_staging_user:{secret}@127.0.0.1:15433/kbo_rag_staging",
-        restore_admin_dsn=f"postgresql://bega_staging_user:{secret}@127.0.0.1:15432/postgres",
-        restore_main_dsn=f"postgresql://bega_staging_user:{secret}@127.0.0.1:15432/bega_staging_restore_verify",
-        restore_rag_dsn=f"postgresql://bega_staging_user:{secret}@127.0.0.1:15433/kbo_rag_restore_verify",
+        main_cli_dsn=f"postgresql://{auth}127.0.0.1:15432/bega_staging",
+        rag_cli_dsn=f"postgresql://{auth}127.0.0.1:15433/kbo_rag_staging",
+        restore_admin_dsn=f"postgresql://{auth}127.0.0.1:15432/postgres",
+        restore_main_dsn=f"postgresql://{auth}127.0.0.1:15432/bega_staging_restore_verify",
+        restore_rag_dsn=f"postgresql://{auth}127.0.0.1:15433/kbo_rag_restore_verify",
         backend_url="http://127.0.0.1:18080",
         ai_url="http://127.0.0.1:18001",
         frontend_url="http://127.0.0.1:13000",
+        bega_ai_dir=bega_ai_dir,
         unresolved_date=unresolved_date,
         dry_run=dry_run,
     )
+
+
+class _FakeHTTPResponse:
+    def __init__(self, status: int, body: bytes) -> None:
+        self.status = status
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> _FakeHTTPResponse:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
 
 
 class TestStagingComposeContract:
@@ -279,7 +307,7 @@ class TestPhase7StagingVerify:
     ) -> None:
         cfg = _make_valid_config(tmp_path, unresolved_date="20260416")
 
-        def _ok_fetch(url: str, *, timeout: float = 10.0) -> tuple[int, object]:
+        def _ok_fetch(url: str, *, timeout: float = 10.0, expect_json: bool = True) -> tuple[int, object]:
             if url.endswith("/actuator/health"):
                 return 200, {"status": "UP"}
             if "date=2026-04-16" in url:
@@ -292,13 +320,13 @@ class TestPhase7StagingVerify:
                         "awayScore": None,
                     }
                 ]
-            return 200, {"status": "ok"}
+            return (200, {"status": "ok"}) if expect_json else (200, "healthy")
 
         monkeypatch.setattr(p7, "fetch_json", _ok_fetch)
         ok_res = p7.run_service_contracts(cfg)
         assert ok_res.status == "PASS", ok_res.summary
 
-        def _leaked_score_fetch(url: str, *, timeout: float = 10.0) -> tuple[int, object]:
+        def _leaked_score_fetch(url: str, *, timeout: float = 10.0, expect_json: bool = True) -> tuple[int, object]:
             if "date=2026-04-16" in url:
                 return 200, [
                     {
@@ -309,7 +337,7 @@ class TestPhase7StagingVerify:
                         "awayScore": 0,
                     }
                 ]
-            return _ok_fetch(url, timeout=timeout)
+            return _ok_fetch(url, timeout=timeout, expect_json=expect_json)
 
         monkeypatch.setattr(p7, "fetch_json", _leaked_score_fetch)
         fail_res = p7.run_service_contracts(cfg)
@@ -350,3 +378,291 @@ class TestPhase7StagingVerify:
         tail_sql = [" ".join(c) for c in invoked[-2:]]
         assert any(f"DROP DATABASE IF EXISTS {p7.RESTORE_MAIN_DB_NAME};" in item for item in tail_sql)
         assert any(f"DROP DATABASE IF EXISTS {p7.RESTORE_RAG_DB_NAME};" in item for item in tail_sql)
+
+    def test_fetch_json_plain_text_and_http_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen_accepts: list[str | None] = []
+
+        def _fake_urlopen(req, timeout: float = 10.0):
+            seen_accepts.append(req.get_header("Accept"))
+            if req.full_url.endswith("/fail"):
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    500,
+                    "Internal Server Error",
+                    hdrs=None,  # type: ignore[arg-type]
+                    fp=io.BytesIO(b"upstream down"),
+                )
+            return _FakeHTTPResponse(200, b"healthy")
+
+        monkeypatch.setattr(p7.urllib.request, "urlopen", _fake_urlopen)
+
+        status, body = p7.fetch_json("http://127.0.0.1:13000/health", expect_json=False)
+        assert status == 200
+        assert body == "healthy"
+        assert seen_accepts[-1] != "application/json"
+
+        err_status, err_body = p7.fetch_json("http://127.0.0.1:13000/fail", expect_json=False)
+        assert err_status == 500
+        assert err_body == "upstream down"
+
+    def test_run_service_contracts_frontend_plain_text_and_500(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cfg = _make_valid_config(tmp_path)
+        frontend_status = {"code": 200}
+
+        def _fake_urlopen(req, timeout: float = 10.0):
+            url = req.full_url
+            if url == "http://127.0.0.1:13000/health":
+                assert req.get_header("Accept") != "application/json"
+                if frontend_status["code"] != 200:
+                    raise urllib.error.HTTPError(
+                        url,
+                        frontend_status["code"],
+                        "Error",
+                        hdrs=None,  # type: ignore[arg-type]
+                        fp=io.BytesIO(b"nginx 500"),
+                    )
+                return _FakeHTTPResponse(200, b"healthy")
+            assert req.get_header("Accept") == "application/json"
+            if url.endswith("/actuator/health"):
+                return _FakeHTTPResponse(200, json.dumps({"status": "UP"}).encode("utf-8"))
+            return _FakeHTTPResponse(200, json.dumps({"status": "ok"}).encode("utf-8"))
+
+        monkeypatch.setattr(p7.urllib.request, "urlopen", _fake_urlopen)
+
+        pass_res = p7.run_service_contracts(cfg)
+        assert pass_res.status == "PASS", pass_res.summary
+
+        frontend_status["code"] = 500
+        fail_res = p7.run_service_contracts(cfg)
+        assert fail_res.status == "FAIL"
+        assert "frontend_health" in fail_res.summary
+        assert "500" in fail_res.summary
+
+    def test_run_preflight_pgvector_tuples_only_check(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        cfg = _make_valid_config(tmp_path)
+        monkeypatch.setattr(p7.shutil, "which", lambda name: f"/usr/bin/{name}")
+        rag_stdout = {"value": "kbo_rag_staging|0.8.0\n"}
+        recorded_cmds: list[list[str]] = []
+
+        def _fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            recorded_cmds.append(cmd)
+            if cmd[0] == "psql" and any("pg_extension" in arg for arg in cmd):
+                return subprocess.CompletedProcess(cmd, 0, rag_stdout["value"], "")
+            return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+
+        monkeypatch.setattr(p7.subprocess, "run", _fake_run)
+
+        pass_res = p7.run_preflight(cfg)
+        assert pass_res.status == "PASS", pass_res.summary
+        pgvector_cmds = [c for c in recorded_cmds if c[0] == "psql" and any("pg_extension" in arg for arg in c)]
+        assert len(pgvector_cmds) == 1
+        assert "-At" in pgvector_cmds[0]
+
+        rag_stdout["value"] = ""
+        fail_res = p7.run_preflight(cfg)
+        assert fail_res.status == "FAIL"
+        assert fail_res.summary == "pgvector extension missing in staging RAG DB"
+
+    @pytest.mark.parametrize(
+        ("dsn", "expected_clean", "expected_pw"),
+        [
+            (
+                "postgresql://bega_user:p%40ss%3Aw%2Frd@127.0.0.1:15432/bega_staging?sslmode=require",
+                "postgresql://bega_user@127.0.0.1:15432/bega_staging?sslmode=require",
+                "p@ss:w/rd",
+            ),
+            (
+                "postgresql+psycopg://bega_user:p%40ss%3Aw%2Frd@[2001:db8::1]:15432/bega_staging?keepalives=1",
+                "postgresql+psycopg://bega_user@[2001:db8::1]:15432/bega_staging?keepalives=1",
+                "p@ss:w/rd",
+            ),
+            (
+                "postgresql://bega_user@127.0.0.1:15432/bega_staging?sslmode=require",
+                "postgresql://bega_user@127.0.0.1:15432/bega_staging?sslmode=require",
+                None,
+            ),
+            (
+                "postgresql://127.0.0.1:15432/bega_staging",
+                "postgresql://127.0.0.1:15432/bega_staging",
+                None,
+            ),
+        ],
+    )
+    def test_split_dsn_password(self, dsn: str, expected_clean: str, expected_pw: str | None) -> None:
+        clean, pw = p7.split_dsn_password(dsn)
+        assert clean == expected_clean
+        assert pw == expected_pw
+
+    def test_no_passwords_in_argv_and_pgpassword_in_env_across_stages(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        encoded_pw = "p%40ss%3Aw%2Frd"
+        decoded_pw = "p@ss:w/rd"
+        bega_ai_dir = tmp_path / "bega_AI"
+        (bega_ai_dir / "scripts").mkdir(parents=True)
+        (bega_ai_dir / "scripts" / "migrate_ai_runtime_schema.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+
+        cfg = _make_valid_config(tmp_path, secret=encoded_pw, bega_ai_dir=bega_ai_dir)
+        monkeypatch.setattr(p7.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.delenv("PGPASSWORD", raising=False)
+
+        calls: list[tuple[list[str], dict[str, str]]] = []
+
+        def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            calls.append((list(cmd), dict(kwargs.get("env") or {})))
+            if cmd[0] == "pg_dump":
+                for arg in cmd:
+                    if arg.startswith("--file="):
+                        Path(arg.removeprefix("--file=")).write_bytes(b"dump-bytes")
+            if cmd[0] == "psql" and any("pg_extension" in arg for arg in cmd):
+                return subprocess.CompletedProcess(cmd, 0, "kbo_rag_staging|0.8.0\n", "")
+            if cmd[0] == "psql" and any("game_total" in arg for arg in cmd):
+                return subprocess.CompletedProcess(cmd, 0, "game_total|1\n", "")
+            if cmd[0] == "psql" and any("rag_chunks_total" in arg for arg in cmd):
+                return subprocess.CompletedProcess(cmd, 0, "rag_chunks_total|1\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+
+        monkeypatch.setattr(p7.subprocess, "run", _fake_run)
+
+        assert p7.run_preflight(cfg).status == "PASS"
+        assert p7.run_backup(cfg).status == "PASS"
+        assert p7.run_migrations(cfg).status == "PASS"
+        assert p7.run_restore_drill(cfg).status == "PASS"
+
+        assert calls
+        for cmd, env in calls:
+            joined = " ".join(cmd)
+            assert encoded_pw not in joined, cmd
+            assert decoded_pw not in joined, cmd
+            if cmd[0] in {"psql", "pg_dump"} or (
+                cmd[0] == "pg_restore" and any(a.startswith("--dbname=") for a in cmd)
+            ):
+                assert env.get("PGPASSWORD") == decoded_pw, cmd
+            if cmd[0] == "bash":
+                assert env.get("PGPASSWORD") == decoded_pw, cmd
+                ai_url = env.get("AI_SCHEMA_DB_URL", "")
+                assert encoded_pw not in ai_url and decoded_pw not in ai_url
+            if "-m" in cmd and "src.cli.apply_postgres_migrations" in cmd:
+                assert env.get("PGPASSWORD") == decoded_pw, cmd
+
+    def test_passwordless_dsn_preserves_existing_pgpassword(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cfg = _make_valid_config(tmp_path, secret="")
+        monkeypatch.setattr(p7.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.setenv("PGPASSWORD", "from-pgpass-env")
+
+        seen_envs: list[dict[str, str]] = []
+
+        def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            seen_envs.append(dict(kwargs.get("env") or {}))
+            if cmd[0] == "psql" and any("pg_extension" in arg for arg in cmd):
+                return subprocess.CompletedProcess(cmd, 0, "kbo_rag_staging|0.8.0\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+
+        monkeypatch.setattr(p7.subprocess, "run", _fake_run)
+        assert p7.run_preflight(cfg).status == "PASS"
+        assert all(env.get("PGPASSWORD") == "from-pgpass-env" for env in seen_envs)
+
+        monkeypatch.delenv("PGPASSWORD", raising=False)
+        seen_envs.clear()
+        assert p7.run_preflight(cfg).status == "PASS"
+        assert all("PGPASSWORD" not in env for env in seen_envs)
+
+    def test_stderr_sanitization_redacts_dsns_and_raw_secrets(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        encoded_pw = "p%40ss%3Aw%2Frd"
+        decoded_pw = "p@ss:w/rd"
+        cfg = _make_valid_config(tmp_path, secret=encoded_pw)
+        monkeypatch.setattr(p7.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+        leaky_stderr = (
+            f"connection failed for postgresql://bega_staging_user:{encoded_pw}@127.0.0.1:15432/bega_staging "
+            f"(raw={decoded_pw} enc={encoded_pw})"
+        )
+
+        def _failing_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 1, "", leaky_stderr)
+
+        monkeypatch.setattr(p7.subprocess, "run", _failing_run)
+
+        for runner in (
+            p7.run_preflight,
+            p7.run_backup,
+            p7.run_migrations,
+            p7.run_crawl_idempotency,
+            p7.run_rag_audit,
+        ):
+            res = runner(cfg)
+            assert res.status == "FAIL"
+            stderr_entries = res.details.get("stderr", [])
+            assert stderr_entries, f"expected stderr entries for {res.stage}"
+            joined = "\n".join(stderr_entries)
+            assert encoded_pw not in joined, res.stage
+            assert decoded_pw not in joined, res.stage
+            assert "postgresql://127.0.0.1:15432/bega_staging" in joined
+            assert "***" in joined
+
+    def test_rehearsal_workflow_contract_and_missing_report_handling(self, tmp_path: Path) -> None:
+        raw_text = REHEARSAL_WORKFLOW.read_text(encoding="utf-8")
+        assert "ALTER TABLE rag_chunks" not in raw_text
+
+        workflow = yaml.safe_load(raw_text)
+        steps = workflow["jobs"]["staging-rehearsal"]["steps"]
+        step_names = [s.get("name") or s.get("uses") for s in steps]
+
+        root_idx = step_names.index("actions/checkout@v7")
+        ai_idx = step_names.index("Checkout bega_AI")
+        bootstrap_idx = step_names.index("Bootstrap ephemeral staging schemas")
+        assert root_idx < ai_idx < bootstrap_idx
+
+        ai_step = steps[ai_idx]
+        assert ai_step["uses"] == "actions/checkout@v7"
+        assert ai_step["with"] == {
+            "repository": "rkdansdlf/bega_AI",
+            "path": "bega_AI",
+            "persist-credentials": False,
+        }
+
+        rehearsal_step = next(s for s in steps if s.get("name") == "Run Phase 7 4-stage PG16 + pgvector rehearsal")
+        run_script = rehearsal_step["run"]
+        assert "--bega-ai-dir bega_AI" in run_script
+        assert "REHEARSAL_RC=\"${REHEARSAL_RC}\" python - <<'PY'" in run_script
+
+        match = re.search(r"python - <<'PY'\n(.*?)\nPY", run_script, flags=re.DOTALL)
+        assert match is not None
+        heredoc_code = textwrap.dedent(match.group(1))
+
+        missing_proc = subprocess.run(
+            [sys.executable, "-c", heredoc_code],
+            cwd=tmp_path,
+            env={"REHEARSAL_RC": "2"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert missing_proc.returncode != 0
+        combined_missing = missing_proc.stdout + missing_proc.stderr
+        assert "FAIL: rehearsal report not found" in combined_missing
+        assert "phase7_staging_verify exit code: 2" in combined_missing
+        assert "Traceback" not in combined_missing
+
+        report_path = tmp_path / "logs" / "phase7_rehearsal_report.json"
+        report_path.parent.mkdir(parents=True)
+        report_path.write_text("{not-valid-json", encoding="utf-8")
+        bad_json_proc = subprocess.run(
+            [sys.executable, "-c", heredoc_code],
+            cwd=tmp_path,
+            env={"REHEARSAL_RC": "1", "STAGING_DB_PASSWORD_CHECK": "dummy-secret"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert bad_json_proc.returncode != 0
+        combined_bad = bad_json_proc.stdout + bad_json_proc.stderr
+        assert "invalid rehearsal report JSON" in combined_bad
+        assert "phase7_staging_verify exit code: 1" in combined_bad
+        assert "Traceback" not in combined_bad

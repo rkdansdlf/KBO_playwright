@@ -21,6 +21,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Checkout bega_AI
+        uses: actions/checkout@v7
+        with:
+          repository: rkdansdlf/bega_AI
+          path: bega_AI
+          persist-credentials: false
+
       - uses: ./.github/actions/kbo-job-setup
         with:
           python-version: "3.14"
@@ -83,8 +90,6 @@ jobs:
           set -euo pipefail
           DATABASE_URL="$STAGING_MAIN_SQLALCHEMY_DSN" python -c "from src.db.engine import init_db; init_db()"
           PGVECTOR_URL="$STAGING_RAG_SQLALCHEMY_DSN" python -m src.cli.run_pgvector_migration
-          psql "$STAGING_RAG_CLI_DSN" -v ON_ERROR_STOP=1 -c "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;"
-          psql "$STAGING_RAG_CLI_DSN" -v ON_ERROR_STOP=1 -c "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS index_status VARCHAR(24) NOT NULL DEFAULT 'ACTIVE';"
 
       - name: Run Phase 7 4-stage PG16 + pgvector rehearsal
         run: |
@@ -93,6 +98,7 @@ jobs:
           set +e
           python -m scripts.verification.phase7_staging_verify \
             --stages preflight migrations backup restore-drill \
+            --bega-ai-dir bega_AI \
             --backup-dir logs/phase7_ci \
             --json \
             --report-out logs/phase7_rehearsal_report.json
@@ -100,19 +106,32 @@ jobs:
           set -e
 
           echo "phase7_staging_verify exit code: ${REHEARSAL_RC}"
-          python - <<'PY'
+          REHEARSAL_RC="${REHEARSAL_RC}" python - <<'PY'
           import json
           import os
-          import sys
           from pathlib import Path
 
+          rehearsal_rc = os.environ.get("REHEARSAL_RC", "unknown")
           report_path = Path("logs/phase7_rehearsal_report.json")
+          if not report_path.exists():
+              raise SystemExit(
+                  f"FAIL: rehearsal report not found at {report_path} "
+                  f"(phase7_staging_verify exit code: {rehearsal_rc})"
+              )
+
           raw = report_path.read_text(encoding="utf-8")
           secret = os.environ["STAGING_DB_PASSWORD_CHECK"]
           if secret in raw:
               raise SystemExit("FAIL: staging DB password leaked into rehearsal report")
 
-          report = json.loads(raw)
+          try:
+              report = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              raise SystemExit(
+                  f"FAIL: invalid rehearsal report JSON at {report_path}: {exc} "
+                  f"(phase7_staging_verify exit code: {rehearsal_rc})"
+              ) from exc
+
           expected = ["preflight", "migrations", "backup", "restore-drill"]
           stages = {item["stage"]: item for item in report["stages"]}
           if list(stages.keys()) != expected:
