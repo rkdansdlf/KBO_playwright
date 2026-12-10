@@ -493,6 +493,7 @@ def run_migrations(config: StagingConfig) -> StageResult:
                 ],
                 config=config,
                 recorded_commands=cmds,
+                env_overrides={"DATABASE_URL": config.main_sqlalchemy_dsn},
             )
         )
 
@@ -861,7 +862,13 @@ def _check_restore_prerequisites(
 def _execute_restore_and_diff(config: StagingConfig, main_dump: Path, rag_dump: Path, cmds: list[str]) -> StageResult:
     prep_procs = _prepare_restore_dbs(config, cmds)
     if any(p.returncode != 0 for p in prep_procs):
-        return StageResult("restore-drill", "FAIL", "Failed creating isolated restore verify databases", cmds)
+        return StageResult(
+            "restore-drill",
+            "FAIL",
+            "Failed creating isolated restore verify databases",
+            cmds,
+            {"stderr": [p.stderr.strip() for p in prep_procs if p.returncode != 0 and p.stderr]},
+        )
 
     rmain = _run_cmd(
         [
@@ -888,7 +895,18 @@ def _execute_restore_and_diff(config: StagingConfig, main_dump: Path, rag_dump: 
         recorded_commands=cmds,
     )
     if rmain.returncode != 0 or rrag.returncode != 0:
-        return StageResult("restore-drill", "FAIL", "pg_restore failed on isolated verify DB", cmds)
+        return StageResult(
+            "restore-drill",
+            "FAIL",
+            "pg_restore failed on isolated verify DB",
+            cmds,
+            {
+                "main_rc": rmain.returncode,
+                "rag_rc": rrag.returncode,
+                "main_stderr": rmain.stderr.strip(),
+                "rag_stderr": rrag.stderr.strip(),
+            },
+        )
 
     m_after = _run_psql(
         config.restore_main_dsn, MAIN_MANIFEST_SQL, config=config, recorded_commands=cmds, tuples_only=True
