@@ -140,5 +140,20 @@ Dry-run 재현 (격리 SQLite 복제본, 박세웅 클러스터 + clean pair 포
 1. Tier 1 페어의 충돌 행 값 비교표 작성 (박세웅 LT/SS 페어부터)
 2. CI postgres 잡에서 병합 dry-run→apply→rollback 리허설 (BLOCKED 해소)
 3. 레지스트리 감사 sentinel 설계 확정 후 구현 (읽기 전용, 알람 분리)
-4. 골든 라벨 정정안(투구 2건, 류현진 2023 케이스)은 Tier 1 판정 확정 시 함께 제출
+4. 골든 라벨 정정안(투구 2건, 류현진 2023 케이스)은 Tier 1 판정 확정 시 함께 제출 — 정정안은 `PLAYER_GOLDEN_LABEL_PROPOSAL_20261207.md`에 문서화 완료(원본 파일 무변경). Tier 1 충돌 비교 원본은 `data/repair_backups/player_tier1_collision_comparison_20261207.csv` (분할 클러스터 277개 이름, 겹침 키 1,624쌍 중 동일 값 3쌍).
 5. `NOT_FOUND` 기본 행 프로필 재수집으로 생년월일 증거 확보 (장기)
+
+## 14. 부록 — Tier 1 충돌 행 판정 (2026-12-08 실행)
+
+대상: 박세웅 LT (1784↔64021) 투구 겹침 11쌍 + 양현종 (3632↔77637) 투구 겹침 17쌍 = 28쌍. 원본: `data/repair_backups/player_tier1_adjudication_20261207.csv`.
+
+판정 방법: ① 단일 시즌으로 불가능한 현대 행(승수·패전 30 초과 등 누적 패턴)은 legacy 보존 ② 양쪽 모두 타당하면 경기 단위 기록 합산(이닝아웃·실점)과 일치하는 행 선택 ③ 어느 쪽도 경기 합산과 일치하지 않으면 RECOMPUTE_FROM_GAME_LEVEL.
+
+| 페어 | KEEP_LEGACY | KEEP_MODERN | RECOMPUTE | IDENTICAL(합산 일치) |
+|---|---|---|---|---|
+| 박세웅 LT (11쌍) | 5 | 2 | 3 | 1 |
+| 양현종 (17쌍) | 9 | 2 | 5 | 1 |
+
+핵심: 현대 행의 겹침 구간 다수는 통산 누적값이 시즌 행으로 들어간 오염(예: 박세웅 2017 현대 행 208승 — 불가능한 단일 시즌 값)입니다. 따라서 Tier 1 병합 시 **겹침 구간은 페어별 판정대로 legacy 값을 유지**하고, 현대 쪽에만 있는 시즌(박세웅 2026 REGULAR 등 타당한 단일 시즌 값)만 이관하는 방향이어야 합니다. 일괄 이관 시 현대 누적 행이 정본이 되는 사고를 막습니다.
+
+부가 진행: §13-2의 PG 리허설 테스트(`tests/maintenance/test_player_merge_postgres_integration.py`)를 추가했습니다. 로컬에서는 의도대로 skip되며 CI `integration-test-postgres` 잡(`KBO_TEST_PG_URL`)에서 실실행됩니다. 병행 세션의 충돌 마커 해소 후 관련 스위트 113 passed로 게이트를 재확인했습니다.
