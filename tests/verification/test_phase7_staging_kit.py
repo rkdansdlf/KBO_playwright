@@ -379,6 +379,8 @@ class TestPhase7StagingVerify:
         monkeypatch.setattr(p7.subprocess, "run", _fake_subprocess)
         res = p7.run_restore_drill(cfg)
         assert res.status == "FAIL"
+        assert "simulated restore failure" in res.details["main_stderr"]
+        assert "simulated restore failure" in res.details["rag_stderr"]
 
         tail_sql = [" ".join(c) for c in invoked[-2:]]
         assert any(f"DROP DATABASE IF EXISTS {p7.RESTORE_MAIN_DB_NAME};" in item for item in tail_sql)
@@ -907,3 +909,115 @@ class TestPhase7StagingVerify:
         for preview in res.commands:
             assert encoded_rag_pw not in preview
             assert decoded_rag_pw not in preview
+
+    def test_run_migrations_passes_database_url_env_override(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        cfg = _make_valid_config(tmp_path)
+        expected_clean_dsn, expected_pw = p7.split_dsn_password(cfg.main_sqlalchemy_dsn)
+        assert expected_pw is not None
+        monkeypatch.delenv("PGPASSWORD", raising=False)
+        calls: list[tuple[list[str], dict[str, str]]] = []
+
+        def _ok_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            calls.append((list(cmd), dict(kwargs.get("env") or {})))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(p7.subprocess, "run", _ok_run)
+        res = p7.run_migrations(cfg)
+        assert res.status == "PASS", res.summary
+        assert len(calls) == 3
+        for cmd, env in calls:
+            assert "src.cli.apply_postgres_migrations" in cmd
+            assert expected_clean_dsn in cmd
+            assert all(expected_pw not in arg for arg in cmd)
+            assert env.get("DATABASE_URL") == expected_clean_dsn
+            assert expected_pw not in (env.get("DATABASE_URL") or "")
+            assert env.get("PGPASSWORD") == expected_pw
+
+    @staticmethod
+    def _seed_restore_backup_dir(cfg: p7.StagingConfig) -> None:
+        cfg.backup_dir.mkdir(parents=True, exist_ok=True)
+        main_dump = cfg.backup_dir / "bega_staging.dump"
+        rag_dump = cfg.backup_dir / "kbo_rag_staging.dump"
+        main_dump.write_bytes(b"dummy-main-dump")
+        rag_dump.write_bytes(b"dummy-rag-dump")
+        (cfg.backup_dir / "SHA256SUMS").write_text(
+            f"{p7._sha256_file(main_dump)}  {main_dump.name}\n{p7._sha256_file(rag_dump)}  {rag_dump.name}\n",
+            encoding="utf-8",
+        )
+        (cfg.backup_dir / "main_pre_manifest.txt").write_text("game_total|1\n", encoding="utf-8")
+        (cfg.backup_dir / "rag_pre_manifest.txt").write_text("rag_chunks_total|1\n", encoding="utf-8")
+
+    def test_restore_drill_prep_failure_sanitizes_stderr_secrets(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        encoded_pw = "p%40ss%3Aw%2Frd"
+        decoded_pw = "p@ss:w/rd"
+        cfg = _make_valid_config(tmp_path, secret=encoded_pw)
+        self._seed_restore_backup_dir(cfg)
+        monkeypatch.setattr(p7.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+        leaky_prep_stderr = (
+            f"psql: error: connection to postgresql://bega_staging_user:{encoded_pw}@127.0.0.1:15432/postgres "
+            f"failed during CREATE DATABASE (raw={decoded_pw} enc={encoded_pw})"
+        )
+
+        def _fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "psql" and any("CREATE DATABASE" in arg for arg in cmd):
+                return subprocess.CompletedProcess(cmd, 1, "", leaky_prep_stderr)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(p7.subprocess, "run", _fake_run)
+        res = p7.run_restore_drill(cfg)
+        assert res.status == "FAIL"
+        stderr_entries = res.details.get("stderr", [])
+        assert stderr_entries
+        joined = "\n".join(stderr_entries)
+        assert encoded_pw not in joined
+        assert decoded_pw not in joined
+        assert "postgresql://127.0.0.1:15432/postgres" in joined
+        assert "***" in joined
+
+    def test_restore_drill_pg_restore_failure_sanitizes_stderr_secrets(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        encoded_pw = "p%40ss%3Aw%2Frd"
+        decoded_pw = "p@ss:w/rd"
+        cfg = _make_valid_config(tmp_path, secret=encoded_pw)
+        self._seed_restore_backup_dir(cfg)
+        monkeypatch.setattr(p7.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+        def _fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "pg_restore":
+                target_port, target_db = (
+                    ("15433", p7.RESTORE_RAG_DB_NAME)
+                    if any(p7.RESTORE_RAG_DB_NAME in arg for arg in cmd)
+                    else ("15432", p7.RESTORE_MAIN_DB_NAME)
+                )
+                leaky_stderr = (
+                    f"pg_restore: error: connection to postgresql://bega_staging_user:{encoded_pw}@127.0.0.1:{target_port}/{target_db} "
+                    f"failed (raw={decoded_pw} enc={encoded_pw})"
+                )
+                return subprocess.CompletedProcess(cmd, 1, "", leaky_stderr)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(p7.subprocess, "run", _fake_run)
+        res = p7.run_restore_drill(cfg)
+        assert res.status == "FAIL"
+        assert res.details["main_rc"] == 1
+        assert res.details["rag_rc"] == 1
+        main_stderr = res.details["main_stderr"]
+        rag_stderr = res.details["rag_stderr"]
+        for err in (main_stderr, rag_stderr):
+            assert encoded_pw not in err
+            assert decoded_pw not in err
+            assert "***" in err
+        assert f"postgresql://127.0.0.1:15432/{p7.RESTORE_MAIN_DB_NAME}" in main_stderr
+        assert f"postgresql://127.0.0.1:15433/{p7.RESTORE_RAG_DB_NAME}" in rag_stderr

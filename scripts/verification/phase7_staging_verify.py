@@ -1069,13 +1069,31 @@ def _check_restore_prerequisites(
 
 def _execute_restore_and_diff(config: StagingConfig, main_dump: Path, rag_dump: Path, cmds: list[str]) -> StageResult:
     prep_procs = _prepare_restore_dbs(config, cmds)
-    if any(p.returncode != 0 for p in prep_procs):
-        return StageResult("restore-drill", "FAIL", "Failed creating isolated restore verify databases", cmds)
+    prep_failures = [p for p in prep_procs if p.returncode != 0]
+    if prep_failures:
+        return StageResult(
+            "restore-drill",
+            "FAIL",
+            "Failed creating isolated restore verify databases",
+            cmds,
+            {"stderr": _format_failure_stderr(prep_failures, config)},
+        )
 
     rmain = _run_pg_restore(config.restore_main_dsn, main_dump, config=config, recorded_commands=cmds)
     rrag = _run_pg_restore(config.restore_rag_dsn, rag_dump, config=config, recorded_commands=cmds)
     if rmain.returncode != 0 or rrag.returncode != 0:
-        return StageResult("restore-drill", "FAIL", "pg_restore failed on isolated verify DB", cmds)
+        return StageResult(
+            "restore-drill",
+            "FAIL",
+            "pg_restore failed on isolated verify DB",
+            cmds,
+            {
+                "main_rc": rmain.returncode,
+                "rag_rc": rrag.returncode,
+                "main_stderr": sanitize_stderr_text(rmain.stderr or "", config),
+                "rag_stderr": sanitize_stderr_text(rrag.stderr or "", config),
+            },
+        )
 
     m_after = _run_psql(
         config.restore_main_dsn, MAIN_MANIFEST_SQL, config=config, recorded_commands=cmds, tuples_only=True
