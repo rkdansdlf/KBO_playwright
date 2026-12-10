@@ -2514,3 +2514,154 @@ class TestTheBodyGapIsReportedWithoutFailing:
 
         assert result.status == "pass"
         assert result.violation_count == 0
+
+
+_PLAYER_DECISION_CHECK = "player_season_pitching_impossible_decisions"
+_TEAM_DECISION_CHECK = "team_season_pitching_impossible_decisions"
+
+
+def _decision_checks():
+    return [check for check in _CHECKS if check.check_id in (_PLAYER_DECISION_CHECK, _TEAM_DECISION_CHECK)]
+
+
+def _create_pitching_decision_tables(conn) -> None:
+    conn.execute(
+        text(
+            """
+            CREATE TABLE player_season_pitching (
+                player_id INTEGER,
+                season INTEGER NOT NULL DEFAULT 2024,
+                league TEXT,
+                source TEXT,
+                games INTEGER,
+                games_started INTEGER,
+                wins INTEGER,
+                losses INTEGER,
+                saves INTEGER,
+                holds INTEGER
+            )
+            """,
+        ),
+    )
+    conn.execute(
+        text(
+            """
+            CREATE TABLE team_season_pitching (
+                team_id TEXT,
+                season INTEGER NOT NULL DEFAULT 2024,
+                games INTEGER,
+                wins INTEGER,
+                losses INTEGER,
+                saves INTEGER
+            )
+            """,
+        ),
+    )
+
+
+def test_regression_pack_flags_impossible_pitching_decisions() -> None:
+    """A season row whose decisions exceed its appearances is impossible, however it was written.
+
+    The production shape this pins: a closer stored with 377 wins, 127 losses and
+    761 saves in 66 games -- the sums of per-game season-to-date snapshots. Each
+    appearance yields at most one of W/L/S/H and at most one start, so the row
+    cannot describe any real season. A healthy row beside it must not be flagged.
+    """
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        _create_pitching_decision_tables(conn)
+        conn.execute(
+            text(
+                """
+                INSERT INTO player_season_pitching
+                    (player_id, season, league, source, games, games_started, wins, losses, saves, holds)
+                VALUES
+                    (52060, 2024, 'REGULAR', 'AGGREGATED', 66, 0, 377, 127, 761, 0),
+                    (77251, 2009, 'REGULAR', 'MANUAL_RECALC', 58, 2, 40, 1, 0, 1),
+                    (94126, 2001, 'REGULAR', 'MANUAL_RECALC', 65, 30, 10, 2, 25, 3),
+                    (10001, 2024, 'REGULAR', 'CRAWLER', 60, 0, 10, 2, 25, 0)
+                """,
+            ),
+        )
+
+        report = run_regression_pack(conn, checks=_decision_checks())
+
+    results = {result.check_id: result for result in report.results}
+    player_result = results[_PLAYER_DECISION_CHECK]
+    assert player_result.status == "fail"
+    # Only 52060 is formally impossible. 77251's 40 wins in 58 appearances pass
+    # the sum bound (42 <= 58): the gate asserts impossibility, not plausibility,
+    # and a 40-win reliever season is merely implausible, so it is left to the
+    # repair audit rather than this check.
+    assert player_result.violation_count == 1
+    assert player_result.sample_ids == ("52060",)
+
+
+def test_regression_pack_flags_games_started_above_games() -> None:
+    """Starts cannot exceed appearances even when the decision columns are clean."""
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        _create_pitching_decision_tables(conn)
+        conn.execute(
+            text(
+                """
+                INSERT INTO player_season_pitching
+                    (player_id, season, league, source, games, games_started, wins, losses, saves, holds)
+                VALUES (20002, 2024, 'REGULAR', 'PROFILE', 10, 31, 5, 1, 0, 0)
+                """,
+            ),
+        )
+
+        report = run_regression_pack(conn, checks=_decision_checks())
+
+    results = {result.check_id: result for result in report.results}
+    assert results[_PLAYER_DECISION_CHECK].status == "fail"
+    assert results[_PLAYER_DECISION_CHECK].sample_ids == ("20002",)
+
+
+def test_team_pitching_decision_check_warns_without_failing_the_pack() -> None:
+    """Team rows are derived from player rows, so the team check informs rather than blocks.
+
+    It also has no player_id key, which is what the baseline mechanism records
+    rows by, so a standing team backlog cannot be baselined the way the player
+    rows can.
+    """
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        _create_pitching_decision_tables(conn)
+        conn.execute(
+            text(
+                """
+                INSERT INTO team_season_pitching (team_id, season, games, wins, losses, saves)
+                VALUES ('KT', 2024, 144, 72, 70, 803)
+                """,
+            ),
+        )
+
+        report = run_regression_pack(conn, checks=_decision_checks())
+
+    results = {result.check_id: result for result in report.results}
+    assert results[_TEAM_DECISION_CHECK].status == "warn"
+    assert results[_PLAYER_DECISION_CHECK].status == "pass"
+    assert report.ok is True
+
+
+def test_pitching_decision_rows_are_baseline_recordable() -> None:
+    """The standing player backlog is recorded by player id, so new damage stays visible."""
+    assert _PLAYER_DECISION_CHECK in _BASELINE_CHECK_IDS
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        _create_pitching_decision_tables(conn)
+        conn.execute(
+            text(
+                """
+                INSERT INTO player_season_pitching
+                    (player_id, season, league, source, games, games_started, wins, losses, saves, holds)
+                VALUES (52060, 2024, 'REGULAR', 'AGGREGATED', 66, 0, 377, 127, 761, 0)
+                """,
+            ),
+        )
+
+        rows = _violated_rows(conn, _PLAYER_DECISION_CHECK)
+
+    assert rows == ((2024, "52060"),)

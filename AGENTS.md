@@ -289,7 +289,12 @@ All six backfill types are defined in a single `backfill.yml` using a job matrix
 
 ## Anchored Summary
 
-Last updated: 2026-12-07
+Last updated: 2026-12-10
+
+### 2026-12-10: 투구 시즌 결정 불가능 행 감사 (Track A) — 게이트 신설, 재산출 dry-run까지, 운영 쓰기 0 (상세: `Docs/references/PITCHING_SEASON_DECISION_AUDIT_20261210.md`)
+- **원인 확정**: `game_pitching_stats.wins/losses/saves/holds`는 경기 결정이 아니라 **시즌 누계 스냅샷**(박스스코어 인쇄값)이다(52060/2024 경기별 W 4→10 단조 증가 실측). 레거시 집계가 이를 합산해 `player_season_pitching` 1,730행의 불가능 행(W+L+S+H>등판 등)을 만들었다. 현행 집계는 `decision` 카운트라 재생산하지 않는다. **이 컬럼들을 합산하는 소비자는 결함을 재생산한다** — `quality_gate`의 `sum(wins)`를 `decision` 카운트로 교체했다.
+- **게이트 신설**: 회귀 팩 `player_season_pitching_impossible_decisions`(fail, `_BASELINE_CHECK_IDS` 포함 — 기존 백로그는 베이스라인, 신규 행만 새 피해) + `team_season_pitching_impossible_decisions`(warn, 파생 행·`player_id` 키 없음). 실측: fail 1,730 · warn 118 · 품질 게이트 2024 pitching mismatch 88. 팀 saves 오염(2024 팀당 최대 1,189)과 활성 RAG 청크 1,904건이 파급.
+- **dry-run 리포트**(`scripts/maintenance/audit_pitching_season_decisions.py`, 읽기 전용): 감사 대상 1,752행 중 `RECOMPUTABLE_DECISION` 144 · `…_REVIEW`(결정) 1,371 · `…_REVIEW`(스냅샷, 2024/2010) 163 · `UNVERIFIED` 74. 시즌 `decision` 커버리지 <10%(2010 0.5% · 2024 0%)는 결정 컬럼 미기록으로 판정해 스냅샷 경로로 분기한다. **운영 쓰기 0건** — 재산출 적용은 별도 승인 + 백업 + 팀 재집계 + RAG 재인덱싱 묶음.
 
 ### 2026-12-07: 스케줄러 신뢰성 하드닝 Phase 1+2 — 의존성 증거 날짜 · 자정 경계 · 무락 작성자 (상세: `Docs/references/SCHEDULER_RELIABILITY_PHASE1.md`)
 - **F1 (P1, 재현·수정)**: `_JOB_REGISTRY`의 의존성 증거에 날짜가 없어, 장기 실행 프로세스에서 전날 `crawl_daily_games=SUCCESS`가 오늘 downstream을 통과시켰다. 오늘 업스트림이 DB fail-fast 가드에 등록 전에 스킵되는 경로가 정확히 그 조건이었다. `JobResult.run_date`(KST 실행일, 스냅샷 영속화) 추가, `_can_run_job`이 날짜 불일치 증거를 거부. 미등록 잡=`True` 계약과 WARNING 통과 규칙은 유지.

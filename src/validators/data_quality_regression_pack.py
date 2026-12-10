@@ -287,8 +287,11 @@ def compare_against_baseline(conn: Connection, path: Path, *, season: int | None
     )
 
 
-#: The season PA checks a baseline is recorded for, named explicitly so that
-#: retiring one is visible in ``unknown_checks`` rather than silent.
+#: The season checks a baseline is recorded for, named explicitly so that
+#: retiring one is visible in ``unknown_checks`` rather than silent. The
+#: pitching-decision check joins the PA four because its rows are keyed by
+#: player and season the same way, and its standing backlog is recorded the
+#: same way so that only new damage reports.
 #:
 #: The pre-2001 half is included even though it reports as ``warn``. Its rows are
 #: static only while nobody writes them, and approved historical backfills are
@@ -301,6 +304,7 @@ _BASELINE_CHECK_IDS = frozenset(
         "player_season_batting_unaccounted_pa_pre2001",
         "player_season_batting_unreconciled_pa",
         "player_season_batting_missing_pa",
+        "player_season_pitching_impossible_decisions",
     },
 )
 
@@ -1077,6 +1081,91 @@ _CHECKS: tuple[_SqlCheck, ...] = (
                )
             LIMIT 5
         """,
+    ),
+    # One appearance yields at most one decision (W/L/S/H are mutually exclusive)
+    # and at most one start, so a season row whose decisions or starts exceed its
+    # appearances cannot describe a real season. The standing production backlog
+    # is what a legacy aggregator produced by summing the per-game wins/losses/
+    # saves columns, which hold season-to-date snapshots at crawl time rather
+    # than per-game decisions (a closer's 66-game row carrying 377 wins and 761
+    # saves). This is a failure, not a warning: the writer paths that made these
+    # rows still exist, and the row set is baseline-recordable by player id so
+    # the standing backlog reports as known while any new row reports as damage.
+    _SqlCheck(
+        check_id="player_season_pitching_impossible_decisions",
+        description="Season pitching decisions and starts should not exceed appearances",
+        table="player_season_pitching",
+        required_columns=(
+            "player_id",
+            "season",
+            "games",
+            "games_started",
+            "wins",
+            "losses",
+            "saves",
+            "holds",
+        ),
+        count_sql="""
+            SELECT COUNT(*)
+            FROM player_season_pitching
+            WHERE COALESCE(wins, 0) + COALESCE(losses, 0) + COALESCE(saves, 0) + COALESCE(holds, 0)
+                      > COALESCE(games, 0)
+               OR COALESCE(games_started, 0) > COALESCE(games, 0)
+               OR COALESCE(wins, 0) < 0
+               OR COALESCE(losses, 0) < 0
+               OR COALESCE(saves, 0) < 0
+               OR COALESCE(holds, 0) < 0
+               OR COALESCE(games, 0) < 0
+               OR COALESCE(games_started, 0) < 0
+        """,
+        sample_sql="""
+            SELECT COALESCE(CAST(player_id AS TEXT), ''), season, games, wins, losses, saves, holds
+            FROM player_season_pitching
+            WHERE COALESCE(wins, 0) + COALESCE(losses, 0) + COALESCE(saves, 0) + COALESCE(holds, 0)
+                      > COALESCE(games, 0)
+               OR COALESCE(games_started, 0) > COALESCE(games, 0)
+               OR COALESCE(wins, 0) < 0
+               OR COALESCE(losses, 0) < 0
+               OR COALESCE(saves, 0) < 0
+               OR COALESCE(holds, 0) < 0
+               OR COALESCE(games, 0) < 0
+               OR COALESCE(games_started, 0) < 0
+            LIMIT 5
+        """,
+    ),
+    # Team pitching rows are sums of the player rows above, so the same
+    # arithmetic applies with one relaxation: several pitchers can hold in one
+    # game, so holds are unbounded, while a team still wins or loses a game once
+    # and saves it once. Graded informational because the rows are derived --
+    # repairing the player rows and re-aggregating is the fix, and the team
+    # table has no player_id key for the baseline to record rows by.
+    _SqlCheck(
+        check_id="team_season_pitching_impossible_decisions",
+        description="Team season pitching wins plus losses and saves should not exceed games",
+        table="team_season_pitching",
+        required_columns=("team_id", "season", "games", "wins", "losses", "saves"),
+        count_sql="""
+            SELECT COUNT(*)
+            FROM team_season_pitching
+            WHERE COALESCE(wins, 0) + COALESCE(losses, 0) > COALESCE(games, 0)
+               OR COALESCE(saves, 0) > COALESCE(games, 0)
+               OR COALESCE(wins, 0) < 0
+               OR COALESCE(losses, 0) < 0
+               OR COALESCE(saves, 0) < 0
+               OR COALESCE(games, 0) < 0
+        """,
+        sample_sql="""
+            SELECT COALESCE(CAST(team_id AS TEXT), ''), season, games, wins, losses, saves
+            FROM team_season_pitching
+            WHERE COALESCE(wins, 0) + COALESCE(losses, 0) > COALESCE(games, 0)
+               OR COALESCE(saves, 0) > COALESCE(games, 0)
+               OR COALESCE(wins, 0) < 0
+               OR COALESCE(losses, 0) < 0
+               OR COALESCE(saves, 0) < 0
+               OR COALESCE(games, 0) < 0
+            LIMIT 5
+        """,
+        informational=True,
     ),
     _SqlCheck(
         check_id="hits_lte_at_bats_season",

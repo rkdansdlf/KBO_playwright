@@ -77,8 +77,8 @@ def test_statistical_quality_gate_passes_when_transactional_totals_are_within_cu
             text(
                 """
                 INSERT INTO player_season_pitching
-                    (player_id, season, league, team_code, canonical_team_code, innings_outs, innings_pitched, extra_stats, wins, strikeouts, level, source)
-                VALUES (20, 2025, 'REGULAR', 'SSG', 'SSG', 7, NULL, NULL, 1, 4, 'KBO1', 'ROLLUP')
+                    (player_id, season, league, team_code, canonical_team_code, innings_outs, innings_pitched, extra_stats, wins, games, strikeouts, level, source)
+                VALUES (20, 2025, 'REGULAR', 'SSG', 'SSG', 7, NULL, NULL, 1, 2, 4, 'KBO1', 'ROLLUP')
                 """,
             ),
         )

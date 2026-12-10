@@ -319,6 +319,34 @@ class TestValidateSeasonPitching:
         result = gate.validate_season_pitching(2025)
         assert result["ok"] is False
 
+    def test_impossible_pitching_decisions_detected(self):
+        """A cumulative row summing snapshot wins (377 in 66 games) must fail even when outs agree."""
+        session = MagicMock()
+        cum_row = MagicMock()
+        cum_row.player_id = 52060
+        cum_row.innings_outs = 230
+        cum_row.innings_pitched = None
+        cum_row.extra_stats = None
+        cum_row.wins = 377
+        cum_row.losses = 127
+        cum_row.saves = 761
+        cum_row.holds = 0
+        cum_row.games = 66
+        cum_row.games_started = 0
+        trans_row = MagicMock()
+        trans_row.player_id = 52060
+        trans_row.outs = 230
+        trans_row.wins = 10
+        session.execute.side_effect = [
+            _mock_execute_result([1]),
+            _mock_execute_result([cum_row]),
+            _mock_execute_result([trans_row]),
+        ]
+        gate = QualityGate(session)
+        result = gate.validate_season_pitching(2024)
+        assert result["ok"] is False
+        assert any("Impossible pitching decisions" in m["issue"] for m in result["mismatches"])
+
     def test_pitching_outs_match_no_mismatch(self):
         session = MagicMock()
         cum_row = MagicMock()

@@ -623,6 +623,33 @@ class QualityGate:
         }
 
     @staticmethod
+    def _pitching_decision_issue(values: Sequence[object]) -> str | None:
+        """Return why a season pitching line is physically impossible, or None.
+
+        ``values`` is (wins, losses, saves, holds, games, games_started). One
+        appearance yields at most one decision -- win, loss, save and hold are
+        mutually exclusive outcomes of the same outing -- and at most one
+        start. Non-integer values (NULLs, and the loose attribute carriers test
+        doubles pass as rows) read as zero rather than raising: the gate's job
+        is to compare recorded numbers, and a missing number is the outs and
+        rate checks' concern, not this one's.
+        """
+
+        def _int_or_zero(value: object) -> int:
+            return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+        wins, losses, saves, holds, games, games_started = (_int_or_zero(v) for v in values)
+        if wins < 0 or losses < 0 or saves < 0 or holds < 0 or games < 0 or games_started < 0:
+            return (
+                f"Negative values found (games={games}, W={wins}, L={losses}, S={saves}, H={holds}, GS={games_started})"
+            )
+        if wins + losses + saves + holds > games:
+            return f"W+L+S+H ({wins + losses + saves + holds}) > Games ({games})"
+        if games_started > games:
+            return f"Games Started ({games_started}) > Games ({games})"
+        return None
+
+    @staticmethod
     def _missing_pitching_cumulative_record(row: object) -> dict[str, Any]:
         return {
             "player_id": row.player_id,  # type: ignore[attr-defined]
@@ -658,6 +685,11 @@ class QualityGate:
             PlayerSeasonPitching.innings_pitched,
             PlayerSeasonPitching.extra_stats,
             PlayerSeasonPitching.wins,
+            PlayerSeasonPitching.losses,
+            PlayerSeasonPitching.saves,
+            PlayerSeasonPitching.holds,
+            PlayerSeasonPitching.games,
+            PlayerSeasonPitching.games_started,
             PlayerSeasonPitching.strikeouts,
             PlayerSeasonPitching.team_code,
             PlayerSeasonPitching.canonical_team_code,
@@ -669,11 +701,15 @@ class QualityGate:
         cumulative_data = self.session.execute(cumulative_stmt).all()
         cumulative_map = self._cumulative_map(cumulative_data)
 
+        # Wins come from the per-game decision column, never from summing
+        # GamePitchingStat.wins: that column holds the season-to-date snapshot
+        # printed on the boxscore at crawl time, so summing it counts the same
+        # win once per appearance after it happened.
         transactional_stmt = (
             select(
                 GamePitchingStat.player_id,
                 func.sum(GamePitchingStat.innings_outs).label("outs"),
-                func.sum(GamePitchingStat.wins).label("wins"),
+                func.sum(case((GamePitchingStat.decision == "W", 1), else_=0)).label("wins"),
                 func.sum(GamePitchingStat.strikeouts).label("so"),
             )
             .join(
@@ -698,6 +734,22 @@ class QualityGate:
                 continue
 
             cum = cumulative_map[pid]
+            # The row the source-priority collapse selected is the row downstream
+            # readers aggregate, so its decisions must be physically possible:
+            # at most one of W/L/S/H and at most one start per appearance. Rows
+            # the collapse did not select are the regression pack's concern.
+            decision_issue = self._pitching_decision_issue(
+                (
+                    getattr(cum, "wins", None),
+                    getattr(cum, "losses", None),
+                    getattr(cum, "saves", None),
+                    getattr(cum, "holds", None),
+                    getattr(cum, "games", None),
+                    getattr(cum, "games_started", None),
+                ),
+            )
+            if decision_issue:
+                mismatches.append({"player_id": pid, "issue": f"Impossible pitching decisions: {decision_issue}"})
             cum_outs = self._resolve_pitching_cumulative_outs(cum)
             mismatch = self._pitching_outs_mismatch(row, cum_outs)
             if mismatch:
@@ -1217,11 +1269,6 @@ class QualityGate:
         )
 
     def _check_futures_pitching_impossible(self, player: PlayerSeasonPitching) -> str | None:
-        games = player.games or 0
-        wins = player.wins or 0
-        losses = player.losses or 0
-        saves = player.saves or 0
-        holds = player.holds or 0
         outs = player.innings_outs or 0
         er = player.earned_runs or 0
         r_allowed = player.runs_allowed or 0
@@ -1230,8 +1277,11 @@ class QualityGate:
 
         if er > r_allowed:
             return f"Earned Runs ({er}) > Runs Allowed ({r_allowed})"
-        if wins + losses + saves + holds > games:
-            return f"W+L+S+H ({wins + losses + saves + holds}) > Games ({games})"
+        decision_issue = self._pitching_decision_issue(
+            (player.wins, player.losses, player.saves, player.holds, player.games, player.games_started),
+        )
+        if decision_issue:
+            return decision_issue
         if outs < 0 or walks_allowed < 0 or so < 0:
             return f"Negative values found (outs={outs}, bb={walks_allowed}, so={so})"
         return None
