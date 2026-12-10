@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from src.models.base import Base
@@ -364,3 +365,103 @@ def test_cli_preserves_remote_season_and_concurrency_option_names(
 
     assert batch.main(["--season", "2026", "--concurrency", "2"]) == 0
     assert calls == [(2026, False, 2)]
+
+
+def test_batch_rolls_back_and_records_alias_error_on_merge_value_error(
+    session_factory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(batch.ENV_GATE, "1")
+    with session_factory() as session:
+        canonical_ok = _game("20180801NXSK0", away_score=2, home_score=0)
+        alias_ok = _game("20180801WOSK0", away_score=2, home_score=0)
+        canonical_conflict = _game("20180802NXSK0", away_score=8, home_score=14)
+        alias_conflict = _game("20180802WOSK0", away_score=8, home_score=14)
+        session.add_all(
+            [
+                canonical_ok,
+                alias_ok,
+                GameIdAlias(alias_game_id=alias_ok.game_id, canonical_game_id=canonical_ok.game_id),
+                GamePlayByPlay(game_id=alias_ok.game_id, inning=1, inning_half="초", play_description="ok event"),
+                canonical_conflict,
+                alias_conflict,
+                GameIdAlias(alias_game_id=alias_conflict.game_id, canonical_game_id=canonical_conflict.game_id),
+                GameBattingStat(
+                    game_id=canonical_conflict.game_id,
+                    team_side="away",
+                    player_id=101,
+                    player_name="Hitter",
+                    appearance_seq=1,
+                    runs=1,
+                ),
+                GameBattingStat(
+                    game_id=alias_conflict.game_id,
+                    team_side="away",
+                    player_id=101,
+                    player_name="Hitter",
+                    appearance_seq=1,
+                    runs=2,
+                ),
+            ],
+        )
+        session.commit()
+
+    report = batch.run_season_batch(
+        2018,
+        apply=True,
+        session_factory=session_factory,
+        backup_dir=tmp_path,
+    )
+
+    assert report.aliases_merged == 0
+    assert len(report.alias_errors) == 1
+    assert "conflicting unique row" in report.alias_errors[0]
+    with session_factory() as session:
+        assert session.query(Game).filter_by(game_id="20180801WOSK0").one_or_none() is not None
+        assert session.query(GamePlayByPlay).filter_by(game_id="20180801WOSK0").count() == 1
+        assert session.query(Game).filter_by(game_id="20180802WOSK0").one_or_none() is not None
+        assert session.query(GameBattingStat).filter_by(game_id="20180802WOSK0").one().runs == 2
+
+
+def test_batch_rolls_back_and_records_alias_error_on_commit_sqlalchemy_error(
+    session_factory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(batch.ENV_GATE, "1")
+    with session_factory() as session:
+        canonical = _game("20180801NXSK0", away_score=2, home_score=0)
+        alias = _game("20180801WOSK0", away_score=2, home_score=0)
+        session.add_all(
+            [
+                canonical,
+                alias,
+                GameIdAlias(alias_game_id=alias.game_id, canonical_game_id=canonical.game_id),
+                GamePlayByPlay(game_id=alias.game_id, inning=1, inning_half="초", play_description="saved event"),
+            ],
+        )
+        session.commit()
+
+    def failing_session_factory() -> Session:
+        session = session_factory()
+
+        def fail_commit() -> None:
+            raise OperationalError("commit failed", None, RuntimeError("boom"))
+
+        monkeypatch.setattr(session, "commit", fail_commit)
+        return session
+
+    report = batch.run_season_batch(
+        2018,
+        apply=True,
+        session_factory=failing_session_factory,
+        backup_dir=tmp_path,
+    )
+
+    assert report.aliases_merged == 0
+    assert len(report.alias_errors) == 1
+    assert "commit failed" in report.alias_errors[0]
+    with session_factory() as session:
+        assert session.query(Game).filter_by(game_id="20180801WOSK0").one_or_none() is not None
+        assert session.query(GamePlayByPlay).filter_by(game_id="20180801WOSK0").count() == 1
