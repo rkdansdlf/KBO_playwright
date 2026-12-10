@@ -1,0 +1,140 @@
+name: Phase 7 Ephemeral Staging Rehearsal
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+concurrency:
+  group: phase7-staging-rehearsal
+  cancel-in-progress: false
+
+jobs:
+  staging-rehearsal:
+    name: Ephemeral PG16 + pgvector Rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/kbo-job-setup
+        with:
+          python-version: "3.14"
+          playwright: "false"
+          init-db: "false"
+
+      - name: Install PostgreSQL client tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+          psql --version
+          pg_dump --version
+          pg_restore --version
+
+      - name: Start isolated staging DBs and Redis
+        run: |
+          set -euo pipefail
+          STAGING_DB_PASSWORD="$(openssl rand -hex 24)"
+          STAGING_AI_INTERNAL_TOKEN="$(openssl rand -hex 24)"
+          STAGING_JWT_SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::${STAGING_DB_PASSWORD}"
+          echo "::add-mask::${STAGING_AI_INTERNAL_TOKEN}"
+          echo "::add-mask::${STAGING_JWT_SECRET}"
+
+          cat > .env.staging.ci <<EOF
+          ENVIRONMENT=staging
+          TARGET_DATE=20260415
+          TARGET_YEAR=2026
+          BEGA_STAGING_BIND_ADDR=127.0.0.1
+          STAGING_MAIN_DB_PORT=15432
+          STAGING_RAG_DB_PORT=15433
+          STAGING_REDIS_PORT=16379
+          STAGING_MAIN_DB=bega_staging
+          STAGING_RAG_DB=kbo_rag_staging
+          STAGING_DB_USER=bega_staging_user
+          STAGING_DB_PASSWORD=${STAGING_DB_PASSWORD}
+          STAGING_AI_INTERNAL_TOKEN=${STAGING_AI_INTERNAL_TOKEN}
+          STAGING_JWT_SECRET=${STAGING_JWT_SECRET}
+          EOF
+
+          docker compose -f docker-compose.staging.yml --env-file .env.staging.ci config --quiet
+          docker compose -f docker-compose.staging.yml --env-file .env.staging.ci up -d --wait staging-main-db staging-rag-db redis
+
+          {
+            echo "ENVIRONMENT=staging"
+            echo "TELEGRAM_BOT_TOKEN=ci-placeholder"
+            echo "STAGING_DB_PASSWORD_CHECK=${STAGING_DB_PASSWORD}"
+            echo "STAGING_MAIN_SQLALCHEMY_DSN=postgresql+psycopg://bega_staging_user:${STAGING_DB_PASSWORD}@127.0.0.1:15432/bega_staging?keepalives=1&keepalives_idle=60&keepalives_interval=10&keepalives_count=5"
+            echo "STAGING_RAG_SQLALCHEMY_DSN=postgresql+psycopg://bega_staging_user:${STAGING_DB_PASSWORD}@127.0.0.1:15433/kbo_rag_staging?keepalives=1&keepalives_idle=60&keepalives_interval=10&keepalives_count=5"
+            echo "STAGING_MAIN_CLI_DSN=postgresql://bega_staging_user:${STAGING_DB_PASSWORD}@127.0.0.1:15432/bega_staging"
+            echo "STAGING_RAG_CLI_DSN=postgresql://bega_staging_user:${STAGING_DB_PASSWORD}@127.0.0.1:15433/kbo_rag_staging"
+            echo "RESTORE_VERIFY_ADMIN_DSN=postgresql://bega_staging_user:${STAGING_DB_PASSWORD}@127.0.0.1:15432/postgres"
+            echo "RESTORE_VERIFY_MAIN_DSN=postgresql://bega_staging_user:${STAGING_DB_PASSWORD}@127.0.0.1:15432/bega_staging_restore_verify"
+            echo "RESTORE_VERIFY_RAG_DSN=postgresql://bega_staging_user:${STAGING_DB_PASSWORD}@127.0.0.1:15433/kbo_rag_restore_verify"
+          } >> "$GITHUB_ENV"
+
+      - name: Bootstrap ephemeral staging schemas
+        run: |
+          set -euo pipefail
+          DATABASE_URL="$STAGING_MAIN_SQLALCHEMY_DSN" python -c "from src.db.engine import init_db; init_db()"
+          PGVECTOR_URL="$STAGING_RAG_SQLALCHEMY_DSN" python -m src.cli.run_pgvector_migration
+          psql "$STAGING_RAG_CLI_DSN" -v ON_ERROR_STOP=1 -c "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;"
+          psql "$STAGING_RAG_CLI_DSN" -v ON_ERROR_STOP=1 -c "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS index_status VARCHAR(24) NOT NULL DEFAULT 'ACTIVE';"
+
+      - name: Run Phase 7 4-stage PG16 + pgvector rehearsal
+        run: |
+          set -euo pipefail
+          mkdir -p logs/phase7_ci
+          set +e
+          python -m scripts.verification.phase7_staging_verify \
+            --stages preflight migrations backup restore-drill \
+            --backup-dir logs/phase7_ci \
+            --json \
+            --report-out logs/phase7_rehearsal_report.json
+          REHEARSAL_RC=$?
+          set -e
+
+          echo "phase7_staging_verify exit code: ${REHEARSAL_RC}"
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          report_path = Path("logs/phase7_rehearsal_report.json")
+          raw = report_path.read_text(encoding="utf-8")
+          secret = os.environ["STAGING_DB_PASSWORD_CHECK"]
+          if secret in raw:
+              raise SystemExit("FAIL: staging DB password leaked into rehearsal report")
+
+          report = json.loads(raw)
+          expected = ["preflight", "migrations", "backup", "restore-drill"]
+          stages = {item["stage"]: item for item in report["stages"]}
+          if list(stages.keys()) != expected:
+              raise SystemExit(f"FAIL: unexpected stage list {list(stages.keys())}")
+          non_pass = {k: v["status"] for k, v in stages.items() if v["status"] != "PASS"}
+          if non_pass:
+              raise SystemExit(f"FAIL: non-PASS stages detected: {non_pass}")
+          print(json.dumps({"executed_stages": list(stages.keys()), "statuses": {k: v["status"] for k, v in stages.items()}, "verdict": report["verdict"]}, indent=2))
+          PY
+
+      - name: Upload Phase 7 rehearsal report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: phase7-staging-rehearsal-${{ github.run_number }}
+          path: logs/phase7_rehearsal_report.json
+          retention-days: 30
+
+      - name: Tear down staging containers and volumes
+        if: always()
+        run: |
+          if [ -f .env.staging.ci ]; then
+            docker compose -f docker-compose.staging.yml --env-file .env.staging.ci down -v
+            rm -f .env.staging.ci
+          fi

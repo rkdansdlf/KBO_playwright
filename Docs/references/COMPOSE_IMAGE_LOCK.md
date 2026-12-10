@@ -1,7 +1,7 @@
 # Compose Image Lock
 
-Every image used by `docker-compose.yml`, `docker-compose.dev.yml`, and
-`docker-compose.prod.yml` is pinned to a digest. A tag is a mutable pointer:
+Every image used by `docker-compose.yml`, `docker-compose.dev.yml`,
+`docker-compose.prod.yml`, and `docker-compose.staging.yml` is pinned to a digest. A tag is a mutable pointer:
 `latest` can pull a different build on a machine that happens to be restarting,
 which makes an incident unreproducible.
 
@@ -15,6 +15,7 @@ which makes an incident unreproducible.
 | `prom/alertmanager:v0.33.1` | `sha256:9e082985f56f4c8c9f724e18f2288c6708f472e56a5286b8863d080434ea065d` |
 | `postgres:16` | `sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54` |
 | `pgvector/pgvector:pg16` | `sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b` |
+| `redis:7-alpine` | `sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe` |
 
 The first three are still referenced by a mutable `latest` tag on purpose: the
 digest is what Compose resolves, and the tag is kept only so a human reading
