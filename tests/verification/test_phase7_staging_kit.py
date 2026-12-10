@@ -352,6 +352,8 @@ class TestPhase7StagingVerify:
         monkeypatch.setattr(p7.subprocess, "run", _fake_subprocess)
         res = p7.run_restore_drill(cfg)
         assert res.status == "FAIL"
+        assert "simulated restore failure" in res.details["main_stderr"]
+        assert "simulated restore failure" in res.details["rag_stderr"]
 
         tail_sql = [" ".join(c) for c in invoked[-2:]]
         assert any(f"DROP DATABASE IF EXISTS {p7.RESTORE_MAIN_DB_NAME};" in item for item in tail_sql)
@@ -398,3 +400,23 @@ class TestPhase7StagingVerify:
         assert main_creates and "127.0.0.1:15432/postgres" in main_creates[0][1]
         assert rag_creates and "127.0.0.1:15433/postgres" in rag_creates[0][1]
         assert len(rag_drops) >= 2 and all("127.0.0.1:15433/postgres" in c[1] for c in rag_drops)
+
+    def test_run_migrations_passes_database_url_env_override(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        cfg = _make_valid_config(tmp_path)
+        calls: list[tuple[list[str], str | None]] = []
+
+        def _ok_run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+            calls.append((cmd, kwargs.get("env", {}).get("DATABASE_URL")))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(p7.subprocess, "run", _ok_run)
+        res = p7.run_migrations(cfg)
+        assert res.status == "PASS", res.summary
+        assert len(calls) == 3
+        for cmd, db_url in calls:
+            assert "src.cli.apply_postgres_migrations" in cmd
+            assert db_url == cfg.main_sqlalchemy_dsn
