@@ -45,14 +45,21 @@ KBO_playwright (작업 트리):
 | AI식 해시 + 듀얼 판정 헬퍼 (`ai_service_content_hash`, `stored_content_hash_matches`) | `src/services/rag_index_identity.py` |
 | D-6 재해시가 듀얼 판정 사용 | `src/services/hybrid_retriever.py` |
 | 스탬프 파생 헬퍼 `embedding_stamp_fields` + `CANONICAL_EMBEDDING_VERSION=2` | `rag_index_identity.py` |
-| 스탬프 컬럼 모델 필드 (PG 기존 컬럼, nullable) | `src/models/rag_chunk.py`, `rag_chunk_vector.py` |
-| 전파 행(sparse/vector)이 meta에서 컬럼 스탬프 파생 + upsert 갱신 컬럼 | `src/services/rag_index_propagation.py` |
-| 단일 저장소 리포지토리 upsert도 동일 파생 | `src/repositories/rag_chunk_repository.py` |
+| 스탬프 컬럼은 ORM 모델에 매핑하지 않음 (아래 참조) | — |
+| 전파 계층이 meta에서 스탬프 행을 파생해 PG 전용 Core UPDATE로 기록 | `src/services/rag_index_propagation.py` (`_stamp_update_rows`, `_apply_stamp_columns`) |
+| 단일 저장소 리포지토리 upsert도 동일하게 PG 게이트 UPDATE | `src/repositories/rag_chunk_repository.py` |
 | 회귀 테스트 5건 추가 | `tests/services/test_rag_correctness_audit_20261207.py` |
 
 설계 요점: 작성자는 기존대로 meta만 스탬프하고, **전파 계층이 meta에서 컬럼을 파생**합니다.
 작성자 2곳(build, backfill)을 건드리지 않아 변경 표면이 전파+리포지토리로 한정됩니다.
-핑거프린트 없는 페이로드는 None 스탬프로 남아 "미측정"과 "구형"을 구분합니다.
+핑거프린트 없는 페이로드는 스탬프 행을 만들지 않아 "미측정"과 "구형"을 구분합니다.
+
+중요한 제약: 스탬프 컬럼은 ORM 모델에 매핑하지 않습니다. 최초 구현에서 모델 필드로
+추가하자 전체 스위트 4건이 실패했고, 원인은 Oracle 체인에 해당 컬럼이 없어
+`select(RagChunk)`가 존재하지 않는 컬럼을 고르게 되는 것이었습니다
+(테스트 substring 단언 4건 + 실제 Oracle 경로 파손). 그래서 스탬프는
+PostgreSQL에서만 실행되는 Core UPDATE(`WHERE source_table/source_row_id`)로 기록하고,
+SQLite/Oracle에서는 no-op입니다. 전체 스위트 재실행 결과 16,143 passed / 0 failed로 확인했습니다.
 
 bega_AI (작업 트리, `1ae1436` 위):
 
@@ -75,6 +82,9 @@ generations 경로는 기존 조인 대조(`e.content_hash IS NOT DISTINCT FROM 
 | bega_AI 신규 `test_retrieval_content_hash` (격리 venv /tmp/bega-test-venv) | **4 passed** |
 | bega_AI 기존 retrieval/lifecycle/game_status/policy/fallback | **69 passed** |
 | bega_AI 전체 스위트 | 미실행 (의존성 부분 설치 환경) |
+| KBO 전체 스위트 (`-m "not integration and not slow and not oci" -n 2`) | **16,143 passed, 9 skipped, 0 failed** (모델 필드 방식의 Oracle 회귀 4건을 PG 게이트 UPDATE로 교체 후 재실행) |
+| 선수 병합 격리 PG 리허설 (`postgresql-binaries` 18.6, 포트 55432) | **PASS** — dry-run 무변경 / 무가드 `--apply` exit 3 거부 / 가드 적용 시 clean 페어 병합 + 충돌 페어 통째 스킵 / 재실행 멱등 / 백업 CSV 2종 생성. 운영(16.16)과 버전 차이 유의 |
+| bega_AI `test_rag_lifecycle_pg` 격리 PG | **BLOCKED** — 이 PG 바이너리에 pgvector 확장이 없음 (CI 서비스 몫) |
 
 ## 5. 남은 범위 (승인·결정 필요)
 
