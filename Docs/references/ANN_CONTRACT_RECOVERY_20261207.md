@@ -147,3 +147,24 @@ Dense p95 꼬리(수 초)는 위 잔존 위험과 같은 cold-cache 경로다.
 > 본 절은 §2의 "halfvec HNSW 인덱스는 앞으로도 계약의 정본으로 유지한다"와
 > §5의 "halfvec HNSW가 정본"을 **대체한다.** 그 두 문장은 12-13 복원 이전의
 > 상태를 서술했고, 복원 이후 성립하지 않는다.
+
+### 6.1 로컬 재현 (2026-12-14) — 운영 EXPLAIN은 여전히 불가, 형태 규칙은 재현됨
+
+운영 DB 접속이 이 머신에서 차단되어 있어(호스트 자격증명 부재) 위 EXPLAIN은
+12-13 관측에만 의존한다. 그 대신 격리된 `pgvector/pgvector:pg16` 컨테이너에
+운영과 같은 인덱스를 만들어 형태 규칙만 재현했다
+(`scripts/investigations/dense_shape_check_20261214.sql`): `rag_chunks(embedding
+vector(1536))` 8,000행, `ivfflat (embedding vector_cosine_ops) WITH (lists=100)`,
+`ivfflat.probes = 5`.
+
+| 질의 형태 | 계획 |
+|---|---|
+| `embedding <=> $vec` (plain) | **Index Scan using idx_rag_chunks_embedding_ivfflat** |
+| `CAST(embedding AS halfvec(1536)) <=> CAST($vec AS halfvec(1536))` | Sort + Seq Scan |
+| `embedding <=> CAST($text AS vector(1536))` (저장소가 만드는 형태) | **Index Scan using idx_rag_chunks_embedding_ivfflat** |
+| `embedding <-> $vec` (L2) | Sort + Seq Scan |
+
+네 번째 행이 operator class 유도(`RAG_DENSE_OPCLASS_BY_OPERATOR`)의 근거다:
+거리식만 바꾸고 인덱스를 그대로 두면 조용히 seq scan이 된다. 이 재현은
+**형태 규칙**에 대한 증거이고 운영 계획의 대체물이 아니다(행 수·병렬도·캐시
+상태가 다르다). 운영 EXPLAIN은 접속이 복구되면 다시 잰다.
