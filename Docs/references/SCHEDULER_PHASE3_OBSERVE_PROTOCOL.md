@@ -61,3 +61,48 @@ Any unexpected execution, any conclusive-case mismatch unexplained by
 records, ledger corruption, or metrics cardinality surprise stops the
 protocol; revert to DISABLED and file the discrepancy as a defect against
 the planner/evidence contract before resuming.
+
+## Day 1 capture — 2026-12-14 07:05 KST (first pass)
+
+Host: Docker `kbo_scheduler`, deployed revision `dab9bce9`,
+`RECONCILIATION_MODE=observe`, `source=env` provenance confirmed
+2026-12-13. This is Day 1 of 7; the clock started at this tick.
+
+Decisions (12):
+
+| Status | Count | Jobs |
+|---|---|---|
+| `COMPLETED` | 3 | `crawl_daily_games` (slot 2026-12-14), `crawl_p0_non_game` (2026-12-14), `crawl_p1p2_data` (2026-12-14) |
+| `MANUAL_REQUIRED` | 3 | `crawl_daily_games` (2026-12-13 slot), `crawl_p0_non_game` (2026-12-13 slot), `crawl_p1p2_data` (2026-12-13 slot) — all `recovery window expired` |
+| `UNKNOWN` | 6 | `compute_standings`, `data_integrity_check`, `sync_rag_incremental` (2026-12-13 and 2026-12-14 slots) — `job does not register completion evidence` |
+
+Scoring against the fixed rules:
+
+- **False positive: 0.** No `MISSING`/`RETRY_ELIGIBLE` was emitted for any
+  evidence-backed policy. The three `COMPLETED` verdicts are backed by
+  registry `success`/`warning` on the matching slot date.
+- **False negative: 0 on evidence-backed policies.** The only `UNKNOWN`
+  verdicts are the three designed probe-less policies, scored separately
+  as a coverage gap (expected share: 6 of 12 lines = the two visible
+  slots × 3 policies). No evidence-backed job was judged `COMPLETED`
+  without a registry entry.
+- **Blocked correctness: not exercised.** `crawl_daily_games` completed
+  (off-season, `warning`), so no dependent was expected to block.
+- **Expiry surfacing: observed as designed.** Yesterday's three
+  evidence-backed slots surfaced as `MANUAL_REQUIRED`
+  (`recovery window expired`) instead of vanishing or being judged
+  eligible — the >24h-outage surfacing path, seen here for the
+  pre-deployment slots.
+
+Caveats for the readout:
+
+- The three `MANUAL_REQUIRED` rows are yesterday's slots predating this
+  deployment, not failures of today's run. They must not be counted as
+  Day-1 discrepancies.
+- Off-season bias applies in full: `crawl_daily_games` completing with
+  `warning` in December proves plumbing, not in-season judgement.
+- Ground-truth registry snapshot and metrics snapshot were not captured
+  alongside this log excerpt; Days 2–7 must record
+  `job_registry.json` (read after the pass), the reconciliation metrics,
+  and the ledger file state with each capture. A day without them is
+  missing data, not a pass.
