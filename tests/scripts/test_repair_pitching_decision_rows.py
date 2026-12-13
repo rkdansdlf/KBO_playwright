@@ -126,6 +126,53 @@ def test_apply_replaces_decisions_raises_games_and_is_idempotent(tmp_path: Path,
     assert len(list(backup_dir.glob("pitching_decision_repair_*.csv"))) == 1
 
 
+def test_apply_repairs_every_season_of_one_player(tmp_path: Path, monkeypatch) -> None:
+    """A player with repaired rows in two seasons gets both rows written.
+
+    The row id used to be keyed by player alone, so each season resolved to the
+    same (last) row: the earlier season was silently left untouched while the
+    run reported it as written.
+    """
+    monkeypatch.setenv(GUARD_ENV, "1")
+    engine = create_engine(_url(tmp_path))
+    _create_schema(engine)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO kbo_seasons VALUES (202400, 2024, '정규시즌')"))
+        for index, (decision, wins, losses) in enumerate((("W", 1, 0), ("L", 1, 1))):
+            game_id = f"2024050{index}KTXX0"
+            conn.execute(text("INSERT INTO game VALUES (:g, 202400)"), {"g": game_id})
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO game_pitching_stats
+                        (game_id, player_id, team_code, decision, is_starting, wins, losses, saves, holds)
+                    VALUES (:g, 30001, 'KT', :d, 0, :w, :l, 0, 0)
+                    """,
+                ),
+                {"g": game_id, "d": decision, "w": wins, "l": losses},
+            )
+        conn.execute(
+            text(
+                """
+                INSERT INTO player_season_pitching
+                    (id, player_id, season, league, source, team_code, canonical_team_code,
+                     games, games_started, wins, losses, saves, holds)
+                VALUES (2, 30001, 2024, 'REGULAR', 'AGGREGATED', 'KT', 'KT', 2, 0, 50, 40, 0, 0)
+                """,
+            ),
+        )
+
+    assert main(["--database-url", _url(tmp_path), "--apply", "--backup-dir", str(tmp_path / "backups")]) == 0
+
+    with engine.connect() as conn:
+        got = dict(
+            conn.execute(
+                text("SELECT season, wins FROM player_season_pitching WHERE player_id = 30001 ORDER BY season"),
+            ).all(),
+        )
+    assert got == {2024: 1, 2025: 1}
+
+
 def test_plan_skips_rows_whose_values_already_match() -> None:
     report = [
         {

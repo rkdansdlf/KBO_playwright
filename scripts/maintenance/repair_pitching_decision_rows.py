@@ -136,14 +136,25 @@ def plan_repairs(
     return planned
 
 
-def _row_ids(conn: Connection, planned: list[dict[str, Any]]) -> list[tuple[int, int]]:
+#: One stored row is identified by all three components. Player alone is not
+#: enough: a pitcher with repaired rows in several seasons would otherwise map
+#: every season to whichever row was resolved last, silently leaving the other
+#: seasons untouched while reporting them as written.
+RowKey = tuple[int, int, str]
+
+
+def _key(entry: dict[str, Any]) -> RowKey:
+    return (int(entry["player_id"]), int(entry["season"]), str(entry["league"]))
+
+
+def _row_ids(conn: Connection, planned: list[dict[str, Any]]) -> dict[RowKey, int]:
     """Resolve each planned (player, season, league) to exactly one stored row id.
 
     A player-season with several stored rows was excluded from the safe class
     by the audit, but this resolves ids explicitly rather than assuming one:
     an ambiguous key raises instead of picking a row.
     """
-    resolved: list[tuple[int, int]] = []
+    resolved: dict[RowKey, int] = {}
     for entry in planned:
         ids = (
             conn.execute(
@@ -165,19 +176,18 @@ def _row_ids(conn: Connection, planned: list[dict[str, Any]]) -> list[tuple[int,
                 f"found {len(ids)} -- refusing rather than choosing one"
             )
             raise RuntimeError(msg)
-        resolved.append((int(ids[0]), entry["player_id"]))
+        resolved[_key(entry)] = int(ids[0])
     return resolved
 
 
 def _write_backup(
     planned: list[dict[str, Any]],
-    row_ids: list[tuple[int, int]],
+    row_ids: dict[RowKey, int],
     backup_dir: Path,
 ) -> Path:
     stamp = datetime.now(KST).strftime("%Y%m%dT%H%M%S")
     path = backup_dir / f"pitching_decision_repair_{stamp}.csv"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    id_by_player = {player_id: row_id for row_id, player_id in row_ids}
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(
@@ -201,7 +211,7 @@ def _write_backup(
             for column, (old, new) in entry["changes"].items():
                 writer.writerow(
                     [
-                        id_by_player[entry["player_id"]],
+                        row_ids[_key(entry)],
                         entry["player_id"],
                         entry["season"],
                         entry["league"],
@@ -219,13 +229,12 @@ def _write_backup(
     return path
 
 
-def _apply(conn: Connection, planned: list[dict[str, Any]], row_ids: list[tuple[int, int]]) -> int:
-    id_by_player = {player_id: row_id for row_id, player_id in row_ids}
+def _apply(conn: Connection, planned: list[dict[str, Any]], row_ids: dict[RowKey, int]) -> int:
     written = 0
     for entry in planned:
         assignments = ", ".join(f"{column} = :{column}" for column in entry["changes"])
         params: dict[str, Any] = {column: new for column, (_old, new) in entry["changes"].items()}
-        params["row_id"] = id_by_player[entry["player_id"]]
+        params["row_id"] = row_ids[_key(entry)]
         conn.execute(text(f"UPDATE player_season_pitching SET {assignments} WHERE id = :row_id"), params)
         written += 1
     return written
