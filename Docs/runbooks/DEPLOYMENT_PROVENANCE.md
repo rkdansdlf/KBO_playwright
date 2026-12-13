@@ -35,8 +35,9 @@ docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revis
 docker exec kbo_scheduler cat /app/BUILD_INFO.json
 docker exec kbo_api_server cat /app/BUILD_INFO.json
 
-# 스케줄러 기동 로그 (기동 시 1줄)
-grep "Build provenance" logs/scheduler*.log   # git_sha=<sha> source=...
+# 스케줄러 기동 로그 (기동 시 1줄) — 실행 형태에 따라 정본이 다르다
+docker logs kbo_scheduler 2>&1 | grep "Build provenance"   # Docker 호스트: stdout이 정본
+grep "Build provenance" logs/scheduler*.log                # 작업 스케줄러 호스트
 
 # API 상태 응답의 build 필드 (REST_API_KEY 설정 시 인증 필요)
 curl -s localhost:8000/status | python3 -c "import sys,json; print(json.load(sys.stdin)['build'])"
@@ -53,8 +54,9 @@ curl -s localhost:8000/status | python3 -c "import sys,json; print(json.load(sys
   빌드 후 위 4개 검증이 모두 같은 SHA를 가리키는지 확인한 뒤에야 완료로 본다.
 - 스케줄러 재시작은 **야간 체인(00:00–02:40 KST) 밖**에서만 한다.
 - 롤백: 이전 이미지 digest로 재배포한다. 호스트 파일을 직접 덮어쓰지 않는다.
-  이미지 없이 호스트 체크아웃으로 직접 돌리는 배포(Windows 호스트)는
-  `KBO_GIT_SHA` env로 리비전을 명시하고 기동 로그 줄로 확인한다.
+  이미지 없이 호스트 체크아웃으로 직접 돌리는 배포(작업 스케줄러)는
+  `KBO_GIT_SHA` env로 리비전을 명시하고 기동 로그 줄로 확인한다. Docker
+  호스트는 `KBO_GIT_SHA=<이전 SHA>`로 compose를 다시 빌드·재생성한다.
 - `unknown`이 찍힌 이미지는 "출처 미상"으로 취급한다 — 검증 실패이며,
   리비전을 아는 상태로 다시 빌드해야 한다.
 
@@ -69,46 +71,90 @@ curl -s localhost:8000/status | python3 -c "import sys,json; print(json.load(sys
 
 ## 운영자 배포 체크리스트 (호스트 실행, 야간 체인 외 시간)
 
-2026-12-08 승인 기준 절차. 호스트 스케줄러는 Windows 작업 스케줄러의
-python 프로세스(WINDOWS_SCHEDULER.md §5)이므로 배포 = pull + 재시작이다.
-아래 절차를 자동화한 스크립트가 `scripts/deployment/deploy_host.ps1`에
-있으며(Windows 미실행 검증), 같은 단계를 그대로 수행한다:
-`.\scripts\deployment\deploy_host.ps1 -TaskName "<작업 이름>"`
+2026-12-08 승인 기준 절차. **2026-12-13 개정**: 실행 형태를 먼저 확정한다.
+실측 호스트는 Windows 작업 스케줄러가 아니라 **Docker**(`kbo_scheduler`)이며,
+스케줄러 로그의 정본도 파일이 아니라 컨테이너 stdout이다. 아래 절차는
+Docker 호스트와 작업 스케줄러 호스트를 나누어 적는다. `docker ps`에
+`kbo_scheduler`가 있으면 Docker 절차를, 없으면 작업 스케줄러 절차를 쓴다.
+스크립트 `scripts/deployment/deploy_host.ps1`은 **작업 스케줄러 전용**
+자동화이므로 Docker 호스트에서는 사용하지 않는다.
+
+기준 SHA는 이 문서에 고정하지 않는다. 아래 1)에서 `git fetch`/`git pull`
+직후 기록한 `$sha`가 그 배포의 기준이다. 낡은 문서 속 SHA와 비교해
+"불일치"라고 판정하지 않는다.
+
 **00:00–02:40 KST 야간 체인 중에는 재시작하지 않는다.** 이 Mac에서는
 호스트에 SSH가 없고(포트 22 닫힘), SMB 원격 쓰기는 자격증명 경로가 없어
 호스트 실행은 운영자 콘솔에서만 가능하다.
 
 ```powershell
-# 0) 진행 중인 잡이 없는 시각인지 확인 (00:00 잡·라이브 시간대 아님)
-Get-Content "<프로젝트 경로>\logs\scheduler.log" -Tail 30
+# 0) 실행 형태와 작업 트리 상태를 먼저 확인한다.
+docker ps --filter name=kbo_scheduler
+git status --short
+# git status에 출력이 있으면 pull/체크아웃 전에 정리하거나 담당자와 판단한다.
+# 더러운 트리 위에서 pull하면 배포 대상과 무관한 변경이 섞이거나 pull이 실패한다.
+# 진행 중인 잡 확인: Docker 호스트는 docker logs kbo_scheduler --tail 30,
+# 작업 스케줄러 호스트는 Get-Content "<프로젝트 경로>\logs\scheduler.log" -Tail 30.
 
-# 1) 코드 갱신 + 배포 SHA 확정
+# 1) 코드 갱신 + 배포 SHA 확정 (기준 SHA는 여기서 동적으로 기록한다)
 git fetch origin
 git pull origin release/phase1-5-production-readiness
-$sha = git rev-parse HEAD
-$sha
+$sha = (git rev-parse HEAD).Trim()
+"deploy sha=$sha"
+git rev-parse origin/release/phase1-5-production-readiness
+# 위 두 SHA가 같아야 pull이 끝난 상태다. 다르면 배포로 보지 않는다.
 
-# 2) 스케줄러 작업 환경변수에 두 값을 추가하고 재시작 (WINDOWS_SCHEDULER.md §5)
-#    KBO_GIT_SHA = $sha
-#    RECONCILIATION_MODE = observe
-Stop-ScheduledTask -TaskName "<작업 이름>"
-Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
-  Where-Object CommandLine -like '*scheduler.py*' | Select-Object ProcessId
-Start-ScheduledTask -TaskName "<작업 이름>"
+# 2A) Docker 호스트 — compose로 빌드·재생성한다.
+# .env와 User 환경변수에 KBO_GIT_SHA=$sha, RECONCILIATION_MODE=observe 를 넣은 뒤:
+$env:KBO_GIT_SHA = $sha
+docker compose -f docker-compose.prod.yml up -d --build scheduler
+# API도 같은 리비전으로 배포할 때만 api-server를 함께 빌드한다.
+# docker compose -f docker-compose.prod.yml up -d --build api-server
 
-# 3) 기동 로그에서 provenance 1줄 확인 (source=env 여야 함)
+# 2B) 작업 스케줄러 호스트만 — 자동화 스크립트 사용.
+# .\scripts\deployment\deploy_host.ps1 -TaskName "<작업 이름>"
+# (pull, KBO_GIT_SHA/RECONCILIATION_MODE 기록, 작업 재시작, provenance 확인까지 수행)
+
+# 3A) Docker 호스트 검증 — 컨테이너 stdout이 정본이다.
+docker ps --filter name=kbo_scheduler
+docker top kbo_scheduler
+docker exec kbo_scheduler cat /app/BUILD_INFO.json
+docker logs kbo_scheduler --since <배포 시각> | Select-String "Build provenance"
+
+# 3B) 작업 스케줄러 호스트 검증 — 파일 로그가 정본이다.
 Get-Content "<프로젝트 경로>\logs\scheduler.log" -Tail 50 | Select-String "Build provenance"
 ```
 
 검증:
 
-- 로그 줄의 `git_sha`가 위 `$sha`와 같은지.
+- 마지막 provenance 줄의 `git_sha`가 1)에서 기록한 `$sha`와 같은지, `source=env`인지.
+- Docker 호스트에서 `logs\scheduler.log`는 잔재일 수 있다. 파일이 오래됐다고
+  배포 실패로 판정하지 말고, `docker logs kbo_scheduler`를 정본으로 본다.
 - OBSERVE 결정 로그는 07:05 piggyback 틱에 남는다 — 다음 아침에
   `reconciliation[observe]` 줄과 결정 분포를 확인한다(실행은 일어나지 않는다).
+  Docker 호스트에서는 `docker logs kbo_scheduler --since <시각> | Select-String 'reconciliation\[observe\]'`
+  로 확인한다. 07:05 틱 전에는 "설정 확인됨"까지만 판정한다.
 - API도 같은 리비전으로 재배포하는 경우: 재기동 후 `/status` 응답의
   `build.git_sha`가 동일 SHA인지 (REST_API_KEY 인증 필요), `/metrics`의
-  `process_start_time_seconds`가 갱신됐는지.
+  `process_start_time_seconds`가 갱신됐는지. API는 스케줄러와 별개 프로세스이므로
+  API SHA가 달라도 스케줄러 배포 실패의 증거는 아니다.
 
-롤백: `git checkout <이전 SHA>` 후 위 2)~3)을 재실행한다. OBSERVE만 끄려면
+롤백: Docker 호스트는 `KBO_GIT_SHA=<이전 SHA>`로 compose를 다시 빌드·재생성하고
+위 검증으로 같은 SHA가 떠 있는지 확인한다. 작업 스케줄러 호스트는
+`git checkout <이전 SHA>` 후 위 2B)~3B)을 재실행한다. OBSERVE만 끄려면
 `RECONCILIATION_MODE`를 제거하고 재시작하면 되며(코드 롤백 불요), observe는
 아무것도 실행하지 않으므로 로그로만 판정한다.
+
+## 2026-12-13 호스트 실측 (Docker)
+
+- 호스트 HEAD와 원격 `release/phase1-5-production-readiness` HEAD가 일치했고,
+  `.env`·User 환경변수의 `KBO_GIT_SHA`도 그 SHA, `RECONCILIATION_MODE=observe`였다.
+- `kbo_scheduler` 컨테이너에서 `python -m scripts.scheduler`가 정확히 1개였고,
+  `docker logs kbo_scheduler`의 마지막 provenance가 같은 SHA에 `source=env`였다.
+  현재 원격 HEAD 기준으로는 배포 확정이다.
+- 호스트의 `logs\scheduler.log`는 2026-12-07 이후 갱신되지 않은 잔재였다.
+  Docker 호스트에서는 이 파일을 판정 근거로 쓰지 않는다.
+- OBSERVE 실동작은 배포 이후 첫 07:05 틱에 `reconciliation[observe]` 줄이
+  남아야 확정된다. 그 전에는 설정 확인까지만 판정한다.
+- 호스트 작업 트리의 dirty/staged 항목은 배포 확정과 별개로, 다음 pull이나
+  체크아웃 전에 정리해야 한다.
