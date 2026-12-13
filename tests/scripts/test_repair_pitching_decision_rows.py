@@ -173,6 +173,58 @@ def test_apply_repairs_every_season_of_one_player(tmp_path: Path, monkeypatch) -
     assert got == {2024: 1, 2025: 1}
 
 
+def _review_row(**overrides):
+    row = {
+        "player_id": 7,
+        "season": 2003,
+        "league": "REGULAR",
+        "source": "FINAL_VERIFICATION",
+        "team_code": "LG",
+        "classification": "RECOMPUTABLE_DECISION_REVIEW",
+        "game_rows": 8,
+        "stored_games": 5,
+        "stored_games_started": 0,
+        "stored_wins": 50,
+        "stored_losses": 40,
+        "stored_saves": 30,
+        "stored_holds": 0,
+        "proposed_wins": 3,
+        "proposed_losses": 2,
+        "proposed_saves": 1,
+        "proposed_holds": 0,
+        "snap_wins": 5,
+        "snap_losses": 4,
+        "snap_saves": 2,
+        "snap_holds": 0,
+        "snapshot_monotonic": True,
+        "evidence_games_started": 0,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_review_rows_take_the_tighter_of_two_lower_bounds() -> None:
+    """Neither source is complete, so the element-wise maximum is the bound to keep."""
+    planned = plan_repairs([_review_row()], "RECOMPUTABLE_DECISION_REVIEW")
+    assert len(planned) == 1
+    changes = planned[0]["changes"]
+    assert changes["wins"] == (50, 5)
+    assert changes["losses"] == (40, 4)
+    assert changes["saves"] == (30, 2)
+    # one decision needs one appearance; 11 decisions do not fit in 5 games
+    assert changes["games"] == (5, 11)
+
+
+def test_review_rows_with_a_non_monotonic_snapshot_are_left_alone() -> None:
+    planned = plan_repairs([_review_row(snapshot_monotonic=False)], "RECOMPUTABLE_DECISION_REVIEW")
+    assert planned == []
+
+
+def test_review_rows_whose_snapshot_is_implausible_are_left_alone() -> None:
+    planned = plan_repairs([_review_row(snap_wins=90)], "RECOMPUTABLE_DECISION_REVIEW")
+    assert planned == []
+
+
 def test_plan_skips_rows_whose_values_already_match() -> None:
     report = [
         {
