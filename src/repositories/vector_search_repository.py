@@ -15,7 +15,11 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import String, bindparam, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.constants import RAG_EMBEDDING_DIMENSION
+from src.constants import (
+    RAG_DENSE_DISTANCE_OPERATOR,
+    RAG_DENSE_VECTOR_TYPE,
+    RAG_EMBEDDING_DIMENSION,
+)
 from src.db.vector_engine import get_vector_session, is_pgvector_available
 from src.models.rag_chunk_vector import RagChunkVector
 from src.services.rag_index_identity import (
@@ -50,6 +54,12 @@ _MAX_EXACT_ID_FILTER = 20_000
 #: season-stat row entirely at 1,684ms, while probes=5 found it in the top 3 at
 #: 1,663ms -- the same cost. probes=10 and 20 cost 6-7x more for one place of
 #: ranking. Recall is the point of a search; the default was sampling.
+#:
+#: This is the operative knob: after the 2026-12-13 restore the production dense
+#: index is the ivfflat index ``idx_rag_chunks_embedding_ivfflat`` (lists=100,
+#: 2,959MB), and the value is calibrated for that list count. Raising ``lists``
+#: lowers the fraction of the index one probe visits, so a rebuild has to
+#: re-measure this rather than carry the number over.
 ANN_PROBES = 5
 
 #: How many candidates the HNSW graph search explores. This is the HNSW equivalent of
@@ -61,10 +71,10 @@ ANN_PROBES = 5
 #: search that silently runs on HNSW's default is a search that returns the wrong
 #: rows quickly, which is worse than the slow one it replaced.
 #:
-#: As of the 2026-12-07 audit the production dense index is the halfvec HNSW
-#: expression index ``idx_rag_chunks_embedding_halfvec_hnsw`` (m=16), so
-#: ``ANN_EF_SEARCH`` is the operative knob and ``ANN_PROBES`` is retained only
-#: in case a vector ivfflat index is rebuilt. Both are still set per search.
+#: The planner currently has no HNSW index to pick, so this is not the operative
+#: knob -- it is retained because the parameter is cheap to set and because the
+#: next index experiment must not silently inherit pgvector's default if it builds
+#: one.
 ANN_EF_SEARCH = 200
 
 
@@ -95,32 +105,41 @@ def _configure_ann_probes(session: Session) -> None:
             logger.warning("%s not applied; the search will use pgvector's default", setting)
 
 
-def _halfvec_distance_expr(query_vector: list[float]) -> TextClause:
-    """Return the halfvec-cast cosine distance expression for one search.
+def _dense_distance_expr(query_vector: list[float]) -> TextClause:
+    """Return the cosine distance expression the dense index was built for.
 
-    The production dense index is an expression HNSW index on
-    ``((embedding)::halfvec(1536)) halfvec_cosine_ops``. A plain
-    ``embedding <=> $vector`` query does not match that expression, so the
-    planner ignores the index and the search becomes a sequential scan over
-    the whole heap (measured 54s cold on 2026-12-07, audit D-1). Casting both
-    sides to ``halfvec`` in the ORDER BY makes the index usable again.
+    pgvector matches a query to an index by expression, and the expression
+    includes the cast applied to the indexed column. The production index is
+    ``idx_rag_chunks_embedding_ivfflat (embedding vector_cosine_ops)``, so the
+    query has to order by the *bare* column: ``embedding <=> <vector>``.
+
+    The 2026-12-07 D-1 fix cast both sides to ``halfvec`` because the only
+    index at the time was a halfvec HNSW expression index. The database was
+    then restored to its 2026-11-02 snapshot on 2026-12-13, which left the
+    catalog with the plain vector index only -- and the halfvec cast became the
+    thing that disabled it (``EXPLAIN``: ``Parallel Seq Scan`` over the 2.9 GB
+    heap where the plain form was an ``Index Scan``). Both directions of that
+    disagreement look the same from the outside: a query that answers, slowly.
 
     The query vector travels as a text bind parameter and is cast by the
-    server (``CAST(:qv AS vector)::halfvec``) because SQLAlchemy's
-    ``cast(..., HALFVEC)`` on a Python list chains pgvector's bind processors
-    into a string the halfvec processor then rejects (measured).
+    server rather than through pgvector's bind processor, which keeps the
+    right-hand side a plain vector value and the index usable.
+
+    The cast type and the distance operator are read from ``src.constants``
+    because the index audit derives its requirement from the same declaration;
+    a shape change there moves both at once instead of leaving one behind.
 
     Args:
         query_vector: Query embedding components (1536 dims in production).
 
     Returns:
-        A text clause computing halfvec cosine distance (0 = identical).
+        A text clause computing cosine distance (0 = identical, 2 = opposite).
 
     """
     vector_text = "[" + ",".join(repr(float(value)) for value in query_vector) + "]"
     return text(
-        f"CAST(rag_chunks.embedding AS halfvec({RAG_EMBEDDING_DIMENSION})) <=> "
-        f"CAST(CAST(:qv_text AS vector({RAG_EMBEDDING_DIMENSION})) AS halfvec({RAG_EMBEDDING_DIMENSION}))"
+        f"rag_chunks.embedding {RAG_DENSE_DISTANCE_OPERATOR} "
+        f"CAST(:qv_text AS {RAG_DENSE_VECTOR_TYPE}({RAG_EMBEDDING_DIMENSION}))"
     ).bindparams(bindparam("qv_text", value=vector_text, type_=String))
 
 
@@ -418,9 +437,10 @@ class VectorSearchRepository:
     ) -> list[dict[str, Any]]:
         _configure_ann_probes(session)
 
-        # Halfvec-cast cosine distance: 0 = identical, 2 = opposite. The score
-        # exposed to callers is 1 - distance, derived in _load_search_results.
-        distance_expr = _halfvec_distance_expr(query_vector)
+        # Cosine distance in the shape the dense index covers: 0 = identical,
+        # 2 = opposite. The score exposed to callers is 1 - distance, derived
+        # in _load_search_results.
+        distance_expr = _dense_distance_expr(query_vector)
 
         stmt = select(RagChunkVector, distance_expr)
 

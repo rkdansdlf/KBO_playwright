@@ -5,6 +5,11 @@
 근거가 확보될 때까지 `undetermined`로 유지한다(본 측정은 테스트 트래픽이며
 L3로 집계하지 않는다).
 
+> 본문은 2026-12-07 시점의 실측 기록이며, 아래 두 가지는 **이미 사실이 아니다.**
+> 정본 dense 형태는 plain `vector` ivfflat으로 돌아갔고(2026-12-14), halfvec
+> HNSW는 2026-12-13 DB 복원으로 카탈로그에서 사라졌다. 정정은 **§6**에 있다.
+> 본문은 그때 무엇을 관측했는지의 기록으로만 읽어야 한다.
+
 ## 1. 현재 카탈로그 (실측)
 
 | 항목 | 값 |
@@ -100,3 +105,45 @@ Dense p95 꼬리(수 초)는 위 잔존 위험과 같은 cold-cache 경로다.
   운영 변경이 없다(스크립트와 문서는 코드 커밋으로만 롤백한다).
 - **L3: `undetermined` 유지.** 실사용 트래픽 측정(`rag_query_events`)이
   쌓이기 전에는 어떤 판정도 내리지 않는다.
+
+## 6. 정정 (2026-12-14) — 정본 dense 형태는 plain `vector` ivfflat이다
+
+본문이 "정본"이라고 기록한 halfvec HNSW 인덱스는 **2026-12-13 운영 DB가
+2026-11-02 18:39 스냅샷으로 복원되면서 사라졌다**(`DATA_REPAIR_2026_12.md` §3.13).
+복원본이 들고 있던 것은 11-28에 만든 `idx_rag_chunks_embedding_ivfflat`
+(`vector_cosine_ops`, lists=100, 2,959MB, valid)이고, 코드는 halfvec 캐스트를
+그대로 유지하고 있었으므로 D-1과 **같은 불일치가 반대 방향으로** 재발했다.
+
+복원 후 카탈로그 실측: halfvec 형태 질의는 `Parallel Seq Scan`, plain vector
+형태 질의는 `Index Scan using idx_rag_chunks_embedding_ivfflat`.
+
+| | 12-07 이전 | 12-07 ~ 12-13 | 12-14 이후 |
+|---|---|---|---|
+| 코드 질의 형태 | plain `vector` | halfvec 캐스트 | **plain `vector`** |
+| 카탈로그 dense 인덱스 | halfvec HNSW | halfvec HNSW | **vector ivfflat** |
+| 일치 여부 | 불일치(seq scan) | 일치 | 일치 |
+| 감사 판정 | exit 1 | exit 0 | exit 0 |
+
+전환 세 번 모두 **코드가 조용히 틀렸고 신호는 계약 감사뿐**이었다. 그래서
+형태를 두 곳에 적지 않고 `src/constants.py`의 한 선언에서 유도한다:
+
+- `RAG_DENSE_VECTOR_TYPE = "vector"` — 질의가 캐스트하는 타입
+- `RAG_DENSE_DISTANCE_OPERATOR = "<=>"` — 정렬하는 거리식
+- `RAG_DENSE_INDEX_OPERATOR_CLASS` — 위 둘에서 유도한 `vector_cosine_ops`
+
+`VectorSearchRepository._dense_distance_expr`와
+`rag_search_index_contract.REQUIRED_SEARCH_INDEXES`가 같은 선언을 읽으므로,
+형태를 바꾸려면 선언을 바꿔야 하고 그러면 계약 감사가 곧바로 함께 움직인다.
+
+`migrations/pgvector/007_embedding_halfvec_index.sql`은 **은퇴 형태의 기록**으로
+남긴다(SQL은 유지, 헤더만 정정). 적용은 불필요하며 현재 코퍼스에서 질의가 쓸 수
+없는 1.5GB 인덱스를 만든다. CI rag-acceptance는 `006`을 적용한다.
+
+`ANN_PROBES = 5`는 ivfflat(lists=100) 기준값이라 다시 **operative**이고,
+`ANN_EF_SEARCH = 200`은 HNSW 인덱스가 없으므로 현재 작동하지 않는다(둘 다
+질의마다 설정하며, 다음 인덱스 실험이 pgvector 기본값을 조용히 물려받지 않게
+남긴다).
+
+> 본 절은 §2의 "halfvec HNSW 인덱스는 앞으로도 계약의 정본으로 유지한다"와
+> §5의 "halfvec HNSW가 정본"을 **대체한다.** 그 두 문장은 12-13 복원 이전의
+> 상태를 서술했고, 복원 이후 성립하지 않는다.

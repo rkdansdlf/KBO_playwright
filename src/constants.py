@@ -13,6 +13,33 @@ DATE_STR_LEN = 8
 SHA256_HEX_LEN = 64
 RAG_EMBEDDING_DIMENSION = 1536
 
+#: The pgvector type the dense search casts to. It is also the type the physical
+#: index must cover: pgvector matches an index to a query by *expression*, so a
+#: cast applied to the indexed column is a different shape from the bare column
+#: and neither index can serve the other. The shape has been swapped three times
+#: -- plain ``vector`` until 2026-12-07, ``halfvec`` while a halfvec HNSW index
+#: existed, plain ``vector`` again after the 2026-12-13 restore -- and each swap
+#: left the code and the catalog disagreeing in silence, visible only as a
+#: sequential scan. Both the expression builder and the index audit read this
+#: declaration so they cannot disagree with each other.
+RAG_DENSE_VECTOR_TYPE = "vector"
+
+#: The distance operator the dense search orders by. The metric it names decides
+#: which operator class an index needs, so the class is derived from it below
+#: instead of restated: an operator swapped without its index shape is the same
+#: silent sequential scan approached from the other side.
+RAG_DENSE_DISTANCE_OPERATOR = "<=>"
+
+#: The operator class suffix pgvector uses for each distance operator.
+RAG_DENSE_OPCLASS_BY_OPERATOR: dict[str, str] = {
+    "<=>": "cosine_ops",
+    "<->": "l2_ops",
+    "<#>": "ip_ops",
+}
+
+#: The operator class an index needs to answer the query above.
+RAG_DENSE_INDEX_OPERATOR_CLASS = f"{RAG_DENSE_VECTOR_TYPE}_{RAG_DENSE_OPCLASS_BY_OPERATOR[RAG_DENSE_DISTANCE_OPERATOR]}"
+
 GAME_ID_YEAR_START = 0
 GAME_ID_YEAR_END = 4
 GAME_ID_YEAR_LEN = 4

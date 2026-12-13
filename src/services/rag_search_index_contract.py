@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from src.constants import RAG_DENSE_INDEX_OPERATOR_CLASS
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
@@ -29,11 +31,16 @@ if TYPE_CHECKING:
 #: against normalized ``pg_get_indexdef`` output, so they must survive case
 #: folding and whitespace collapsing.
 #:
-#: The dense requirement follows the query shape in ``VectorSearchRepository``:
-#: since the 2026-12-07 D-1 fix the search casts both sides to ``halfvec``, so
-#: only a halfvec expression index can serve it. A plain ``vector_cosine_ops``
-#: index deliberately does **not** satisfy this requirement — accepting either
-#: shape is what let the planner fall back to a sequential scan unnoticed.
+#: The dense requirement follows the query shape in ``VectorSearchRepository``
+#: and is *derived* from the declaration the expression builder reads
+#: (``src.constants.RAG_DENSE_INDEX_OPERATOR_CLASS``): pgvector matches an index
+#: to a query by expression, including any cast on the indexed column, so the
+#: operator class an index must carry is a property of the query, not a separate
+#: fact about the database. Restating it here is how the two drifted apart twice
+#: -- halfvec in the code against a plain vector index (2026-12-07), then plain
+#: vector in the code against a halfvec index (2026-12-13 restore) -- with the
+#: only symptom a sequential scan. A halfvec expression index therefore
+#: deliberately does **not** satisfy this requirement.
 REQUIRED_SEARCH_INDEXES: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
     (
         "lexical candidate index (RagSearchEngine._postgresql_candidates)",
@@ -45,7 +52,7 @@ REQUIRED_SEARCH_INDEXES: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
     ),
     (
         "dense vector index (VectorSearchRepository)",
-        (("embedding", "halfvec_cosine_ops"),),
+        (("embedding", RAG_DENSE_INDEX_OPERATOR_CLASS),),
     ),
     (
         "source identity index (ON CONFLICT upserts)",

@@ -52,6 +52,7 @@ def measurement_stamp() -> dict[str, str]:
     which the capture alerts now make visible. A stamp built from guesses would
     be worse than a missing event.
     """
+    from src.constants import RAG_DENSE_INDEX_OPERATOR_CLASS
     from src.repositories.vector_search_repository import ANN_EF_SEARCH, ANN_PROBES
     from src.services.embedding_service import DEFAULT_OPENROUTER_EMBEDDING_MODEL
     from src.services.query_router import (
@@ -65,7 +66,12 @@ def measurement_stamp() -> dict[str, str]:
     embedding_model = os.getenv("EMBEDDING_MODEL", DEFAULT_OPENROUTER_EMBEDDING_MODEL)
     sources_hash = _fingerprint(sorted(STRUCTURED_SOURCE_TABLES))
     router_hash = _fingerprint((AWARD_TERMS, GAME_RESULT_TERMS, TEAM_HISTORY_TERMS, TEAM_INFO_TERMS))
-    retrieval_hash = _fingerprint((ANN_PROBES, ANN_EF_SEARCH))
+    # The dense shape belongs here even though it is a constant rather than a
+    # knob: two processes with different distance expressions answer the same
+    # question with different rows, so their events are not one population. The
+    # operator class carries both halves of the shape -- the cast type and the
+    # metric -- because the second is derived from it.
+    retrieval_hash = _fingerprint((ANN_PROBES, ANN_EF_SEARCH, RAG_DENSE_INDEX_OPERATOR_CLASS))
 
     return {
         "pipeline_version": PIPELINE_VERSION,

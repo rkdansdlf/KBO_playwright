@@ -73,6 +73,23 @@ def test_stamp_follows_retrieval_config(monkeypatch: pytest.MonkeyPatch) -> None
     assert changed["measurement_version"] != original["measurement_version"]
 
 
+def test_stamp_follows_the_dense_query_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The distance shape decides which rows come back, so it splits the population.
+
+    Two processes ordering by different expressions answer the same question with
+    different chunks. The operator class carries both halves of the shape -- the
+    cast type and the metric -- so a swap in either moves the hash.
+    """
+    import src.constants as constants
+
+    original = measurement_stamp()
+    monkeypatch.setattr(constants, "RAG_DENSE_INDEX_OPERATOR_CLASS", "halfvec_cosine_ops")
+    changed = measurement_stamp()
+
+    assert changed["retrieval_config_hash"] != original["retrieval_config_hash"]
+    assert changed["measurement_version"] != original["measurement_version"]
+
+
 def test_stamp_follows_embedding_model(monkeypatch: pytest.MonkeyPatch) -> None:
     original = measurement_stamp()
     monkeypatch.setenv("EMBEDDING_MODEL", "some-other-model")
