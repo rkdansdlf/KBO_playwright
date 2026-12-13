@@ -16,7 +16,12 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.exc import OperationalError
 
 from scripts.maintenance import backfill_rag_embedding_stamps as stamps_module
-from scripts.maintenance.backfill_rag_embedding_stamps import _execute_batch_with_retry, backfill_embedding_stamps, main
+from scripts.maintenance.backfill_rag_embedding_stamps import (
+    _execute_batch_with_retry,
+    _values_update_statement,
+    backfill_embedding_stamps,
+    main,
+)
 
 FP = "perplexity/pplx-embed-v1-4b:1536:rag-v1"
 
@@ -135,10 +140,23 @@ class _FlakySession:
 def test_batch_retry_recovers_from_deadlock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(stamps_module.time, "sleep", lambda _s: None)
     session = _FlakySession()
-    _execute_batch_with_retry(session, object(), [{"id": 1}])  # type: ignore[arg-type]
+    _execute_batch_with_retry(session, [{"id": 1}], dialect_name="sqlite")  # type: ignore[arg-type]
     assert session.calls == 2
     assert session.commits == 1
     assert session.rollbacks == 1
+
+
+def test_values_update_statement_shape() -> None:
+    """The PG fast path is one VALUES-join UPDATE with one param set per row."""
+    batch = [
+        {"id": 10, "embedding_model": "m1", "embedding_dim": 1536, "embedding_version": 2},
+        {"id": 11, "embedding_model": "m1", "embedding_dim": 1536, "embedding_version": 2},
+    ]
+    statement, params = _values_update_statement(batch)
+    sql = str(statement)
+    assert "FROM (VALUES (:id_0, :model_0, :dim_0, :ver_0), (:id_1, :model_1, :dim_1, :ver_1))" in sql
+    assert params["id_0"] == 10 and params["ver_1"] == 2
+    assert len(params) == 8
 
 
 def test_apply_without_guard_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

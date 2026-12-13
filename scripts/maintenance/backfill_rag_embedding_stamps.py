@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_BATCH_SIZE = 1000
+DEFAULT_BATCH_SIZE = 5000
 
 
 @dataclass(frozen=True)
@@ -175,8 +175,32 @@ def _is_deadlock(exc: OperationalError) -> bool:
     return "deadlock" in str(exc).lower()
 
 
+def _values_update_statement(batch: list[dict[str, Any]]) -> tuple[Any, dict[str, Any]]:
+    """Build one VALUES-join UPDATE for a batch (PostgreSQL fast path).
+
+    One round trip per batch instead of one per row: over the tailscale link
+    to the operational host the per-row executemany form spent longer in
+    network waits than in the database.
+    """
+    params: dict[str, Any] = {}
+    tuples: list[str] = []
+    for i, row in enumerate(batch):
+        params[f"id_{i}"] = row["id"]
+        params[f"model_{i}"] = row["embedding_model"]
+        params[f"dim_{i}"] = row["embedding_dim"]
+        params[f"ver_{i}"] = row["embedding_version"]
+        tuples.append(f"(:id_{i}, :model_{i}, :dim_{i}, :ver_{i})")
+    sql = (
+        "UPDATE rag_chunks AS r SET embedding_model = v.model, "
+        "embedding_dim = v.dim, embedding_version = v.ver "
+        f"FROM (VALUES {', '.join(tuples)}) AS v(id, model, dim, ver) "
+        "WHERE r.id = v.id"
+    )
+    return text(sql), params
+
+
 def _execute_batch_with_retry(
-    session: Session, statement: Any, batch: list[dict[str, Any]], *, attempts: int = 5
+    session: Session, batch: list[dict[str, Any]], *, dialect_name: str, attempts: int = 5
 ) -> None:
     """Execute+commit one UPDATE batch, retrying transient deadlocks.
 
@@ -186,9 +210,20 @@ def _execute_batch_with_retry(
     batches committed earlier stay committed and a rerun skips them anyway
     (their stamp columns are already filled).
     """
+    if dialect_name == "postgresql":
+        statement, args = _values_update_statement(batch)
+    else:
+        statement, args = (
+            text(
+                "UPDATE rag_chunks SET embedding_model = :embedding_model, "
+                "embedding_dim = :embedding_dim, embedding_version = :embedding_version "
+                "WHERE id = :id"
+            ),
+            batch,
+        )
     for attempt in range(attempts):
         try:
-            session.execute(statement, batch)
+            session.execute(statement, args)
             session.commit()
             return
         except OperationalError as exc:
@@ -263,15 +298,12 @@ def backfill_embedding_stamps(
     if apply and updates:
         if backup_path is not None:
             written_backup = _write_backup(Path(backup_path), updates)
-        statement = text(
-            "UPDATE rag_chunks SET embedding_model = :embedding_model, "
-            "embedding_dim = :embedding_dim, embedding_version = :embedding_version "
-            "WHERE id = :id"
-        )
+        dialect_name = session.get_bind().dialect.name
         for start in range(0, len(updates), batch_size):
             batch = updates[start : start + batch_size]
-            _execute_batch_with_retry(session, statement, batch)
+            _execute_batch_with_retry(session, batch, dialect_name=dialect_name)
             applied += len(batch)
+            logger.info("applied %d/%d", applied, len(updates))
     elif not apply:
         session.rollback()
 
