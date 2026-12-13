@@ -567,6 +567,46 @@ PG `071` DDL 적용 전에 기록된 검증용 실요청 1건이 `rag_query_even
    `tier2_jobs` 등록 로그의 `(Daily)` 하드코딩을 `cadence_label(trigger)`로 교체해
    `rag_query_log_retention_weekly` 등 주간 작업이 `(Weekly)`로 정확히 기록되게 했다.
 
+### D.11 지연 귀속 — retrieval leg 벡터 저장 (2026-12-14)
+
+측정된 `latency_ms` 3행(131,099ms · 8,612ms · 76,432ms)은 **총계만** 말했다. 총계는
+"느리다"까지 말하고, 그 시간이 seq scan·임베딩 호출·리랭커 중 어디로 갔는지는
+말하지 않는다. leg가 없으면 "임베딩 쪽이 유력하다"는 추측만 남는데, 이 저장소는
+추측을 측정으로 바꾸는 데 이미 값을 여러 번 치렀다.
+
+1. **컬럼은 JSON 하나(`rag_query_events.latency_breakdown`, PG `072` · SQLite `073`)**.
+   두 retrieval 분기가 같은 leg를 재지 않기 때문이다. structured 분기는
+   `router/resolver/structured/bm25/vector/reranker`를(그중 bm25·vector·reranker는
+   **실행하지 않아 `0.0`으로 보고**한다), hybrid 분기는 `HybridRetriever.last_trace`의
+   `embedding`·`fusion`을 더해 보고한다. 컬럼을 고정하면 "시도하지 않은 leg"에 `0.0`을
+   써야 하고 그것은 "0ms 걸렸다"와 다른 주장이 된다. JSON에서는 키가 없으면 없고,
+   없는 키를 0으로 읽을 수 없다. leg를 추가할 때 DDL도 필요 없다.
+2. **총계는 breakdown에 복제하지 않는다.** 총계는 이미 `latency_ms`에 있다. 같은
+   측정의 사본이 둘이면 어느 쪽이 틀렸는지 말할 수 없으므로, 미설명 잔차는
+   `latency_ms - sum(legs)`로 **계산**하고 리포트에 별도로 표시한다.
+3. **저장값은 재해석 없이 보존한다.** `report()`가 `0.0`을 보고하면 원장도 `0.0`을
+   남긴다. 원장이 원천의 주장을 편집하면 원천과 원장 중 무엇이 관측인지 사라진다.
+   다만 **비유한 값(`nan`/`inf`)과 bool은 버린다** — `nan`은 JSON이 아니어서 INSERT
+   전체를 실패시켜, 진단용 세부가 설명하려던 관측을 파괴한다.
+4. **컬럼이 없을 때 원장이 멈추지 않는다.** 이 컬럼을 쓰는 코드보다 마이그레이션이
+   먼저 적용돼야 하지만, 순서가 뒤집힌 창에서 recorder는 컬럼 부재 오류를 식별해
+   컬럼만 뺀 payload로 1회 재시도하고 `kbo_rag_query_log_dropped_total{reason="latency_breakdown_unsupported"}`
+   로 그 창을 드러낸다. 재시도 판정 기준은 **"이 행에 leg가 있는가"가 아니라
+   "payload가 그 컬럼명을 지목했는가"** 다 — leg 없는 행도 NULL로 컬럼을 지목하며,
+   이름을 지목한 INSERT는 값이 NULL이어도 실패한다. 값 기준으로 가드하면
+   structured 분기 행 전체가 같은 창에서 조용히 유실된다. 컬럼 부재가 아닌 쓰기
+   오류(예: `database is locked`)는 재시도하지 않는다 — 서버가 커밋했을 수도 있는
+   실패를 재시도하면 중복 행이 생긴다.
+5. **리포트는 leg별 `mean/p50/p95/max/share_of_row_total/n`과 지배 항, 잔차를 낸다.**
+   leg의 `share_of_row_total`은 **그 leg를 보고한 행들의 총계**에 대해서만 계산한다:
+   hybrid 전용 leg를 structured 답변 수로 나누면 필터의 성질이 작업의 성질처럼 보인다.
+   지배 항 정렬은 절대 밀리초 기준이다("131초를 무엇이 지배했나"는 밀리초의 질문).
+
+**남는 한계**: leg가 있어도 `latency_ms`는 **retrieval 총계이지 LLM 생성 시간이 아니다**.
+`/rag/ask` 응답 전체의 지연을 말하려면 leg 집합 밖의 구간이 여전히 필요하다. 또한
+5번의 잔차는 "설명되지 않은 시간"이지 "낭비된 시간"이 아니며, 잔차의 구성
+(세션 체크아웃·라우터 자체 연산·직렬화)은 여전히 미분해다.
+
 ---
 
 ## 관련 문서
