@@ -543,10 +543,24 @@ class TestProcessClaimRace:
             payload = json.loads(contender.stdout.strip().splitlines()[-1])
             assert payload == {"result": "claim_busy", "ran": False}
 
-            stdout, stderr = holder.communicate(timeout=30)
-            assert holder.returncode == 0, stderr
-            holder_payload = json.loads(stdout.strip().splitlines()[-1])
-            assert holder_payload["ran"] is True
+            # Kill the holder mid-run. Its pre-recorded attempt must survive,
+            # and a fresh process must then be able to acquire the claim and
+            # spend the *second* budget unit on top of the first rather than
+            # overwriting the ledger back to 1.
+            holder.kill()
+            holder.wait(timeout=10)
+
+            retry = subprocess.run(
+                [sys.executable, "-c", contender_code],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            assert retry.returncode == 0, retry.stderr
+            retry_payload = json.loads(retry.stdout.strip().splitlines()[-1])
+            assert retry_payload["ran"] is True
         finally:
             if holder.poll() is None:
                 holder.kill()
@@ -556,7 +570,7 @@ class TestProcessClaimRace:
         ledger.load()
         assert ledger.load_failed is False
         key = "crawl_daily_games|2026-12-06|2026-12-07"
-        assert ledger.attempts_for(key) == 1
+        assert ledger.attempts_for(key) == 2
 
 
 class TestHardeningR1toR7:
@@ -726,13 +740,24 @@ class TestHardeningR1toR7:
         assert reloaded.attempts_for("k") == 1
 
     def test_prune_drops_only_expired_entries(self, tmp_path) -> None:
-        ledger = AttemptLedger(path=tmp_path / "ledger.json")
+        # Seed through the file, not ``ledger.data``: record_attempt now reloads
+        # before writing (cross-process budget), so in-memory-only fixtures
+        # would be discarded by the reload they are meant to survive.
+        import json
+
+        path = tmp_path / "ledger.json"
         old = NOW - timedelta(days=40)
-        ledger.data = {
-            "old": {"attempts": 1, "last_result": "failed", "last_attempt_at": old.isoformat()},
-            "recent": {"attempts": 1, "last_result": "failed", "last_attempt_at": NOW.isoformat()},
-            "undated": {"attempts": 1, "last_result": "failed", "last_attempt_at": "not-a-date"},
-        }
+        path.write_text(
+            json.dumps(
+                {
+                    "old": {"attempts": 1, "last_result": "failed", "last_attempt_at": old.isoformat()},
+                    "recent": {"attempts": 1, "last_result": "failed", "last_attempt_at": NOW.isoformat()},
+                    "undated": {"attempts": 1, "last_result": "failed", "last_attempt_at": "not-a-date"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        ledger = AttemptLedger(path=path)
         ledger.record_attempt("new", result="started", now=NOW)
         assert "old" not in ledger.data
         assert "recent" in ledger.data

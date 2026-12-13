@@ -506,11 +506,17 @@ class AttemptLedger:
         ``load_failed`` so the executor refuses to spend from an unknown
         budget instead of assuming zero attempts were spent. A partially
         written file can never be observed here: ``save`` is atomic.
+
+        ``load`` is also the cross-process re-read: a second executor process
+        starts with an empty in-memory ledger, so ``record_attempt`` /
+        ``set_result`` reload before writing or they would overwrite the
+        first process's spend with their own empty state.
         """
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             self.data = {}
+            self.load_failed = False
             return
         except OSError, ValueError:
             logger.exception("Reconciliation attempt ledger unreadable: %s", self.path)
@@ -523,6 +529,7 @@ class AttemptLedger:
             self.load_failed = True
             return
         self.data = raw
+        self.load_failed = False
 
     def save(self) -> None:
         """Persist the ledger atomically (temp file in same dir + rename).
@@ -574,7 +581,16 @@ class AttemptLedger:
         return removed
 
     def record_attempt(self, key: str, *, result: str, now: datetime) -> int:
-        """Increment and persist the attempt count for ``key``; return it."""
+        """Increment and persist the attempt count for ``key``; return it.
+
+        Reloads first so a second executor process spends from the budget the
+        first process already recorded instead of overwriting it. A reload
+        failure marks the ledger unreadable and mutates nothing -- the caller
+        is inside the claim, so refusing here spends no budget.
+        """
+        self.load()
+        if self.load_failed:
+            return self.attempts_for(key)
         self.prune(now)
         entry = self.data.get(key)
         if not isinstance(entry, dict):
@@ -587,7 +603,14 @@ class AttemptLedger:
         return int(entry["attempts"])
 
     def set_result(self, key: str, *, result: str) -> None:
-        """Update the last outcome for ``key`` without spending another attempt."""
+        """Update the last outcome for ``key`` without spending another attempt.
+
+        Reloads first for the same cross-process reason as ``record_attempt``:
+        settling an outcome must not erase another process's newer entries.
+        """
+        self.load()
+        if self.load_failed:
+            return
         entry = self.data.get(key)
         if isinstance(entry, dict):
             entry["last_result"] = result
@@ -720,6 +743,14 @@ def _recheck_inside_claim(  # noqa: PLR0911 - one return per refusal branch
     # completion recorded moments ago by the normal scheduled run.
     if isinstance(evidence_provider, RegistryEvidenceProvider):
         evidence_provider.refresh()
+    # Re-read the ledger too: this process may hold an empty in-memory copy
+    # while another executor already spent the budget. Judging from memory
+    # would grant a second spend the claim was meant to prevent.
+    ledger.load()
+    if ledger.load_failed:
+        return ExecutionOutcome(
+            identity, ran=False, result="manual_required", detail="attempt ledger unreadable; budget unknown"
+        )
     for dep_id in resolved.depends_on:
         dep_policy = _POLICIES_BY_ID.get(dep_id)
         if dep_policy is None:
