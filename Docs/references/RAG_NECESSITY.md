@@ -602,6 +602,10 @@ PG `071` DDL 적용 전에 기록된 검증용 실요청 1건이 `rag_query_even
    hybrid 전용 leg를 structured 답변 수로 나누면 필터의 성질이 작업의 성질처럼 보인다.
    지배 항 정렬은 절대 밀리초 기준이다("131초를 무엇이 지배했나"는 밀리초의 질문).
 
+**적용 상태(2026-12-14)**: 운영 `bega_prod`에 `070`·`071`·`072`를 적용했고
+`apply_postgres_migrations --check`가 exit 0이다. 적용 이전의 3행은
+`latency_breakdown`이 NULL이다(0으로 채우지 않는다).
+
 **남는 한계**: leg가 있어도 `latency_ms`는 **retrieval 총계이지 LLM 생성 시간이 아니다**.
 `/rag/ask` 응답 전체의 지연을 말하려면 leg 집합 밖의 구간이 여전히 필요하다. 또한
 5번의 잔차는 "설명되지 않은 시간"이지 "낭비된 시간"이 아니며, 잔차의 구성

@@ -148,14 +148,23 @@ Dense p95 꼬리(수 초)는 위 잔존 위험과 같은 cold-cache 경로다.
 > §5의 "halfvec HNSW가 정본"을 **대체한다.** 그 두 문장은 12-13 복원 이전의
 > 상태를 서술했고, 복원 이후 성립하지 않는다.
 
-### 6.1 로컬 재현 (2026-12-14) — 운영 EXPLAIN은 여전히 불가, 형태 규칙은 재현됨
+### 6.1 확인 (2026-12-14) — 운영 EXPLAIN 재측정 + 로컬 재현
 
-운영 DB 접속이 이 머신에서 차단되어 있어(호스트 자격증명 부재) 위 EXPLAIN은
-12-13 관측에만 의존한다. 그 대신 격리된 `pgvector/pgvector:pg16` 컨테이너에
-운영과 같은 인덱스를 만들어 형태 규칙만 재현했다
-(`scripts/investigations/dense_shape_check_20261214.sql`): `rag_chunks(embedding
-vector(1536))` 8,000행, `ivfflat (embedding vector_cosine_ops) WITH (lists=100)`,
-`ivfflat.probes = 5`.
+12-14 이 머신에서 운영 DB 접속이 성립하게 되어 `bega_prod`(380,339행)에서 다시
+쟀다(`ivfflat.probes = 5`, `EXPLAIN`만 — 실행 없음):
+
+| 질의 형태 | 운영 계획 |
+|---|---|
+| `embedding <=> CAST($text AS vector(1536))` (`_dense_distance_expr`) | **Index Scan using idx_rag_chunks_embedding_ivfflat** |
+| `CAST(embedding AS halfvec(1536)) <=> CAST($text AS halfvec(1536))` (12-07 형태) | Gather Merge → Sort → **Parallel Seq Scan** |
+
+같은 시점 `audit_rag_index --require-nonempty --json`은
+`missing_search_indexes: []` · `damage: 0` · `consistent: true` ·
+`incomplete: 5,708`(기존 미임베딩 백로그) · 양 저장소 각 380,339행이다.
+
+형태 규칙 자체는 격리된 `pgvector/pgvector:pg16` 컨테이너에서도 재현된다
+(`scripts/investigations/dense_shape_check_20261214.sql`): 8,000행,
+`ivfflat (embedding vector_cosine_ops) WITH (lists=100)`, probes=5.
 
 | 질의 형태 | 계획 |
 |---|---|
@@ -164,7 +173,7 @@ vector(1536))` 8,000행, `ivfflat (embedding vector_cosine_ops) WITH (lists=100)
 | `embedding <=> CAST($text AS vector(1536))` (저장소가 만드는 형태) | **Index Scan using idx_rag_chunks_embedding_ivfflat** |
 | `embedding <-> $vec` (L2) | Sort + Seq Scan |
 
-네 번째 행이 operator class 유도(`RAG_DENSE_OPCLASS_BY_OPERATOR`)의 근거다:
-거리식만 바꾸고 인덱스를 그대로 두면 조용히 seq scan이 된다. 이 재현은
-**형태 규칙**에 대한 증거이고 운영 계획의 대체물이 아니다(행 수·병렬도·캐시
-상태가 다르다). 운영 EXPLAIN은 접속이 복구되면 다시 잰다.
+네 번째 행(L2 연산자)이 operator class 유도(`RAG_DENSE_OPCLASS_BY_OPERATOR`)의
+근거다: 거리식만 바꾸고 인덱스를 그대로 두면 조용히 seq scan이 된다. 로컬 재현의
+한계는 그대로다 — 행 수·병렬도·캐시 상태가 운영과 다르며, 운영 판정은 위의
+운영 EXPLAIN이 담당한다.
