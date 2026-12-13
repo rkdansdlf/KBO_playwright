@@ -155,6 +155,31 @@ tree), and rag-acceptance's missing dense vector index in the CI test DB.
 Stage A/B host deployment remains operator-console-only (no SSH/SMB write
 path from this environment); see `SCHEDULER_PHASE3_PG_INTEGRATION_REPORT.md`.
 
+### Gate B evidence addendum (2026-12-14, multiprocess claim race)
+
+`tests/scheduler/test_reconciliation.py::TestProcessClaimRace` runs the
+**default** claim lock (not an injected probe) in two OS processes against
+one ledger: the holder blocks inside its runner, the contender is refused
+with `claim_busy` and spends no budget, and the ledger ends with exactly 1
+attempt for the identity. This closes the gap left by the in-process
+thread test, which only proved the executor honours a busy claim.
+
+What it does and does not prove:
+
+- Proved locally (file lock on this machine): two *processes* cannot both
+  hold the recovery claim; budget is spent once.
+- Already proved on isolated PG16 (CI run 48063013555): the advisory-lock
+  primitive excludes a second process and frees on kill/disconnect.
+- Still **not** proved: the reconciliation executor itself running end-to-end
+  against PostgreSQL (claim + tier lock + runner in one process on PG).
+  The claim lock *uses* the verified primitive when `DATABASE_URL` is
+  PostgreSQL, so this is a composition gap, not a primitive gap.
+
+Gate B therefore stays **CONDITIONAL GO** and LIMITED_RECOVERY stays
+**NO-GO** until that composition run exists plus 7-day OBSERVE data. The
+host is deployed on `dab9bce9` (Docker, `source=env` provenance confirmed
+2026-12-13); OBSERVE clock starts at the 2026-12-14 07:05 tick.
+
 ## Remaining risks
 
 - Claim lock is host-local (file/advisory via ForceProcessLock on the
