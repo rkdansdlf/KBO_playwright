@@ -90,9 +90,12 @@ generations 경로는 기존 조인 대조(`e.content_hash IS NOT DISTINCT FROM 
 
 1. **bega 인제스트 작성 해시 수렴**: `rag_storage.content_hash`를 canonical로 바꾸거나,
    인제스트가 공유 DB에 쓰지 않는다는 정책을 명문화. 전자는 dedup 의미론 변경이라 별도 설계.
-2. **기존 행 백필**: meta 핑거프린트 보유 행 282,279건의 컬럼 스탬프는
-   `embedding_stamp_fields` 파생 규칙과 동일한 유지보수 스크립트로 채울 수 있습니다.
-   운영 쓰기이므로 별도 승인 + 백업 + 멱등성 검증 후에만 실행합니다 (본 세션 미실행).
+2. **기존 행 백필**: 완료 — `scripts/maintenance/backfill_rag_embedding_stamps.py`
+   (기본 dry-run, `--apply`는 `KBO_ALLOW_RAG_STAMP_BACKFILL=1` 가드 + 백업 CSV 선행 기록,
+   충돌 행은 덮어쓰지 않음, 멱등). 2026-12-14 운영 적용 완료: 최초 fillable 281,017건에서
+   시작해 최종 실행 202,419건을 포함해 전량 해소. 사후 dry-run: candidates=365,021,
+   **fillable=0**, matching=281,725, conflicts=0, unparseable=0,
+   fingerprint 없는 스탬프 전용 행 83,296. 백업 CSV 3건(`rag_stamps_20261214*.csv`) 보존.
 3. **게이트 활성화**: generations 레지스트리(007/009) 적용 여부와
    `RAG_GENERATION_GATE_ENABLED`는 운영 결정입니다. 백필 전 활성화 시 meta-only 행이 탈락합니다.
 4. **배포**: 양쪽 변경 모두 로컬 작업 트리 상태입니다. 병합·푸시·배포는 운영자 승인 후
