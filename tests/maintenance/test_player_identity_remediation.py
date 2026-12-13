@@ -142,6 +142,16 @@ def test_merge_backup_supports_rollback(tmp_path: Path, monkeypatch: pytest.Monk
     assert _count(url, "SELECT count(*) FROM player_basic WHERE player_id=1001") == 1
 
 
+def test_identity_history_is_out_of_the_merge_scope() -> None:
+    """player_identities.player_id targets players.id, so a merge must not re-point it."""
+    from scripts.maintenance.merge_duplicate_players import TABLES
+    from src.models.player import PlayerIdentity
+
+    fk = next(iter(PlayerIdentity.__table__.c.player_id.foreign_keys))
+    assert fk.column.table.name == "players"
+    assert "player_identities" not in TABLES
+
+
 def test_register_unknown_player_refuses_surrogate_when_official_exists() -> None:
     """A name with official rows must stay unresolved rather than mint a duplicate."""
     engine = create_engine("sqlite:///:memory:")

@@ -40,7 +40,9 @@ TABLES: dict[str, list[str]] = {
     "game_batting_stats": ["game_id", "appearance_seq"],
     "game_pitching_stats": ["game_id", "appearance_seq"],
     "game_lineups": [],
-    "player_identities": [],
+    # player_identities is NOT here: its player_id references players.id
+    # (players.player_basic_id -> player_basic), so re-pointing it with a
+    # player_basic id would violate the FK or attach another person's aliases.
 }
 
 
