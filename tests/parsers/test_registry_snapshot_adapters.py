@@ -131,6 +131,144 @@ class TestPlayerMovementAdapter:
         assert parser("<html><body>검색 결과가 없습니다</body></html>", "kbo_player_movement", {}) == []
 
 
+REGISTER_HTML = """
+<html><body>
+<input type="hidden" id="cphContents_cphContents_cphContents_hfSearchTeam" value="KT" />
+<input type="hidden" id="cphContents_cphContents_cphContents_hfSearchDate" value="20260820" />
+<div id="cphContents_cphContents_cphContents_udpRecord">
+<table class="tNData"><tbody><tr><td>당일 1군 등록된 코치가 없습니다.</td></tr></tbody></table>
+<table class="tNData"><tbody>
+<tr><td>71</td><td><a href="/Record/Retire/Hitter.aspx?playerId=89620">홍길동</a></td><td>우언우타</td><td>1966-05-24</td><td>180cm</td></tr>
+<tr><td>3</td><td>링크없음</td><td>좌투좌타</td><td>1990-01-01</td><td>185cm</td></tr>
+</tbody></table>
+</div>
+</body></html>
+"""
+
+
+class TestPlayerRegisterAdapter:
+    """Desktop Register.aspx snapshot replay (initial team page state)."""
+
+    def test_registered(self):
+        assert "kbo_player_register" in PARSER_REGISTRY
+
+    def test_extracts_rows_with_hidden_team_and_date(self):
+        parser = get_parser("kbo_player_register")
+        result = parser(REGISTER_HTML, "kbo_player_register", {})
+        assert len(result) == 1
+        row = result[0]
+        assert row["team_id"] == "KT"
+        assert row["player_id"] == 89620
+        assert row["player_name"] == "홍길동"
+        assert row["action"] == "registered"
+        assert str(row["transaction_date"]) == "2026-08-20"
+        assert row["dedupe_key"] == "2026-08-20_KT_홍길동_registered"
+
+    def test_missing_team_returns_empty(self):
+        parser = get_parser("kbo_player_register")
+        html = REGISTER_HTML.replace('value="KT"', 'value=""')
+        assert parser(html, "kbo_player_register", {}) == []
+
+
+TEAM_HISTORY_HTML = """
+<html><body>
+<table class="tData tbd02"><tbody>
+<tr><th>2025</th>
+<td><img alt="KIA" src="/logo/kia.png" /><span class="nums">1</span></td>
+<td><span>LG</span><span class="nums">2</span></td></tr>
+<tr><th>2024</th>
+<td><span class="nums">3</span></td>
+<td></td></tr>
+</tbody></table>
+</body></html>
+"""
+
+
+class TestTeamHistoryAdapter:
+    def test_registered(self):
+        assert "kbo_team_history" in PARSER_REGISTRY
+
+    def test_slots_carry_forward(self):
+        parser = get_parser("kbo_team_history")
+        result = parser(TEAM_HISTORY_HTML, "kbo_team_history", {})
+        assert [(r["season"], r["team_name"], r["ranking"]) for r in result] == [
+            (2025, "KIA", 1),
+            (2025, "LG", 2),
+            (2024, "KIA", 3),
+        ]
+        assert result[0]["logo_url"] == "/logo/kia.png"
+        assert result[2]["logo_url"] == "/logo/kia.png"
+
+
+TEAM_INFO_HTML = """
+<html><body>
+<div id="layerPopLG"><h4>LG 트윈스 구단정보</h4><table>
+<tr><th>구단사무실</th><td>서울특별시 송파구</td></tr>
+<tr><th>홈페이지</th><td>www.lgtwins.com</td></tr>
+<tr><th>창단년도</th><td>1990년</td></tr>
+<tr><th>연고지역</th><td>서울특별시</td></tr>
+<tr><th>구단주</th><td>구광모</td></tr>
+<tr><th>대표이사</th><td>김인석</td></tr>
+</table></div>
+</body></html>
+"""
+
+
+class TestTeamInfoAdapter:
+    def test_registered(self):
+        assert "kbo_team_info" in PARSER_REGISTRY
+
+    def test_extracts_layerpop_fields(self):
+        parser = get_parser("kbo_team_info")
+        result = parser(TEAM_INFO_HTML, "kbo_team_info", {})
+        assert len(result) == 1
+        row = result[0]
+        assert row["name"] == "LG 트윈스"
+        assert row["found_year"] == "1990년"
+        assert row["city"] == "서울특별시"
+        assert row["owner"] == "구광모"
+        assert row["ceo"] == "김인석"
+        assert row["address"] == "서울특별시 송파구"
+        assert row["homepage"] == "www.lgtwins.com"
+        assert row["phone"] is None
+
+
+class TestNewsAdapters:
+    def test_keys_registered(self):
+        assert "naver_sports_news" in PARSER_REGISTRY
+        assert "mlbpark_bullpen" in PARSER_REGISTRY
+
+    def test_naver_json_snapshot(self):
+        parser = get_parser("naver_sports_news")
+        payload = (
+            '{"result":{"newsList":[{"title":"제목1","subContent":"본문1","oid":"109",'
+            '"aid":"1","officeName":"뉴스1","datetime":"2026-01-01"}]}}'
+        )
+        result = parser(payload, "naver_sports_news", {})
+        assert len(result) == 1
+        assert result[0]["title"] == "제목1"
+        assert "oid=109" in result[0]["meta"]["source"]
+
+    def test_naver_html_fallback(self):
+        parser = get_parser("naver_sports_news")
+        html = '<a href="/kbaseball/news/read?oid=109&aid=2" title="기사제목">x</a>'
+        result = parser(html, "naver_sports_news", {})
+        assert [r["title"] for r in result] == ["기사제목"]
+
+    def test_mlbpark_html(self):
+        parser = get_parser("mlbpark_bullpen")
+        html = '<a href="/mp/b.php?b=bullpen&id=1&m=view">자유글 [12]</a>'
+        result = parser(html, "mlbpark_bullpen", {})
+        assert [r["title"] for r in result] == ["자유글"]
+
+
+class TestOfficialEventsAdapter:
+    def test_registered_with_team_event_parser(self):
+        from src.parsers.team_event_parser import parse_team_events
+
+        assert get_parser("kbo_official_events") is parse_team_events
+
+
 class TestAwardAdapters:
     def test_award_keys_registered(self):
         assert "kbo_awards_wikipedia" in PARSER_REGISTRY

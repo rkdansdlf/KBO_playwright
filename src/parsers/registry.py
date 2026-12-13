@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup
 
 from .team_event_parser import parse_team_events
 from .ticket_parser import parse_ticket_page
+
+if TYPE_CHECKING:
+    from datetime import date
+
+    from bs4.element import Tag
 
 ParserFunc = Callable[[str, str, dict[str, Any] | None], list[dict[str, Any]]]
 
@@ -231,6 +236,247 @@ def _parse_player_movement(
     return records
 
 
+#: Register.aspx roster rows carry the player link in cells[1] (>= No/Name/...)
+_REGISTER_MIN_CELLS = 4
+
+
+def _register_team_id(soup: BeautifulSoup) -> str:
+    """Return the roster page's selected team (hidden field, else active tab)."""
+    team_el = soup.select_one("input[id$='hfSearchTeam']")
+    team_id = (team_el.get("value") or "").strip() if team_el is not None else ""
+    if team_id:
+        return team_id
+    active = soup.select_one("li[data-id].on")
+    return (active.get("data-id") or "").strip() if active is not None else ""
+
+
+def _register_target_date(soup: BeautifulSoup, metadata: dict[str, Any] | None) -> date | None:
+    """Return the roster page's search date, falling back to the capture time."""
+    from datetime import datetime
+
+    from src.constants import KST
+
+    date_el = soup.select_one("input[id$='hfSearchDate']")
+    date_raw = (date_el.get("value") or "").strip() if date_el is not None else ""
+    if date_raw:
+        try:
+            return datetime.strptime(date_raw, "%Y%m%d").replace(tzinfo=KST).date()
+        except ValueError:
+            pass
+    fetched_at = (metadata or {}).get("fetched_at")
+    if not fetched_at:
+        return None
+    try:
+        return datetime.fromisoformat(str(fetched_at)).date()
+    except ValueError:
+        return None
+
+
+def _register_record(tr: Tag, team_id: str, target_date: date) -> dict[str, Any] | None:
+    """Build one desktop-roster record from a table row, mirroring the crawler."""
+    cells = tr.find_all("td")
+    if len(cells) < _REGISTER_MIN_CELLS:
+        return None
+    link = cells[1].find("a")
+    name = cells[1].get_text(strip=True)
+    if link is None or not name:
+        return None
+    match = re.search(r"playerId=(\d+)", str(link.get("href") or ""))
+    if not match:
+        return None
+    return {
+        "transaction_date": target_date,
+        "team_id": team_id,
+        "player_id": int(match.group(1)),
+        "player_name": name,
+        "action": "registered",
+        "roster_level": "first_team",
+        "source_type": "kbo_today_page",
+        "confidence": "high",
+        "dedupe_key": f"{target_date}_{team_id}_{name}_registered",
+    }
+
+
+def _parse_player_register(html: str, _source_key: str, metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Replay the desktop Register.aspx roster read for a snapshot.
+
+    The saved page is the initial (server-rendered) team state, with the team
+    and search date in the ``hfSearchTeam`` / ``hfSearchDate`` hidden fields.
+    Rows mirror ``RosterTransactionCrawler._extract_desktop_roster``: every
+    ``.tNData`` table in the record panel, cells[1] link carrying the player
+    id. Without a team the rows cannot be attributed, so nothing is emitted
+    rather than guessing.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    team_id = _register_team_id(soup)
+    if not team_id:
+        return []
+    target_date = _register_target_date(soup, metadata)
+    if target_date is None:
+        return []
+
+    panel = soup.select_one("[id$='udpRecord']")
+    tables = panel.select("table.tNData") if panel is not None else soup.select("table.tNData")
+    records: list[dict[str, Any]] = []
+    for table in tables:
+        for tr in table.select("tbody tr"):
+            record = _register_record(tr, team_id, target_date)
+            if record is not None:
+                records.append(record)
+    return records
+
+
+#: TeamHistory.aspx columns are team slots tracked across year rows.
+_TEAM_HISTORY_SLOT_COUNT = 12
+
+
+def _parse_team_history(html: str, _source_key: str, _metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Replay TeamHistoryCrawler's standings-history read for a snapshot.
+
+    Mirrors the crawler: year from the row ``th``, per-slot rank from
+    ``span.nums``, team identity from the cell ``img`` alt/src or the name
+    span, with slot name/logo carried forward into years whose cell only
+    carries a rank.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    slots: list[dict[str, str | None]] = [{"name": None, "logo": None} for _ in range(_TEAM_HISTORY_SLOT_COUNT)]
+    records: list[dict[str, Any]] = []
+    for tr in soup.select("table.tData.tbd02 tbody tr"):
+        year = _history_year(tr)
+        if year is None:
+            continue
+        for slot_index, cell in enumerate(tr.find_all("td")):
+            if slot_index >= _TEAM_HISTORY_SLOT_COUNT:
+                break
+            record = _history_record(cell, slot_index, year, slots)
+            if record is not None:
+                records.append(record)
+    return records
+
+
+def _history_year(tr: Tag) -> int | None:
+    """Return a history row's year from its ``th``, or None when unreadable."""
+    year_th = tr.find("th")
+    if year_th is None:
+        return None
+    try:
+        return int(year_th.get_text(strip=True))
+    except ValueError:
+        return None
+
+
+def _history_record(
+    cell: Tag,
+    slot_index: int,
+    year: int,
+    slots: list[dict[str, str | None]],
+) -> dict[str, Any] | None:
+    """Return one slot's history entry, carrying its identity forward."""
+    nums = cell.select_one("span.nums")
+    rank: int | None = None
+    if nums is not None:
+        try:
+            rank = int(nums.get_text(strip=True))
+        except ValueError:
+            rank = None
+    _history_identity(cell, slots[slot_index])
+    if rank is None or not slots[slot_index]["name"]:
+        return None
+    return {
+        "season": year,
+        "team_name": slots[slot_index]["name"],
+        "logo_url": slots[slot_index]["logo"],
+        "ranking": rank,
+        "slot_index": slot_index,
+    }
+
+
+def _history_identity(cell: Tag, slot: dict[str, str | None]) -> None:
+    """Refresh one slot's team name/logo from a history cell."""
+    img = cell.find("img")
+    if img is not None:
+        if img.get("alt"):
+            slot["name"] = str(img.get("alt"))
+        if img.get("src"):
+            slot["logo"] = str(img.get("src"))
+        return
+    name_span = cell.select_one("span:not(.nums)")
+    if name_span is not None and name_span.get_text(strip=True):
+        slot["name"] = name_span.get_text(strip=True)
+
+
+#: TeamInfo.aspx modal labels -> crawler record keys.
+_TEAM_INFO_LABELS: dict[str, str] = {
+    "구단사무실": "address",
+    "대표전화": "phone",
+    "홈페이지": "homepage",
+    "창단년도": "found_year",
+    "연고지역": "city",
+    "구단주": "owner",
+    "대표이사": "ceo",
+}
+
+
+def _parse_team_info(html: str, _source_key: str, _metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Replay TeamInfoCrawler's team-profile read for a snapshot.
+
+    The live crawl clicks each row's ``showTg`` link to reveal the profile
+    modal; offline, the same modal divs are already in the saved DOM, so the
+    fields are read straight from each ``layerPop`` panel.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    records: list[dict[str, Any]] = []
+    for pop in soup.select("div[id^='layerPop']"):
+        heading = pop.select_one("h1, h2, h3, h4")
+        name = heading.get_text(strip=True) if heading is not None else ""
+        name = name.removesuffix(" 구단정보").strip()
+        if not name:
+            continue
+        record: dict[str, Any] = {
+            "name": name,
+            "found_year": None,
+            "city": None,
+            "owner": None,
+            "ceo": None,
+            "address": None,
+            "phone": None,
+            "homepage": None,
+        }
+        for th in pop.select("th"):
+            key = _TEAM_INFO_LABELS.get(th.get_text(strip=True))
+            td = th.find_next_sibling("td")
+            if key is not None and td is not None:
+                record[key] = td.get_text(strip=True)
+        records.append(record)
+    return records
+
+
+def _parse_naver_news(text: str, _source_key: str, _metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Replay the realtime-issue Naver news read (API JSON or HTML fallback)."""
+    import json
+
+    from src.crawlers.realtime_issue_crawler import RealtimeIssueCrawler
+
+    stripped = text.lstrip()
+    if stripped.startswith("{"):
+        try:
+            return RealtimeIssueCrawler._parse_naver_news_api_response(json.loads(stripped))  # noqa: SLF001
+        except ValueError, TypeError:
+            return []
+    soup = BeautifulSoup(text, "html.parser")
+    return RealtimeIssueCrawler._parse_naver_news_html(soup)  # noqa: SLF001
+
+
+def _parse_mlbpark_bullpen(
+    html: str, _source_key: str, _metadata: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Replay the realtime-issue MLBPark Bullpen read for a snapshot."""
+    from src.crawlers.realtime_issue_crawler import RealtimeIssueCrawler
+
+    soup = BeautifulSoup(html, "html.parser")
+    return RealtimeIssueCrawler._parse_mlbpark_posts(soup)  # noqa: SLF001
+
+
 def _parse_awards_yagoonara(
     html: str, _source_key: str, _metadata: dict[str, Any] | None = None
 ) -> list[dict[str, Any]]:
@@ -274,6 +520,12 @@ PARSER_REGISTRY: dict[str, ParserFunc] = {
     "seoul_stadium_seat": _parse_seat_page,
     "nc_dinos_food_seat": _parse_nc_food,
     "kbo_today_roster": _parse_today_roster,
+    "kbo_player_register": _parse_player_register,
+    "kbo_team_history": _parse_team_history,
+    "kbo_team_info": _parse_team_info,
+    "kbo_official_events": parse_team_events,
+    "naver_sports_news": _parse_naver_news,
+    "mlbpark_bullpen": _parse_mlbpark_bullpen,
     "kbo_player_movement": _parse_player_movement,
     "kbo_awards_wikipedia": _parse_awards_wikipedia,
     "kbo_awards_yagoonara": _parse_awards_yagoonara,

@@ -703,8 +703,27 @@ KH at_bats +243, HH runs_allowed +14 등). 파생 집계이므로 원천에서 �
 - 테스트: 파서 4건 + persist 2건 신규, 미등록 예시 테스트의 키를 `kbo_team_history`로
   교체(계약 변경에 맞춤). 관련 102건 통과, ruff clean.
 
-남은 미등록 6종 17건은 우선순위를 새로 정해야 한다 — 특히 `kbo_player_register`(8건)는
-`kbo_today_roster`와 같은 `roster` 도메인이라 기존 파서 재사용이 가능해 보인다.
+남은 미등록 6종 17건은 §3.12에서 전부 등록했다.
+
+### 3.12 스냅샷 파서 잔여 6키 등록 — **APPLIED (2026-12-13, DB 검증은 호스트 복귀 후)**
+
+- `kbo_player_register`(8건): 데스크톱 Register.aspx 초기 페이지 상태. 팀·날짜를
+  숨은 필드 `hfSearchTeam`/`hfSearchDate`에서 읽고(없으면 활성 탭 폴백, 팀이 없으면
+  귀속 불가로 빈 결과), `.tNData` 전 테이블의 선수 링크 행을 크롤러와 같은 레코드
+  형(`roster` 도메인)으로 만든다. 실아티팩트 8건: 4건 41~43행(KT), 4건 0행(무등록일).
+- `kbo_team_history`(1건): `table.tData.tbd02` 행의 연도·슬롯 순위·팀 로고/이름
+  이월을 오프라인 재현. 실아티팩트 **309행**(1982 삼성 2위~).
+- `kbo_team_info`(2건): 클릭으로 여는 모달이 저장 DOM에 이미 있어 `layerPop`
+  패널에서 직접 읽는다. 실아티팩트 **10팀** 전 필드 확인.
+- `kbo_official_events`(1건): 기존 `parse_team_events` 등록.
+- `naver_sports_news`(2건): API JSON(`newsList`) 또는 HTML 폴백을 크롤러의 정적
+  파서에 위임. 로컬에 마커가 잡히는 아티팩트가 없어 픽스처로 검증했다.
+- `mlbpark_bullpen`(3건): 크롤러 정적 파서 위임, 실아티팩트 각 60건.
+
+`team_history`/`team_info`/`news` 도메인에는 저장소(saver)가 없어 persist는
+기존 동작대로 unsupported로 스킵된다 — 파싱·검증(drift 측정)은 이제 가능하다.
+테스트 신규 12건, 관련 519건 통과, ruff clean. DB 호스트 오프라인이라 실DB
+`snapshot validate` 재실행은 호스트 복귀 후로 남긴다.
 
 ### 3.10 2002–2007 FINAL_VERIFICATION 투구 열 — **조사 완료, 쓰기 없음 (2026-12-10)**
 
