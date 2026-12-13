@@ -117,3 +117,23 @@ blocked_sources·missing_data 문서, ranking repository 보강.
 
 release 브랜치에 대한 실제 병합 커밋은 운영자 승인 후 이 해소안으로 수행합니다.
 본 스크래치 병합은 검증 전용이며 커밋하지 않았고, release 브랜치에는 푸시하지 않습니다.
+
+## 8. 2026-12-13~14 실제 병합 완료 (fast-forward 대기)
+
+§7의 해소안은 그대로 release에 실제 병합됐습니다.
+
+| 항목 | 값 |
+|---|---|
+| 병합 커밋 | `536058e3 chore(merge): origin/main(2b9b2d19)을 release에 병합한다` |
+| 부모 | `53cafc61` (release) + `2b9b2d19` (main) |
+| 충돌 해소 | §7.1과 동일 — staging/Phase7/DLQ는 main본, DLQ 테스트는 union 1건 보존 |
+| 병합 시 검증 | 좁은 회귀 207 passed·1 skipped, 전체 스위트 16,300 passed·15 skipped·0 failed |
+| 현재 HEAD (2026-12-14) | `125d4c56` |
+| 현재 관계 | `origin/main`이 HEAD의 **조상** — main 전용 커밋 **0**, release 전용 **83** |
+
+즉 main으로의 병합은 더 이상 충돌 해소가 아니라 **fast-forward**입니다.
+`git merge origin/main`도, 충돌 표도 필요 없습니다. 남은 절차는 운영자 승인 후
+release HEAD를 main에 반영하는 것뿐입니다.
+
+주의: §7의 스크래치 검증 수치(63/22 커밋, 충돌 5건)는 병합 **이전** 스냅샷이며,
+지금의 분기 상태와 다릅니다. 현재 상태를 말할 때는 이 절의 수치를 씁니다.
