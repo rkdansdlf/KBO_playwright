@@ -822,6 +822,34 @@ DLQ exhausted 0 · pending 0.
 > 다만 로컬 `data/repair_backups/`의 백업 CSV와 `.env`·`venv/`는 재클론에 포함되지
 > 않아 유실됐다 — 롤백 근거가 필요하면 호스트 백업(`D:/kbo_backup`)에서 복원해야 한다.
 
+### 3.14 투구 결정 재산출 묶음 완료 (2026-12-14)
+
+병행 세션의 감사·게이트(`PITCHING_SEASON_DECISION_AUDIT_20261210.md`)에 이어
+재산출 적용이 끝났다. 경과:
+
+- `RECOMPUTABLE_DECISION` · `RECOMPUTABLE_SNAPSHOT_REVIEW` · `RECOMPUTABLE_DECISION_REVIEW`
+  전 클래스 적용 완료 (스크립트 `repair_pitching_decision_rows.py`, 가드
+  `KBO_ALLOW_PITCHING_DECISION_REPAIR=1`, 행별 백업 CSV 포함).
+  본 세션은 dry-run으로 잔여 545행을 확인한 직후 병행 적용이 먼저 닿은 것을
+  확인했고(중복 적용 없이 0행으로 수렴), 이어서 묶음의 팀 재집계와 RAG
+  재인덱싱을 맡았다.
+- 팀 투구 행 2001–2026 재계산(백업 `tsp_decision_recalc_pre_20261213T163724.csv`,
+  278행 sha256 `d4a8864e…`) → Team Pitching 게이트 PASSED(2001–2024 스폿 확인).
+  팩의 팀 결정 경고는 35→67건으로 늘었지만 이는 정보성 지표가
+  "선수 행을 그대로 합산한 팀 행"을 정직하게 반영한 것으로, 상위 FV 선수 행
+  (2001–2007, §3.10의 basic2 크롤 묶음)이 닫히면 함께 줄어든다.
+- RAG `player_season_pitching` 소스 증분 재인덱싱 완료(10,780청크 처리) —
+  결정값이 바뀐 행의 청크가 새 값과 일치함을 표본 검증(70121/2001: 청크
+  81승 → DB 1승과 일치). `player_season_batting` 소스도 재인덱싱했으나
+  마지막 배치에서 고유 제약 위반으로 중단됐다 — 원인은 생성 후보 9건의
+  중복 키(`*_NA_REGULAR`, 팀 코드 NULL인 원천 행이 쌍으로 존재:
+  예 198202/1982 `id=487629`·`528048` 동일 스탯). 중단 전에 고유 키
+  13,568건 전량 처리·기록됐고(중복 키 포함, 표본 청크 내용 일치 확인)라
+  실무상 완료로 본다. 원천 중복 행 9쌍의 정리는 별도 백로그로 남긴다
+  (어느 행을 지울지는 검증기 선택 규칙과 함께 결정해야 한다).
+- 잔여 불가능 행 35건은 증거가 없는 UNVERIFIED 류(1982–2007散재 + 2018·2025
+  각 1건)로, 재산출 근거가 없어 현 상태 유지가 맞다.
+
 ### 3.5 Step 7 역사 백로그 계획 (unreconciled 전 연도 1,113행)
 
 전 연도 `unreconciled_pa` 1,115행(2026 2행은 위에서 수정)의 분해:
