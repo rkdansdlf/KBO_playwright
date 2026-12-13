@@ -337,3 +337,229 @@ def test_prune_removes_only_old_rows(factory: sessionmaker) -> None:
     assert deleted == 1
     with factory() as session:
         assert len(session.scalars(select(RagQueryEvent)).all()) == 1
+
+
+# --- latency legs -----------------------------------------------------------
+#
+# `latency_ms` alone says *how long* retrieval took. These contracts pin that
+# the ledger also records *where* the time went, that an unmeasured leg is never
+# stored as zero, and that a database without the column keeps recording instead
+# of going dark.
+
+
+def _legacy_factory() -> sessionmaker:
+    """A ledger built before ``latency_breakdown`` existed.
+
+    The column is dropped from a real table rather than mocked away: the degraded
+    path keys on the driver's own "no such column" error, so a mock would test
+    the mock instead of the retry.
+    """
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    RagQueryEvent.__table__.create(engine)
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE rag_query_events DROP COLUMN latency_breakdown"))
+    return sessionmaker(bind=engine)
+
+
+def _document_draft() -> QueryEventDraft:
+    return QueryEventDraft("DOCUMENT", None, RAG_QUERY_OUTCOME_DOCUMENT_PROSE, "markdown_docs", 1, 0, False)
+
+
+def test_the_leg_vector_is_stored_and_the_total_stays_in_latency_ms(factory: sessionmaker) -> None:
+    recorder = RagQueryEventRecorder(factory)
+    recorded = record_query_request(
+        "2025 한국시리즈 우승팀은?",
+        plan=SimpleNamespace(route=SimpleNamespace(value="DOCUMENT"), intent=None),
+        results=[_chunk(chunk_id="markdown_docs:kb_0")],
+        retrieval={
+            "structured_candidates": 0,
+            "fallback_used": False,
+            "latency_ms": {"total": 131099.0, "embedding": 130000.0, "vector": 900.0, "bm25": 15.5},
+        },
+        recorder=recorder,
+    )
+    assert recorded is True
+    with factory() as session:
+        row = session.scalars(select(RagQueryEvent)).one()
+
+    assert row.latency_ms == 131099.0
+    assert row.latency_breakdown == {"embedding": 130000.0, "vector": 900.0, "bm25": 15.5}
+    # The total is not duplicated inside the breakdown; two copies of one
+    # measurement can disagree, and the row would not say which is right.
+    assert "total" not in row.latency_breakdown
+    # The answer's time is attributable: the legs sum to less than the total, and
+    # the remainder is the honest "unaccounted" part rather than a guess.
+    assert sum(row.latency_breakdown.values()) < row.latency_ms
+
+
+def test_a_total_without_legs_stores_null_not_an_empty_object(factory: sessionmaker) -> None:
+    """A structured answer measures different legs; absence must not become 0.0."""
+    recorder = RagQueryEventRecorder(factory)
+    assert (
+        record_query_request(
+            "우승팀은?",
+            plan=SimpleNamespace(route=SimpleNamespace(value="STRUCTURED"), intent=None),
+            results=[_chunk(chunk_id="awards:1")],
+            retrieval={"structured_candidates": 1, "fallback_used": False, "latency_ms": {"total": 12.5}},
+            recorder=recorder,
+        )
+        is True
+    )
+    with factory() as session:
+        row = session.scalars(select(RagQueryEvent)).one()
+    assert row.latency_ms == 12.5
+    assert row.latency_breakdown is None
+
+
+def test_a_scalar_latency_still_records_without_a_breakdown(factory: sessionmaker) -> None:
+    """Older callers pass a bare number; that must keep working and stay NULL."""
+    assert (
+        record_query_request(
+            "규정 몇 회까지?",
+            plan=SimpleNamespace(route=SimpleNamespace(value="DOCUMENT"), intent=None),
+            results=[],
+            retrieval={"structured_candidates": 0, "fallback_used": False, "latency_ms": 42},
+            recorder=RagQueryEventRecorder(factory),
+        )
+        is True
+    )
+    with factory() as session:
+        row = session.scalars(select(RagQueryEvent)).one()
+    assert row.latency_ms == 42.0
+    assert row.latency_breakdown is None
+
+
+@pytest.mark.parametrize(
+    ("legs", "expected"),
+    [
+        ({"embedding": 10}, {"embedding": 10.0}),
+        ({"embedding": 10, "total": 10}, {"embedding": 10.0}),
+        ({"total": 10}, None),
+        ({}, None),
+        (None, None),
+        ({"embedding": float("nan")}, None),
+        ({"embedding": float("inf")}, None),
+        ({"embedding": True}, None),
+        ({"embedding": "10"}, None),
+        ({"embedding": None}, None),
+        ({"": 10}, None),
+        ({7: 10}, None),
+        ({"embedding": 10, "fusion": float("nan")}, {"embedding": 10.0}),
+    ],
+)
+def test_only_finite_numeric_legs_are_kept(legs: object, expected: dict[str, float] | None) -> None:
+    """A diagnostic detail must never be able to destroy the observation it explains.
+
+    ``float('nan')`` is not valid JSON and would fail the whole INSERT, so
+    non-finite values are dropped. ``True`` is excluded because
+    ``isinstance(True, int)`` would otherwise record a flag as ``1.0``.
+    """
+    assert module._latency_breakdown(legs) == expected
+
+
+def test_a_database_without_the_column_degrades_the_write_instead_of_losing_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drop = MagicMock()
+    success = MagicMock()
+    failure = MagicMock()
+    monkeypatch.setattr(module, "record_rag_query_log_drop", drop)
+    monkeypatch.setattr(module, "record_rag_query_log_success", success)
+    monkeypatch.setattr(module, "record_rag_query_log_failure", failure)
+
+    factory = _legacy_factory()
+    assert (
+        RagQueryEventRecorder(factory).record(
+            "질문", _document_draft(), latency_ms=99.0, latency_breakdown={"embedding": 90.0}
+        )
+        is True
+    )
+
+    drop.assert_called_once_with("latency_breakdown_unsupported")
+    success.assert_called_once_with()
+    failure.assert_not_called()
+    # Read the row with raw SQL: the ORM maps a column this database does not
+    # have, so selecting the entity would fail for a schema reason and not
+    # because the write was lost.
+    with factory() as session:
+        rows = session.execute(text("SELECT latency_ms, outcome FROM rag_query_events")).all()
+    assert len(rows) == 1
+    # The observation survives at the previous fidelity: no legs, but the total
+    # and every other column are intact.
+    assert rows[0][0] == 99.0
+    assert rows[0][1] == RAG_QUERY_OUTCOME_DOCUMENT_PROSE
+
+
+def test_the_degraded_write_also_covers_rows_that_report_no_legs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The retry keys on *naming* the column, not on having a value for it.
+
+    The structured branch reports no embedding/fusion legs, so its payload names
+    the column with NULL. An INSERT that mentions a missing column fails whether
+    or not the value is NULL, so a retry gated on a non-NULL value would silently
+    lose every structured answer during the same window.
+    """
+    monkeypatch.setattr(module, "record_rag_query_log_drop", MagicMock())
+    factory = _legacy_factory()
+    assert (
+        RagQueryEventRecorder(factory).record("질문", _document_draft(), latency_ms=5.0, latency_breakdown=None) is True
+    )
+    with factory() as session:
+        rows = session.execute(text("SELECT latency_ms FROM rag_query_events")).all()
+    assert [row[0] for row in rows] == [5.0]
+
+
+class _BrokenSession:
+    """A session whose INSERT fails for a reason the schema cannot explain."""
+
+    def __enter__(self) -> _BrokenSession:
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+    def execute(self, *_args: object, **_kwargs: object) -> object:
+        from sqlalchemy.exc import OperationalError
+
+        raise OperationalError("INSERT", {}, Exception("database is locked"))
+
+
+def test_an_unrelated_write_error_is_not_retried_as_a_missing_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retry on any write error would double-write a row that may already exist.
+
+    Only a missing column is safe to retry, because that failure is provably
+    "the statement never reached the table". ``database is locked`` is not: the
+    server may or may not have committed, so retrying risks a duplicate row.
+    """
+    drop = MagicMock()
+    failure = MagicMock()
+    monkeypatch.setattr(module, "record_rag_query_log_drop", drop)
+    monkeypatch.setattr(module, "record_rag_query_log_failure", failure)
+
+    assert (
+        RagQueryEventRecorder(_BrokenSession).record(
+            "질문", _document_draft(), latency_ms=1.0, latency_breakdown={"embedding": 1.0}
+        )
+        is False
+    )
+    failure.assert_called_once_with()
+    drop.assert_not_called()
+
+
+def test_the_missing_column_detector_requires_the_column_name() -> None:
+    """A missing table must not be mistaken for a missing column."""
+    assert module._is_missing_column(
+        Exception('column "latency_breakdown" of relation "rag_query_events" does not exist'), "latency_breakdown"
+    )
+    assert module._is_missing_column(
+        Exception("table rag_query_events has no column named latency_breakdown"), "latency_breakdown"
+    )
+    assert not module._is_missing_column(Exception('relation "rag_query_events" does not exist'), "latency_breakdown")
+    assert not module._is_missing_column(Exception("connection refused"), "latency_breakdown")

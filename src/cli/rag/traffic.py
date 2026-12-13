@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -41,7 +42,7 @@ from src.models.rag_query_event import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from sqlalchemy.orm import Session
 
@@ -85,6 +86,141 @@ def _prose_share_band(prose_share: float) -> NecessityVerdict:
     return NecessityVerdict.DECOMPOSE_BY_SOURCE_TABLE
 
 
+def _percentile(values: Sequence[float], fraction: float) -> float:
+    """Nearest-rank percentile of a non-empty sample.
+
+    Kept local instead of imported from the golden-set evaluator: that helper is
+    private to its report shape, and the statistical contract here is pinned by
+    its own test. With one sample every percentile is that sample, which is the
+    honest answer for a single observation rather than an error.
+    """
+    ordered = sorted(values)
+    if not ordered:
+        message = "percentile of an empty sample"
+        raise ValueError(message)
+    rank = math.ceil(fraction * len(ordered))
+    return ordered[max(0, min(len(ordered) - 1, rank - 1))]
+
+
+def _finite_float(value: object) -> float | None:
+    """Coerce a stored JSON number, refusing booleans and non-finite values."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _stored_legs(raw: object) -> dict[str, float]:
+    """Read one row's stored leg vector, ignoring anything that is not a number."""
+    if not isinstance(raw, Mapping):
+        return {}
+    legs: dict[str, float] = {}
+    for key, value in raw.items():
+        number = _finite_float(value)
+        if isinstance(key, str) and key and number is not None:
+            legs[key] = number
+    return legs
+
+
+@dataclass(frozen=True)
+class LatencySummary:
+    """Where retrieval time went, and how much of it no leg accounts for.
+
+    ``total`` is computed over the rows that stored a total; each leg's share is
+    computed over the rows that stored *that leg*. The denominators stay
+    separate because the two retrieval branches measure different legs --
+    comparing a hybrid-only leg against every row's total would understate it by
+    the share of structured answers, which is an artefact of the filter rather
+    than of the work.
+    """
+
+    samples: int
+    with_breakdown: int
+    total: dict[str, float]
+    legs: dict[str, dict[str, float]]
+    residual: dict[str, float] | None
+    dominant_leg: str | None
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize for ``--json``; absent breakdown is ``null``, never zero."""
+        return {
+            "samples": self.samples,
+            "with_breakdown": self.with_breakdown,
+            "total_ms": self.total,
+            "legs": self.legs,
+            "residual_ms": self.residual,
+            "dominant_leg": self.dominant_leg,
+        }
+
+
+def summarise_latency(rows: Iterable[tuple[object, object]]) -> LatencySummary | None:
+    """Aggregate ``(latency_ms, latency_breakdown)`` rows; ``None`` when nothing was timed."""
+    totals: list[float] = []
+    with_breakdown = 0
+    residuals: list[float] = []
+    #: leg -> (leg value, that row's total), so each leg keeps its own denominator.
+    per_leg: dict[str, list[tuple[float, float]]] = {}
+
+    for raw_total, raw_breakdown in rows:
+        total = _finite_float(raw_total)
+        if total is not None:
+            totals.append(total)
+        legs = _stored_legs(raw_breakdown)
+        if not legs:
+            continue
+        with_breakdown += 1
+        if total is None:
+            continue
+        for leg, value in legs.items():
+            per_leg.setdefault(leg, []).append((value, total))
+        # What no leg accounts for: session checkout, the router's own work,
+        # serialisation. Reported, never distributed across the legs, because
+        # dividing an unmeasured remainder would invent a measurement.
+        residuals.append(total - sum(legs.values()))
+
+    if not totals and not with_breakdown:
+        return None
+
+    leg_stats: dict[str, dict[str, float]] = {}
+    for leg, samples in per_leg.items():
+        values = [value for value, _ in samples]
+        denominators = [total for _, total in samples]
+        mean_value = sum(values) / len(values)
+        mean_total = sum(denominators) / len(denominators)
+        leg_stats[leg] = {
+            "mean": round(mean_value, 3),
+            "p50": round(_percentile(values, 0.50), 3),
+            "p95": round(_percentile(values, 0.95), 3),
+            "max": round(max(values), 3),
+            "share_of_row_total": round(mean_value / mean_total, 4) if mean_total else 0.0,
+            "n": len(values),
+        }
+    # Ordered by absolute mean time: "which leg dominates 131 seconds" is a
+    # question about milliseconds, not about each leg's share of its own filter.
+    ordered_legs = dict(sorted(leg_stats.items(), key=lambda item: item[1]["mean"], reverse=True))
+
+    return LatencySummary(
+        samples=len(totals),
+        with_breakdown=with_breakdown,
+        total={
+            "p50": round(_percentile(totals, 0.50), 3),
+            "p95": round(_percentile(totals, 0.95), 3),
+            "max": round(max(totals), 3),
+        }
+        if totals
+        else {},
+        legs=ordered_legs,
+        residual={
+            "p50": round(_percentile(residuals, 0.50), 3),
+            "p95": round(_percentile(residuals, 0.95), 3),
+            "max": round(max(residuals), 3),
+        }
+        if residuals
+        else None,
+        dominant_leg=next(iter(ordered_legs), None),
+    )
+
+
 @dataclass(frozen=True)
 class TrafficReport:
     """Aggregated query-window counts and the derived verdict."""
@@ -99,6 +235,7 @@ class TrafficReport:
     undetermined_reason: str | None = None
     versions: tuple[str, ...] = ()
     unstamped: int = 0
+    latency: LatencySummary | None = None
 
     @property
     def unknown(self) -> int:
@@ -195,6 +332,7 @@ class TrafficReport:
             "min_events": self.min_events,
             "measurement_versions": list(self.versions),
             "unstamped": self.unstamped,
+            "latency": self.latency.to_dict() if self.latency is not None else None,
         }
 
 
@@ -228,6 +366,14 @@ def collect_traffic(
     )
     total = sum(counts.values())
 
+    # Read row by row rather than in SQL: percentiles have no portable aggregate
+    # and the legs live in JSON. The window is a maximum of 90 retained days, so
+    # the scan is bounded by retention rather than by table growth.
+    latency_rows = session.execute(
+        select(RagQueryEvent.latency_ms, RagQueryEvent.latency_breakdown).where(window)
+    ).all()
+    latency = summarise_latency(latency_rows)
+
     verdict = decide_verdict(
         total=total,
         classified=total - counts.get(RAG_QUERY_OUTCOME_UNKNOWN, 0),
@@ -250,6 +396,7 @@ def collect_traffic(
         undetermined_reason=reason,
         versions=versions,
         unstamped=unstamped,
+        latency=latency,
     )
 
 
@@ -283,6 +430,45 @@ def _render_uncertainty_lines(report: TrafficReport) -> list[str]:
     return lines
 
 
+def _render_latency_lines(report: TrafficReport) -> list[str]:
+    """Render where retrieval time went, including what no leg accounts for."""
+    summary = report.latency
+    if summary is None:
+        return ["  latency: (no timed rows in window)"]
+
+    lines: list[str] = []
+    if summary.total:
+        lines.append(
+            "  latency_total_ms: "
+            f"p50={summary.total['p50']} p95={summary.total['p95']} max={summary.total['max']} "
+            f"(n={summary.samples})"
+        )
+    if not summary.legs:
+        lines.append(
+            f"  latency_legs: (none recorded — {summary.with_breakdown} row(s) carry a breakdown); "
+            "the total cannot be attributed to a leg"
+        )
+        return lines
+    lines.append(f"  latency_legs (ordered by mean, n={summary.with_breakdown} row(s) with a breakdown):")
+    for leg, stats in summary.legs.items():
+        lines.append(
+            f"    {leg}: mean={stats['mean']}ms p50={stats['p50']} p95={stats['p95']} max={stats['max']} "
+            f"share_of_row_total={stats['share_of_row_total']} n={stats['n']}"
+        )
+    if summary.dominant_leg is not None:
+        lines.append(f"  latency_dominant_leg: {summary.dominant_leg}")
+    if summary.residual is not None:
+        lines.append(
+            "  latency_residual_ms (total minus sum of legs, i.e. time no leg accounts for): "
+            f"p50={summary.residual['p50']} p95={summary.residual['p95']} max={summary.residual['max']}"
+        )
+    lines.append(
+        "  note: leg shares use the rows that reported that leg, so a hybrid-only leg is not diluted by "
+        "structured answers."
+    )
+    return lines
+
+
 def _render_summary(report: TrafficReport) -> str:
     """Render the counts with the measurement limits attached."""
     lines = [
@@ -302,6 +488,7 @@ def _render_summary(report: TrafficReport) -> str:
     for name, value in report.shares().items():
         lines.append(f"  {name}: {value}")
     lines.extend(_render_uncertainty_lines(report))
+    lines.extend(_render_latency_lines(report))
     lines.extend(
         [
             "  note: unknown rows are excluded from the classified denominator, never counted as prose.",

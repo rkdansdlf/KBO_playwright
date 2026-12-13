@@ -16,6 +16,8 @@ SQLITE_MIGRATION = ROOT / "migrations/sqlite/071_rag_query_events.sql"
 POSTGRES_MIGRATION = ROOT / "migrations/postgresql/070_rag_query_events.sql"
 SQLITE_VERSION_MIGRATION = ROOT / "migrations/sqlite/072_rag_query_event_versions.sql"
 POSTGRES_VERSION_MIGRATION = ROOT / "migrations/postgresql/071_rag_query_event_versions.sql"
+SQLITE_BREAKDOWN_MIGRATION = ROOT / "migrations/sqlite/073_rag_query_event_latency_breakdown.sql"
+POSTGRES_BREAKDOWN_MIGRATION = ROOT / "migrations/postgresql/072_rag_query_event_latency_breakdown.sql"
 
 EXPECTED_COLUMNS = {
     "id",
@@ -48,6 +50,7 @@ VERSION_COLUMNS = {
     "measurement_version",
 }
 VERSION_INDEXES = {"idx_rag_query_events_measurement_version"}
+BREAKDOWN_COLUMNS = {"latency_breakdown"}
 
 
 def test_sqlite_migration_creates_table_idempotently() -> None:
@@ -99,9 +102,31 @@ def test_postgres_version_migration_is_idempotent_and_adds_only_columns() -> Non
     assert "query_text" not in sql
 
 
+def test_sqlite_breakdown_migration_adds_the_leg_vector_column() -> None:
+    """The leg vector column must exist on the SQLite chain too, not only via create_all."""
+    with sqlite3.connect(":memory:") as connection:
+        connection.executescript(SQLITE_MIGRATION.read_text(encoding="utf-8"))
+        connection.executescript(SQLITE_VERSION_MIGRATION.read_text(encoding="utf-8"))
+        connection.executescript(SQLITE_BREAKDOWN_MIGRATION.read_text(encoding="utf-8"))
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(rag_query_events)")}
+
+    assert columns >= BREAKDOWN_COLUMNS
+
+
+def test_postgres_breakdown_migration_is_idempotent_and_adds_only_the_column() -> None:
+    sql = POSTGRES_BREAKDOWN_MIGRATION.read_text(encoding="utf-8")
+    for column in BREAKDOWN_COLUMNS:
+        assert f"ADD COLUMN IF NOT EXISTS {column}" in sql
+    assert "DROP TABLE" not in sql
+    assert "query_text" not in sql
+    assert "raw_query" not in sql
+    # Re-running must be safe: the column is added with IF NOT EXISTS and no default.
+    assert "CREATE INDEX" not in sql
+
+
 def test_orm_columns_match_the_migration_contract() -> None:
     columns = {column.name for column in RagQueryEvent.__table__.columns}
-    assert columns == EXPECTED_COLUMNS | VERSION_COLUMNS
+    assert columns == EXPECTED_COLUMNS | VERSION_COLUMNS | BREAKDOWN_COLUMNS
     orm_indexes = {index.name for index in RagQueryEvent.__table__.indexes}
     assert orm_indexes >= EXPECTED_INDEXES | VERSION_INDEXES
 
@@ -119,13 +144,13 @@ def _parse_pg_migration_columns(*paths: Path) -> dict[str, tuple[str, bool, str 
     create_col_re = re.compile(
         r"^\s*([a-z_]+)\s+"
         r"(BIGSERIAL|TIMESTAMP(?:\s+WITHOUT\s+TIME\s+ZONE)?|TIMESTAMPTZ|"
-        r"VARCHAR\(\d+\)|CHAR\(\d+\)|INTEGER|BOOLEAN|DOUBLE\s+PRECISION)"
+        r"VARCHAR\(\d+\)|CHAR\(\d+\)|INTEGER|BOOLEAN|DOUBLE\s+PRECISION|JSONB?)"
         r"(.*)$",
         re.IGNORECASE,
     )
     alter_col_re = re.compile(
         r"ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+([a-z_]+)\s+"
-        r"(VARCHAR\(\d+\)|INTEGER|BOOLEAN|DOUBLE\s+PRECISION|TIMESTAMP(?:\s+WITHOUT\s+TIME\s+ZONE)?)",
+        r"(VARCHAR\(\d+\)|INTEGER|BOOLEAN|DOUBLE\s+PRECISION|JSONB?|TIMESTAMP(?:\s+WITHOUT\s+TIME\s+ZONE)?)",
         re.IGNORECASE,
     )
     for path in paths:

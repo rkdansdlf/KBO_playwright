@@ -1,0 +1,29 @@
+-- 072_rag_query_event_latency_breakdown.sql
+-- L3 원장에 retrieval leg 벡터를 추가한다.
+--
+-- 왜 필요한가: `latency_ms`는 하나의 수다. retrieval이 얼마나 걸렸는지는 말하지만
+-- 어디서 걸렸는지는 말하지 않는다. 실측된 131,099ms / 8,612ms / 76,432ms 세 행은
+-- leg가 없어 "느리다"까지만 말할 수 있었고, 지배 항을 특정하려면 seq scan인지
+-- 임베딩 호출인지 추측해야 했다. 이 컬럼은 retriever가 스스로 보고한 leg dict를
+-- 그대로 보존해 그 추측을 측정으로 바꾼다.
+--
+-- 왜 개별 DOUBLE 컬럼이 아니라 JSON인가: 두 retrieval 분기가 같은 leg를 재지
+-- 않는다. structured 분기는 router/resolver/structured/bm25/vector/reranker를,
+-- hybrid 분기는 거기에 embedding/fusion을 더해 보고한다. 컬럼을 고정하면
+-- "시도하지 않은 leg"에 0.0을 써야 하고, 그것은 "0ms 걸렸다"와 다른 주장이다.
+-- JSON에서는 키가 없으면 없고, 없는 키를 0으로 읽을 수 없다.
+--
+-- 총계(total)는 이 dict에서 **빼고** 저장한다. 총계는 이미 `latency_ms`에 있고,
+-- 같은 측정의 사본이 둘이면 어느 쪽이 틀렸는지 말할 수 없다. 미설명 잔차는
+-- `latency_ms - sum(legs)`로 계산한다.
+--
+-- 신규 컬럼만 추가한다. IF NOT EXISTS라 재실행해도 안전하고, 기존 행은 NULL로
+-- 남아 "분해가 없는 행"으로 명확히 구분된다(0으로 채우지 않는다).
+--
+-- 적용 순서 주의: 이 컬럼을 쓰는 코드보다 이 마이그레이션이 **먼저** 적용돼야
+-- 한다. 순서가 뒤집히면 INSERT가 미지의 컬럼을 지목해 실패하고, 원장은 조용히
+-- 멈춘다. recorder는 그 창에서 breakdown 없이 재시도하고
+-- `kbo_rag_query_log_dropped_total{reason="latency_breakdown_unsupported"}`로
+-- 창을 드러내지만, 그 신호가 보이는 것과 순서를 지키는 것은 다르다.
+
+ALTER TABLE rag_query_events ADD COLUMN IF NOT EXISTS latency_breakdown JSON;

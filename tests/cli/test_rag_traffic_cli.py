@@ -20,7 +20,7 @@ from src.models.rag_query_event import (
     RAG_QUERY_OUTCOME_UNKNOWN,
     RagQueryEvent,
 )
-from src.cli.rag.traffic import main, wilson_interval
+from src.cli.rag.traffic import collect_traffic, main, summarise_latency, wilson_interval
 
 
 @pytest.fixture
@@ -248,3 +248,175 @@ def test_large_unambiguous_sample_keeps_wilson_ci_within_one_band(
     assert report["confidence_intervals"]["prose_share_of_classified"]["high"] <= 0.15
     assert report["confidence_intervals"]["prose_ci_crosses_verdict_band"] is False
     assert report["unknown_sensitivity"]["verdict_changes"] is False
+
+
+# --- latency attribution ----------------------------------------------------
+#
+# `latency_ms` says how long retrieval took. These contracts pin that the report
+# answers *which leg* dominated, that an unmeasured remainder is reported rather
+# than distributed, and that a leg measured on only some rows keeps its own
+# denominator.
+
+
+def _seed_latency(factory: sessionmaker[Session], rows: list[tuple[float | None, object]]) -> None:
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with factory() as session:
+        for index, (latency_ms, breakdown) in enumerate(rows):
+            session.add(
+                RagQueryEvent(
+                    created_at=now,
+                    query_hash=f"latency-{index}",
+                    query_chars=10,
+                    route="DOCUMENT",
+                    outcome=RAG_QUERY_OUTCOME_DOCUMENT_PROSE,
+                    result_count=1,
+                    latency_ms=latency_ms,
+                    latency_breakdown=breakdown,
+                )
+            )
+        session.commit()
+
+
+def test_nothing_timed_is_none_not_zero() -> None:
+    """No timed rows is ``None``; a fabricated 0.0 would claim sub-millisecond work."""
+    assert summarise_latency([]) is None
+    assert summarise_latency([(None, None), (None, {})]) is None
+
+
+def test_a_total_without_legs_reports_no_dominant_leg() -> None:
+    summary = summarise_latency([(12.5, None), (7.5, {})])
+    assert summary is not None
+    assert summary.total == {"p50": 7.5, "p95": 12.5, "max": 12.5}
+    assert summary.legs == {}
+    assert summary.dominant_leg is None
+    assert summary.residual is None
+    assert summary.with_breakdown == 0
+
+
+def test_the_dominant_leg_is_the_one_that_consumed_the_most_milliseconds() -> None:
+    summary = summarise_latency([(1000.0, {"embedding": 800.0, "vector": 100.0})])
+    assert summary is not None
+    assert summary.dominant_leg == "embedding"
+    assert summary.total == {"p50": 1000.0, "p95": 1000.0, "max": 1000.0}
+    # Ordering is by absolute time, which is how "what dominated 131 seconds" is
+    # asked; a share-of-its-own-row ordering would rank a small leg first when
+    # its rows happened to be fast.
+    assert list(summary.legs) == ["embedding", "vector"]
+    assert summary.legs["embedding"]["share_of_row_total"] == 0.8
+    assert summary.residual == {"p50": 100.0, "p95": 100.0, "max": 100.0}
+
+
+def test_a_leg_measured_on_fewer_rows_keeps_its_own_denominator() -> None:
+    """A hybrid-only leg must not be diluted by the structured answers beside it."""
+    summary = summarise_latency(
+        [
+            (1000.0, {"embedding": 800.0, "fusion": 100.0}),
+            (100.0, {"embedding": 50.0}),
+            (20.0, None),
+        ]
+    )
+    assert summary is not None
+    assert summary.with_breakdown == 2
+    assert summary.legs["embedding"]["n"] == 2
+    assert summary.legs["fusion"]["n"] == 1
+    # The share is measured against the rows that reported the leg: the mean of
+    # 800 and 50 over the mean of their own totals (1000 and 100), not over the
+    # window's largest total. Dividing by 1000 would report 0.425 for the same
+    # 850ms of embedding work.
+    assert summary.legs["embedding"]["share_of_row_total"] == 0.7727
+    assert summary.legs["fusion"]["share_of_row_total"] == 0.1
+    assert summary.residual is not None
+    # 1000-(800+100)=100 and 100-50=50; the row without a breakdown is not one.
+    assert summary.residual["max"] == 100.0
+
+
+def test_stored_values_that_are_not_numbers_are_ignored() -> None:
+    """A corrupted or hand-edited JSON cell must not become a fabricated 0.0ms."""
+    summary = summarise_latency(
+        [
+            (
+                10.0,
+                {
+                    "embedding": "8",
+                    "fusion": 5.0,
+                    "vector": True,
+                    "bm25": None,
+                    "reranker": float("nan"),
+                    "router": float("inf"),
+                },
+            )
+        ]
+    )
+    assert summary is not None
+    assert set(summary.legs) == {"fusion"}
+    assert summary.residual == {"p50": 5.0, "p95": 5.0, "max": 5.0}
+
+
+def test_a_non_mapping_breakdown_is_not_an_error() -> None:
+    summary = summarise_latency([(10.0, "[1, 2]")])
+    assert summary is not None
+    assert summary.legs == {}
+    assert summary.with_breakdown == 0
+
+
+def test_the_json_report_exposes_where_the_time_went(
+    patch_session: sessionmaker[Session], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _seed_latency(
+        patch_session,
+        [
+            (1000.0, {"embedding": 800.0, "vector": 100.0}),
+            (2000.0, {"embedding": 1500.0, "fusion": 300.0}),
+            (50.0, None),
+        ],
+    )
+    assert main(["--json", "--min-events", "1"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    latency = report["latency"]
+
+    assert latency["samples"] == 3
+    assert latency["with_breakdown"] == 2
+    assert latency["dominant_leg"] == "embedding"
+    assert latency["total_ms"] == {"p50": 1000.0, "p95": 2000.0, "max": 2000.0}
+    assert latency["legs"]["embedding"]["n"] == 2
+    assert latency["legs"]["embedding"]["mean"] == 1150.0
+    # 1150ms of embedding work over the mean of the two rows that reported it
+    # (1000ms and 2000ms), not over the window's largest total.
+    assert latency["legs"]["embedding"]["share_of_row_total"] == 0.7667
+    assert latency["legs"]["fusion"]["n"] == 1
+    # 1000-900 and 2000-1800; the row without a breakdown contributes nothing.
+    assert latency["residual_ms"] == {"p50": 100.0, "p95": 200.0, "max": 200.0}
+
+
+def test_the_text_report_names_the_dominant_leg_and_its_remainder(
+    patch_session: sessionmaker[Session], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _seed_latency(patch_session, [(1000.0, {"embedding": 800.0, "vector": 100.0})])
+    assert main(["--min-events", "1"]) == 0
+    text = capsys.readouterr().out
+    assert "latency_total_ms: p50=1000.0 p95=1000.0 max=1000.0 (n=1)" in text
+    assert "latency_dominant_leg: embedding" in text
+    assert "embedding: mean=800.0ms" in text
+    assert "latency_residual_ms" in text
+    assert "time no leg accounts for" in text
+
+
+def test_rows_without_a_breakdown_say_the_total_cannot_be_attributed(
+    patch_session: sessionmaker[Session], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Before migration 072 the ledger has totals only; the report must say so."""
+    _seed_latency(patch_session, [(131099.0, None)])
+    assert main(["--min-events", "1"]) == 0
+    text = capsys.readouterr().out
+    assert "latency_total_ms: p50=131099.0" in text
+    assert "the total cannot be attributed to a leg" in text
+    assert "latency_dominant_leg" not in text
+
+
+def test_collect_traffic_reads_the_leg_vector_from_the_same_window(patch_session: sessionmaker[Session]) -> None:
+    _seed_latency(patch_session, [(100.0, {"embedding": 60.0})])
+    with patch_session() as session:
+        report = collect_traffic(session, days=7, min_events=1)
+    assert report.latency is not None
+    assert report.latency.dominant_leg == "embedding"
+    assert report.latency.with_breakdown == 1

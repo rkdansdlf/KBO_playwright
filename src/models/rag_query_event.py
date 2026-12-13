@@ -10,13 +10,29 @@ The classification is deliberately about *what was served*, not about what the
 user intended. A table row arriving through semantic search is evidence that
 SQL could have served it; it is not proof that the user wanted that row. The
 read-only consumer prints that limitation alongside the numbers.
+
+``latency_ms`` is a single number: it says *how long* retrieval took and nothing
+about *where* the time went. A 131-second row and a 76-millisecond row are both
+just "slow" without the legs, and attributing the delay would be guesswork.
+``latency_breakdown`` therefore stores the leg vector the retriever itself
+reported (router, resolver, bm25, embedding, vector, fusion, ...) as JSON.
+JSON rather than one column per leg because the two retrieval branches do not
+measure the same legs -- a fixed column set would have to write 0.0 for a leg
+that was never attempted, and "not attempted" is not "took no time". Absent
+keys are absent, which is the honest representation. Values are stored exactly
+as the retriever reported them: the structured branch reports ``0.0`` for
+``bm25``/``vector``/``reranker`` because it did not run them, and the ledger
+keeps that claim as reported instead of re-interpreting it. The total is
+deliberately *not* copied into the breakdown: it already lives in
+``latency_ms``, and two copies of one measurement can disagree without saying
+which is wrong. The unaccounted remainder is ``latency_ms - sum(legs)``.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Double, Index, Integer, String, false, func, text
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Double, Index, Integer, String, false, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -67,6 +83,10 @@ class RagQueryEvent(Base):
     structured_candidates: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     fallback_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     latency_ms: Mapped[float | None] = mapped_column(Double, nullable=True)
+    # Leg vector for ``latency_ms``; NULL for rows written before the column
+    # existed, and for legacy rows whose schema never received it (see
+    # ``RagQueryEventRecorder.record``). Never stores query text.
+    latency_breakdown: Mapped[dict[str, float] | None] = mapped_column(JSON, nullable=True)
     # Version stamp: a hundred events are only one population if the system
     # that produced them did not change while they were collected. Nullable so
     # rows written before this contract existed remain readable and visibly

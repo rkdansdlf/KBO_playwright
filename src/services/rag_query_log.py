@@ -13,6 +13,12 @@ whitespace-normalised question and a character count are enough to count
 distinct questions and to spot a repeating caller without leaving short,
 predictable queries vulnerable to offline dictionary reversal. Classifications
 are about *what was served*, never about what the user meant.
+
+The row also carries the retriever's own leg vector (``latency_breakdown``), so
+a slow answer can be attributed to a leg instead of guessed at. When the column
+is not in the database yet, the write degrades to the previous fidelity rather
+than failing: an improvement that silences the measurement is worse than the
+measurement it improves.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import math
 import os
 import secrets
 import time
@@ -79,6 +86,25 @@ _SAMPLE_STEPS = 10_000
 #: Prevents unsalted SHA-256 digests from ever being emitted while preserving
 #: within-process distinct-query counting. Production/staging require an explicit key.
 _EPHEMERAL_HMAC_KEY = secrets.token_bytes(32)
+
+#: Column holding the leg vector. Named once so the degraded retry and the
+#: missing-column detector cannot drift apart.
+_LATENCY_BREAKDOWN_COLUMN = "latency_breakdown"
+#: Marker phrases for "this database does not have that column yet". psycopg says
+#: ``column ... does not exist`` on INSERT and SELECT alike, while pysqlite splits
+#: the two: INSERT says ``has no column named`` and SELECT says ``no such column``.
+#: All three are listed because a test that only covers SELECT would pass while
+#: the INSERT path -- the one that actually runs -- silently failed to match.
+_MISSING_COLUMN_MARKERS = (
+    "undefinedcolumn",
+    "undefined column",
+    "does not exist",
+    "no column named",
+    "no such column",
+)
+#: The total already lives in ``latency_ms``. A second copy inside the leg vector
+#: would let the two disagree without saying which one is wrong.
+_TOTAL_LEG_KEY = "total"
 
 
 class SessionFactory(Protocol):
@@ -146,6 +172,49 @@ def hash_query(query: str, *, key: str | bytes | None = None) -> str:
     normalised = " ".join(query.split())
     secret = _resolve_hmac_key(key)
     return hmac.new(secret, normalised.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _latency_breakdown(legs: Mapping[str, object] | None) -> dict[str, float] | None:
+    """Normalise the retriever's leg vector into a JSON-safe ``{leg: milliseconds}``.
+
+    Keys are kept as reported rather than checked against a list: the two
+    retrieval branches already report different legs, and a leg added later
+    should be measured without a schema change first.
+
+    Values that are not finite numbers are **dropped**, not coerced.
+    ``float("nan")`` is not valid JSON and would fail the entire INSERT, which
+    would let a diagnostic detail destroy the observation it was meant to
+    explain. Booleans are excluded explicitly because ``isinstance(True, int)``
+    would otherwise record ``1.0`` for a flag.
+
+    An empty result is ``None``: "no legs were reported" and "every leg took
+    zero milliseconds" are different claims, and only the first is true here.
+    """
+    if not isinstance(legs, Mapping):
+        return None
+    breakdown: dict[str, float] = {}
+    for key, value in legs.items():
+        if not isinstance(key, str) or not key or key == _TOTAL_LEG_KEY:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        number = float(value)
+        if not math.isfinite(number):
+            continue
+        breakdown[key] = number
+    return breakdown or None
+
+
+def _is_missing_column(exc: BaseException, column: str) -> bool:
+    """Whether ``exc`` says the database does not have ``column`` yet.
+
+    Both dialects are matched because this code runs against PostgreSQL in
+    production and SQLite in tests. Only a message that names the column *and*
+    a missing-column phrase qualifies, so a connection failure or a constraint
+    violation is never retried as if it were a schema problem.
+    """
+    message = str(exc).lower()
+    return column in message and any(marker in message for marker in _MISSING_COLUMN_MARKERS)
 
 
 def _source_table_of(result: object) -> str | None:
@@ -283,12 +352,58 @@ class RagQueryEventRecorder:
         """Whether this event will be written; kept for the recorder's callers."""
         return self._skip_reason() is None
 
+    def _row_values(
+        self,
+        query: str,
+        draft: QueryEventDraft,
+        *,
+        latency_ms: float | None,
+        latency_breakdown: Mapping[str, object] | None,
+        recorded_at: datetime | None,
+    ) -> dict[str, object]:
+        """Build the insert payload, including the measurement stamp.
+
+        Deliberately not wrapped in try/except: both ``hash_query`` (which can
+        refuse an unconfigured production key) and ``measurement_stamp`` (which
+        imports the owning modules) are allowed to fail, and ``record`` counts
+        that as a failed write rather than writing an unstamped or unhashed row.
+        """
+        values: dict[str, object] = {
+            # Naive UTC, matching the rest of the operational ledger.
+            "created_at": recorded_at or datetime.now(UTC).replace(tzinfo=None),
+            "query_hash": hash_query(query),
+            "query_chars": len(query),
+            "route": draft.route,
+            "intent": draft.intent,
+            "outcome": draft.outcome,
+            "source_table": draft.source_table,
+            "result_count": draft.result_count,
+            "structured_candidates": draft.structured_candidates,
+            "fallback_used": draft.fallback_used,
+            "latency_ms": latency_ms,
+            _LATENCY_BREAKDOWN_COLUMN: _latency_breakdown(latency_breakdown),
+        }
+        values.update(measurement_stamp())
+        return values
+
+    def _insert(self, values: Mapping[str, object]) -> None:
+        """Insert one row naming exactly the given columns.
+
+        A core insert rather than ``session.add`` so the degraded retry can
+        *omit* a column instead of writing NULL into it: naming a column the
+        database does not have is the failure that path exists to survive.
+        """
+        with self._session_factory() as session:
+            session.execute(RagQueryEvent.__table__.insert().values(**dict(values)))
+            session.commit()
+
     def record(
         self,
         query: str,
         draft: QueryEventDraft,
         *,
         latency_ms: float | None = None,
+        latency_breakdown: Mapping[str, object] | None = None,
         recorded_at: datetime | None = None,
     ) -> bool:
         """Write one row, returning whether it was persisted. Never raises."""
@@ -296,29 +411,39 @@ class RagQueryEventRecorder:
         if skip_reason is not None:
             record_rag_query_log_drop(skip_reason)
             return False
-        # Naive UTC, matching the rest of the operational ledger.
-        moment = recorded_at or datetime.now(UTC).replace(tzinfo=None)
         started = time.perf_counter()
         try:
-            stamp = measurement_stamp()
-            with self._session_factory() as session:
-                session.add(
-                    RagQueryEvent(
-                        created_at=moment,
-                        query_hash=hash_query(query),
-                        query_chars=len(query),
-                        route=draft.route,
-                        intent=draft.intent,
-                        outcome=draft.outcome,
-                        source_table=draft.source_table,
-                        result_count=draft.result_count,
-                        structured_candidates=draft.structured_candidates,
-                        fallback_used=draft.fallback_used,
-                        latency_ms=latency_ms,
-                        **stamp,
-                    ),
+            values = self._row_values(
+                query,
+                draft,
+                latency_ms=latency_ms,
+                latency_breakdown=latency_breakdown,
+                recorded_at=recorded_at,
+            )
+            try:
+                self._insert(values)
+            except AUDIT_EXCEPTIONS as exc:
+                if _LATENCY_BREAKDOWN_COLUMN not in values or not _is_missing_column(exc, _LATENCY_BREAKDOWN_COLUMN):
+                    raise
+                # The column arrives with migration 072. Until it is applied, the
+                # ledger must keep recording at its previous fidelity instead of
+                # going dark -- a measurement improvement that silences the
+                # measurement is a regression. The degraded write is counted
+                # outside the row because a NULL breakdown alone is
+                # indistinguishable from a row written before the column existed.
+                #
+                # The pivot is *naming the column*, not *having legs for this
+                # row*: the payload names it even when the value is NULL, and an
+                # INSERT that mentions a column the table lacks fails whether or
+                # not the value is NULL. Keying the retry on a non-NULL value
+                # would have left every structured-branch row (which reports no
+                # embedding/fusion legs) lost during the same window.
+                record_rag_query_log_drop("latency_breakdown_unsupported")
+                logger.warning(
+                    "L3 query ledger has no %s column; recording without the latency legs",
+                    _LATENCY_BREAKDOWN_COLUMN,
                 )
-                session.commit()
+                self._insert({key: value for key, value in values.items() if key != _LATENCY_BREAKDOWN_COLUMN})
         except AUDIT_EXCEPTIONS:
             record_rag_query_log_failure()
             logger.exception("RAG query-event audit write failed; the answer is preserved")
@@ -348,6 +473,11 @@ def record_query_request(
         intent_obj = getattr(plan, "intent", None)
         intent = getattr(intent_obj, "value", None) if intent_obj is not None else None
         latency = retrieval.get("latency_ms")
+        # The leg vector is read from the same mapping the report already shows
+        # to the caller, so the ledger and the API response cannot disagree
+        # about where the time went. `total` is excluded there and stays in
+        # `latency_ms`; the two are never two copies of one number.
+        breakdown = _latency_breakdown(latency if isinstance(latency, Mapping) else None)
         if isinstance(latency, Mapping):
             latency = latency.get("total")
         draft = classify_query_event(
@@ -361,6 +491,7 @@ def record_query_request(
             query,
             draft,
             latency_ms=float(latency) if isinstance(latency, (int, float)) else None,
+            latency_breakdown=breakdown,
         )
     except AUDIT_EXCEPTIONS:
         record_rag_query_log_failure()
