@@ -598,6 +598,27 @@ def test_prepare_staging_chunks_uses_populated_vector_filter() -> None:
     assert "embedding_vector IS NULL" in str(session.execute.call_args.args[0])
 
 
+def test_prepare_chunks_dedupes_by_source_identity() -> None:
+    """Duplicate source rows must not emit the same chunk identity twice.
+
+    ``player_season_batting`` can hold two rows for one
+    ``(player, season, league)`` when ``team_code`` is NULL on both, and the
+    generated ``source_row_id`` then collides. Writing both chunks hits the
+    unique index mid-build and aborts the run, so preparation keeps the
+    first chunk per identity.
+    """
+    session = MagicMock()
+
+    def fake_chunks(_session, _season, _limit):
+        yield {"source_table": "player_season_batting", "source_row_id": "1_2024_NA_REGULAR", "content": "first"}
+        yield {"source_table": "player_season_batting", "source_row_id": "1_2024_NA_REGULAR", "content": "second"}
+        yield {"source_table": "player_season_batting", "source_row_id": "2_2024_LG_REGULAR", "content": "other"}
+
+    prepared = build_rag_index._prepare_source_chunks("batting", fake_chunks, session, None, None)
+
+    assert [c["content"] for c in prepared] == ["first", "other"]
+
+
 def test_rankings_iterator_orders_ties_deterministically() -> None:
     """Include stable tie-break columns in ranking source queries."""
     query = MagicMock()

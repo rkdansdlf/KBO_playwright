@@ -2924,9 +2924,33 @@ def _prepare_source_chunks(
     if source_name in {"markdown_docs", "kbo_definitions", "kbo_regulations", "staging_rag_chunks"}:
         return chunk_iter
 
-    chunks = list(chunk_iter)
+    chunks = _dedupe_chunks(list(chunk_iter))
     source_session.close()
     return iter(chunks)
+
+
+def _dedupe_chunks(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop later chunks sharing a ``(source_table, source_row_id)`` identity.
+
+    Source tables can hold two rows for one identity when a key column is
+    NULL on both (``team_code`` on season batting rows is the observed
+    case); emitting both chunks aborts the build on the unique index.
+    The first emission wins, matching the order generators already use.
+    """
+    seen: set[tuple[Any, Any]] = set()
+    unique: list[dict[str, Any]] = []
+    dropped = 0
+    for chunk in chunks:
+        identity = (chunk.get("source_table"), chunk.get("source_row_id"))
+        if identity[0] is not None and identity[1] is not None:
+            if identity in seen:
+                dropped += 1
+                continue
+            seen.add(identity)
+        unique.append(chunk)
+    if dropped:
+        logger.warning("duplicate chunk identities dropped during preparation: %s", dropped)
+    return unique
 
 
 class RagIndexUnavailableError(RuntimeError):
