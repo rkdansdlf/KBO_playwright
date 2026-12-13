@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlunparse
 
 from src.db.url_sanitizer import sanitize_database_url
 
@@ -493,6 +493,7 @@ def run_migrations(config: StagingConfig) -> StageResult:
                 ],
                 config=config,
                 recorded_commands=cmds,
+                env_overrides={"DATABASE_URL": config.main_sqlalchemy_dsn},
             )
         )
 
@@ -764,7 +765,7 @@ def run_service_contracts(config: StagingConfig) -> StageResult:
     for name, url in checks:
         try:
             status, payload = fetch_json(url)
-        except Exception as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
             logger.warning("service-contract probe failed: %s (%s): %s", name, url, exc)
             return StageResult("service-contracts", "FAIL", f"{name} request failed: {exc}", cmds)
         if status != 200:
@@ -779,37 +780,55 @@ def run_service_contracts(config: StagingConfig) -> StageResult:
     return StageResult("service-contracts", "PASS", "Backend, AI, Frontend health and contract checks passed", cmds)
 
 
+def _admin_dsn_for_target(target_dsn: str, fallback_admin_dsn: str) -> str:
+    if not target_dsn:
+        return fallback_admin_dsn
+    parsed_target = urlparse(target_dsn)
+    parsed_fallback = urlparse(fallback_admin_dsn)
+    if (parsed_target.hostname, parsed_target.port) != (parsed_fallback.hostname, parsed_fallback.port):
+        return urlunparse(parsed_target._replace(path="/postgres", query="", fragment=""))
+    return fallback_admin_dsn
+
+
 def _cleanup_restore_dbs(config: StagingConfig, cmds: list[str]) -> None:
     if not config.restore_admin_dsn:
         return
-    for db_name in (RESTORE_MAIN_DB_NAME, RESTORE_RAG_DB_NAME):
-        _run_psql(
-            config.restore_admin_dsn,
-            f"DROP DATABASE IF EXISTS {db_name};",
-            config=config,
-            recorded_commands=cmds,
-        )
+    main_admin = _admin_dsn_for_target(config.restore_main_dsn, config.restore_admin_dsn)
+    rag_admin = _admin_dsn_for_target(config.restore_rag_dsn, config.restore_admin_dsn)
+    _run_psql(
+        main_admin,
+        f"DROP DATABASE IF EXISTS {RESTORE_MAIN_DB_NAME};",
+        config=config,
+        recorded_commands=cmds,
+    )
+    _run_psql(
+        rag_admin,
+        f"DROP DATABASE IF EXISTS {RESTORE_RAG_DB_NAME};",
+        config=config,
+        recorded_commands=cmds,
+    )
 
 
 def _prepare_restore_dbs(config: StagingConfig, cmds: list[str]) -> list[subprocess.CompletedProcess[str]]:
+    main_admin = _admin_dsn_for_target(config.restore_main_dsn, config.restore_admin_dsn)
+    rag_admin = _admin_dsn_for_target(config.restore_rag_dsn, config.restore_admin_dsn)
     return [
         _run_psql(
-            config.restore_admin_dsn,
+            main_admin,
             f"DROP DATABASE IF EXISTS {RESTORE_MAIN_DB_NAME};",
             config=config,
             recorded_commands=cmds,
         ),
         _run_psql(
-            config.restore_admin_dsn,
+            rag_admin,
             f"DROP DATABASE IF EXISTS {RESTORE_RAG_DB_NAME};",
             config=config,
             recorded_commands=cmds,
         ),
+        _run_psql(main_admin, f"CREATE DATABASE {RESTORE_MAIN_DB_NAME};", config=config, recorded_commands=cmds),
+        _run_psql(rag_admin, f"CREATE DATABASE {RESTORE_RAG_DB_NAME};", config=config, recorded_commands=cmds),
         _run_psql(
-            config.restore_admin_dsn, f"CREATE DATABASE {RESTORE_MAIN_DB_NAME};", config=config, recorded_commands=cmds
-        ),
-        _run_psql(
-            config.restore_admin_dsn, f"CREATE DATABASE {RESTORE_RAG_DB_NAME};", config=config, recorded_commands=cmds
+            config.restore_main_dsn, "CREATE EXTENSION IF NOT EXISTS vector;", config=config, recorded_commands=cmds
         ),
         _run_psql(
             config.restore_rag_dsn, "CREATE EXTENSION IF NOT EXISTS vector;", config=config, recorded_commands=cmds
@@ -843,7 +862,13 @@ def _check_restore_prerequisites(
 def _execute_restore_and_diff(config: StagingConfig, main_dump: Path, rag_dump: Path, cmds: list[str]) -> StageResult:
     prep_procs = _prepare_restore_dbs(config, cmds)
     if any(p.returncode != 0 for p in prep_procs):
-        return StageResult("restore-drill", "FAIL", "Failed creating isolated restore verify databases", cmds)
+        return StageResult(
+            "restore-drill",
+            "FAIL",
+            "Failed creating isolated restore verify databases",
+            cmds,
+            {"stderr": [p.stderr.strip() for p in prep_procs if p.returncode != 0 and p.stderr]},
+        )
 
     rmain = _run_cmd(
         [
@@ -870,7 +895,18 @@ def _execute_restore_and_diff(config: StagingConfig, main_dump: Path, rag_dump: 
         recorded_commands=cmds,
     )
     if rmain.returncode != 0 or rrag.returncode != 0:
-        return StageResult("restore-drill", "FAIL", "pg_restore failed on isolated verify DB", cmds)
+        return StageResult(
+            "restore-drill",
+            "FAIL",
+            "pg_restore failed on isolated verify DB",
+            cmds,
+            {
+                "main_rc": rmain.returncode,
+                "rag_rc": rrag.returncode,
+                "main_stderr": rmain.stderr.strip(),
+                "rag_stderr": rrag.stderr.strip(),
+            },
+        )
 
     m_after = _run_psql(
         config.restore_main_dsn, MAIN_MANIFEST_SQL, config=config, recorded_commands=cmds, tuples_only=True

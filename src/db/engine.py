@@ -19,6 +19,7 @@ from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from src.config.env_loader import load_project_env
 from src.db.sqlite_integrity import is_sqlite_corruption_error
@@ -412,10 +413,14 @@ DB_PROBE_ENGINE_CACHE_SIZE = 16
 
 @lru_cache(maxsize=DB_PROBE_ENGINE_CACHE_SIZE)
 def _probe_engine(url: str, timeout_seconds: int) -> SQLAlchemyEngine:
-    """Build and cache a one-connection engine with a short connect timeout."""
+    """Build and cache a probe engine with a short connect timeout."""
     if _is_sqlite(url):
-        # SQLite answers immediately and rejects ``connect_timeout``.
-        return create_engine(url, pool_pre_ping=True)
+        # SQLite answers immediately and rejects ``connect_timeout``. A null pool
+        # is deliberate: the engine stays cached, but a ``SELECT 1`` leaves no
+        # connection -- and therefore no file handle -- behind. A pooled engine
+        # kept the handle alive for the process lifetime, which made Windows tear
+        # down of the per-invocation test database fail with ``WinError 32``.
+        return create_engine(url, poolclass=NullPool, pool_pre_ping=True)
     parsed = make_url(url)
     query = {**dict(parsed.query), "connect_timeout": str(timeout_seconds)}
     return create_engine(parsed.set(query=query), pool_pre_ping=True, pool_size=1, max_overflow=0)

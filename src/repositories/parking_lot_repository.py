@@ -192,6 +192,12 @@ class ParkingFeeKindRepository:
             return existing
         new_record = ParkingFeeKind(**data)
         self.session.add(new_record)
+        # Flush now, as ``ParkingLotRepository.save`` does. ``SessionLocal`` runs
+        # with ``autoflush=False``, so without this the ``select`` above cannot
+        # see a still-pending row: a second save of the same kind in one
+        # transaction inserted a duplicate and the commit died on
+        # ``uq_parking_fee_kind`` (the LG parking save, nightly from 2026-12-05).
+        self.session.flush()
         return new_record
 
     def get_by_lot(self, parking_lot_id: int) -> list[ParkingFeeKind]:

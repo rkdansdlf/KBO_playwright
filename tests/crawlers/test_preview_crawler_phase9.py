@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 from src.crawlers.preview_crawler import PreviewCrawler
+from src.utils.compliance import ComplianceDecision, ComplianceResult
 
 
 class TestCoerceApiPayload:
@@ -44,7 +45,10 @@ def test_crawl_preview_stops_before_playwright_when_kbo_api_is_blocked() -> None
     crawler = PreviewCrawler()
 
     with (
-        patch("src.crawlers.preview_crawler.compliance.is_allowed", new=AsyncMock(return_value=False)),
+        patch(
+            "src.crawlers.preview_crawler.compliance.check_url",
+            new=AsyncMock(return_value=ComplianceResult(ComplianceDecision.ROBOTS_BLOCKED)),
+        ),
         patch("src.crawlers.preview_crawler.AsyncPlaywrightPool") as pool,
     ):
         result = asyncio.run(crawler.crawl_preview_for_date("20260822"))

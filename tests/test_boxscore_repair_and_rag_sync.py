@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 
 from src.models.base import Base
 from src.models.crawl_dead_letter import CrawlDeadLetter, DlqStatus
-from src.models.game import Game, GameBattingStat, GamePitchingStat
+from src.models.game import Game, GameBattingStat, GameInningScore, GamePitchingStat
 from src.models.rag_chunk import RagChunk
 from src.repositories.rag_chunk_repository import RagChunkRepository
 from src.services.boxscore_repair_service import (
@@ -77,6 +77,159 @@ class TestBoxscoreRepairCandidateDiscovery:
         assert len(candidates) >= 1
         assert any(c.game_id == "20260505SSLG0" for c in candidates)
         assert candidates[0].source == "integrity_checker"
+
+    def test_discover_pitching_outs_only_discrepancy(self, sqlite_test_db: Session) -> None:
+        game_id = "20260505SSLG1"
+        sqlite_test_db.add(
+            Game(
+                game_id=game_id,
+                game_date=date(2026, 5, 5),
+                home_team="LG",
+                away_team="SS",
+                home_score=3,
+                away_score=2,
+                game_status="COMPLETED",
+                is_primary=True,
+            ),
+        )
+        sqlite_test_db.add_all(
+            [
+                GameBattingStat(game_id=game_id, team_side="away", player_name="원정 타자", appearance_seq=1, runs=2),
+                GameBattingStat(game_id=game_id, team_side="home", player_name="홈 타자", appearance_seq=1, runs=3),
+                GamePitchingStat(
+                    game_id=game_id,
+                    team_side="away",
+                    player_name="원정 투수",
+                    appearance_seq=1,
+                    innings_outs=22,
+                    runs_allowed=3,
+                ),
+                GamePitchingStat(
+                    game_id=game_id,
+                    team_side="home",
+                    player_name="홈 투수",
+                    appearance_seq=1,
+                    innings_outs=27,
+                    runs_allowed=2,
+                ),
+                GameInningScore(game_id=game_id, team_side="away", inning=9, runs=2),
+                GameInningScore(game_id=game_id, team_side="home", inning=8, runs=3),
+            ],
+        )
+        sqlite_test_db.commit()
+
+        candidates = discover_candidates_from_integrity(sqlite_test_db)
+
+        assert [candidate.game_id for candidate in candidates] == [game_id]
+        assert any("아웃카운트 비정상" in reason for reason in candidates[0].reasons)
+
+    @pytest.mark.parametrize(
+        ("game_id", "away_runs_allowed", "home_inning_runs", "expected_reason"),
+        [
+            ("20260505SSLG2", 2, 3, "투수 실점 합계"),
+            ("20260505SSLG3", 3, 2, "이닝스코어 합계"),
+        ],
+    )
+    def test_discover_pitching_and_inning_discrepancies_without_batting_mismatch(
+        self,
+        sqlite_test_db: Session,
+        game_id: str,
+        away_runs_allowed: int,
+        home_inning_runs: int,
+        expected_reason: str,
+    ) -> None:
+        sqlite_test_db.add(
+            Game(
+                game_id=game_id,
+                game_date=date(2026, 5, 5),
+                home_team="LG",
+                away_team="SS",
+                home_score=3,
+                away_score=2,
+                game_status="COMPLETED",
+                is_primary=True,
+            ),
+        )
+        sqlite_test_db.add_all(
+            [
+                GameBattingStat(game_id=game_id, team_side="away", player_name="원정 타자", appearance_seq=1, runs=2),
+                GameBattingStat(game_id=game_id, team_side="home", player_name="홈 타자", appearance_seq=1, runs=3),
+                GamePitchingStat(
+                    game_id=game_id,
+                    team_side="away",
+                    player_name="원정 투수",
+                    appearance_seq=1,
+                    innings_outs=27,
+                    runs_allowed=away_runs_allowed,
+                ),
+                GamePitchingStat(
+                    game_id=game_id,
+                    team_side="home",
+                    player_name="홈 투수",
+                    appearance_seq=1,
+                    innings_outs=27,
+                    runs_allowed=2,
+                ),
+                GameInningScore(game_id=game_id, team_side="away", inning=9, runs=2),
+                GameInningScore(game_id=game_id, team_side="home", inning=8, runs=home_inning_runs),
+            ],
+        )
+        sqlite_test_db.commit()
+
+        candidates = discover_candidates_from_integrity(sqlite_test_db)
+
+        assert [candidate.game_id for candidate in candidates] == [game_id]
+        assert any(expected_reason in reason for reason in candidates[0].reasons)
+
+    @pytest.mark.parametrize("short_side", ["away", "home"])
+    def test_discover_pitching_outs_below_official_minimum(
+        self,
+        sqlite_test_db: Session,
+        short_side: str,
+    ) -> None:
+        game_id = f"20260505SSLG{short_side[0]}"
+        sqlite_test_db.add(
+            Game(
+                game_id=game_id,
+                game_date=date(2026, 5, 5),
+                home_team="LG",
+                away_team="SS",
+                home_score=2,
+                away_score=2,
+                game_status="DRAW",
+                is_primary=True,
+            ),
+        )
+        sqlite_test_db.add_all(
+            [
+                GameBattingStat(game_id=game_id, team_side="away", player_name="원정 타자", appearance_seq=1, runs=2),
+                GameBattingStat(game_id=game_id, team_side="home", player_name="홈 타자", appearance_seq=1, runs=2),
+                GamePitchingStat(
+                    game_id=game_id,
+                    team_side="away",
+                    player_name="원정 투수",
+                    appearance_seq=1,
+                    innings_outs=14 if short_side == "away" else 27,
+                    runs_allowed=2,
+                ),
+                GamePitchingStat(
+                    game_id=game_id,
+                    team_side="home",
+                    player_name="홈 투수",
+                    appearance_seq=1,
+                    innings_outs=14 if short_side == "home" else 27,
+                    runs_allowed=2,
+                ),
+                GameInningScore(game_id=game_id, team_side="away", inning=9, runs=2),
+                GameInningScore(game_id=game_id, team_side="home", inning=9, runs=2),
+            ],
+        )
+        sqlite_test_db.commit()
+
+        candidates = discover_candidates_from_integrity(sqlite_test_db)
+
+        assert [candidate.game_id for candidate in candidates] == [game_id]
+        assert any("총 이닝 부족" in reason for reason in candidates[0].reasons)
 
     def test_discover_from_dlq(self, sqlite_test_db: Session) -> None:
         letter = CrawlDeadLetter(
@@ -241,6 +394,40 @@ class TestBoxscoreRepairExecution:
             # Verify DLQ entry transitioned to RESOLVED
             sqlite_test_db.refresh(letter)
             assert letter.status == DlqStatus.RESOLVED.value
+
+    @pytest.mark.asyncio
+    async def test_invalid_crawl_payload_is_not_persisted(self, sqlite_test_db: Session) -> None:
+        candidate = RepairCandidate(
+            game_id="20260505SSLG0",
+            game_date="2026-05-05",
+            source="manual",
+            reasons=["existing boxscore discrepancy"],
+        )
+        invalid_payload = {
+            "game_id": candidate.game_id,
+            "teams": {
+                "away": {"code": "SS", "score": 0},
+                "home": {"code": "LG", "score": 1},
+            },
+            "hitters": {"away": [], "home": []},
+            "pitchers": {"away": [], "home": []},
+        }
+
+        with (
+            patch(
+                "src.crawlers.game_detail_crawler.GameDetailCrawler.crawl_game", new_callable=AsyncMock
+            ) as mock_crawl,
+            patch("src.repositories.game_save.save_game_detail", return_value=True) as mock_save,
+        ):
+            mock_crawl.return_value = invalid_payload
+            report = await repair_games_async([candidate], dry_run=False, session=sqlite_test_db)
+
+        assert report.repaired == 0
+        assert report.discrepancies == 1
+        assert report.outcomes[0].status == "discrepancy_remaining"
+        assert report.outcomes[0].persisted is False
+        mock_crawl.assert_awaited_once()
+        mock_save.assert_not_called()
 
 
 class TestRagChunkMetadataSync:

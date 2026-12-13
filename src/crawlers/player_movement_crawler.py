@@ -79,6 +79,7 @@ class PlayerMovementCrawler:
         #: for. Kept apart from ``_year_failures`` because nothing was raised, and
         #: a drifted year is terminal rather than retryable.
         self._year_reads: dict[int, PlayerMovementPageRead] = {}
+        self._policy_resumable = False
 
     def get_last_failure_reason(self) -> str | None:
         """Return the latest crawl failure reason, if any."""
@@ -101,9 +102,15 @@ class PlayerMovementCrawler:
         """
         results = []
 
-        if not await compliance.is_allowed(self.base_url):
-            self._last_failure_reason = log_source_limited("player_movement", self.base_url)
+        policy = await compliance.check_url(self.base_url)
+        if not policy.allowed:
+            self._last_failure_reason = log_source_limited(
+                "player_movement",
+                self.base_url,
+                reason=policy.reason or "compliance_blocked",
+            )
             return []
+        self._policy_resumable = self._policy_resumable or policy.policy_resumable
         self._last_failure_reason = None
         self._year_failures = []
         self._year_reads = {}
@@ -172,6 +179,7 @@ class PlayerMovementCrawler:
         )
 
         with track_crawl_run(spec) as run:
+            self._policy_resumable = False
             try:
                 data = await self.crawl_years(start_year, end_year, save_snapshots=save_snapshots)
             except PLAYER_MOVEMENT_CRAWL_EXCEPTIONS as exc:
@@ -193,6 +201,9 @@ class PlayerMovementCrawler:
                 }
                 logger.info("[PLAYER_MOVEMENT] skipped: %s", self._last_failure_reason)
                 return data
+
+            if self._policy_resumable:
+                run.checkpoint = {"policy_transition": "resumable", "source_url": self.base_url}
 
             drifted_years = {
                 year for year, read in self._year_reads.items() if read.status is PlayerMovementStatus.SCHEMA_CHANGED

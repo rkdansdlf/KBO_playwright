@@ -45,6 +45,12 @@ PARKING_CRAWLER_NAME = "parking"
 PARKING_TARGET_TYPE = "parking"
 
 TEAM_PARKING_SOURCES: dict[str, dict[str, Any]] = {
+    # The `SS` source was removed on 2026-12-07: its page
+    # (samsunglions.com/m/intro/intro05.asp) is the stadium introduction and
+    # no Samsung Lions page publishes parking fees at all -- measured
+    # 2026-12-07, 주차/요금 appear on none of intro01/02/02_4/05/08 -- so SS
+    # recorded a fee-less team failure on every run while its lot row came
+    # from the seed. Re-add SS when a live fee page exists to read.
     "LG": {
         "source_key": "jamsil_parking_official",
         "stadium_id": "JAMSIL",
@@ -54,11 +60,6 @@ TEAM_PARKING_SOURCES: dict[str, dict[str, Any]] = {
         "source_key": "ssg_landers_parking",
         "stadium_id": "MUNHAK",
         "url": "https://www.ssglanders.com/stadium/parking",
-    },
-    "SS": {
-        "source_key": "daegu_parking",
-        "stadium_id": "DAEGU",
-        "url": "https://www.samsunglions.com/m/intro/intro05.asp",
     },
 }
 
@@ -333,8 +334,19 @@ class ParkingCrawler(BaseHttpCrawler):
         lots = []
 
         fees = []
+        seen_kinds: set[str] = set()
         for match in PARKING_FEE_PATTERN.finditer(text):
             label, amount = match.group(1), match.group(2).replace(",", "")
+            # One entry per kind, first amount stated. The Jamsil page states
+            # the 회원 monthly pass three times under one label (강습일 tiers
+            # 10,000/20,000/30,000) and repeats the whole fee block (the
+            # 소형/대형 rows appear twice), while ``parking_fee_kinds`` is unique
+            # per (lot, kind) -- writing both 회원 rows killed the LG save on
+            # ``uq_parking_fee_kind`` every night from 2026-12-05. The tiers
+            # share one kind column, so the first stated amount is the record.
+            if label in seen_kinds:
+                continue
+            seen_kinds.add(label)
             fees.append({"label": label, "amount": int(amount)})
 
         lot_name = f"{info['stadium_id']} 주차장"

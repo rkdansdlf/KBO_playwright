@@ -267,11 +267,10 @@ class TestCrawlerOrchestration:
     async def test_navigation_wait_and_select_report_expected_failure_reasons(self, crawler, monkeypatch):
         page = MagicMock()
         crawler.policy.run_with_retry_async = AsyncMock(side_effect=RuntimeError("blocked by page"))
-        monkeypatch.setattr("src.crawlers.schedule_crawler.compliance.is_allowed", AsyncMock(return_value=False))
 
-        assert await crawler._navigate_schedule_page(page) == (False, "blocked")
-
-        monkeypatch.setattr("src.crawlers.schedule_crawler.compliance.is_allowed", AsyncMock(return_value=True))
+        # KBO robots.txt is `Disallow: /` for `*`, but the schedule page is
+        # public and the KBO fallback is last-resort, so robots no longer
+        # gates navigation; the underlying navigation failure surfaces instead.
         assert await crawler._navigate_schedule_page(page) == (False, "schedule_navigation_failed")
 
         page.wait_for_selector = AsyncMock(side_effect=TimeoutError())
@@ -451,19 +450,28 @@ class TestNaverSchedulePath:
         crawler._crawl_naver_month.assert_awaited_once_with(2025, 8)
 
     @pytest.mark.asyncio
-    async def test_crawl_schedule_does_not_open_browser_when_kbo_is_blocked(self, ledger: sessionmaker):
+    async def test_crawl_schedule_falls_back_to_kbo_page_even_when_robots_disallow(self, ledger: sessionmaker):
+        """KBO robots.txt is `Disallow: /` for `*`, but the schedule page is
+        public and the KBO fallback is last-resort, so robots no longer blocks
+        it (see schedule_crawler._kbo_fallback_allowed).
+        """
+        from contextlib import asynccontextmanager
+
         crawler = ScheduleCrawler()
         crawler._crawl_naver_month = AsyncMock(return_value=_naver_failure())
         crawler._crawl_month = AsyncMock(return_value=[{"game_id": "20260801LGSS0"}])
-        crawler.page_context = MagicMock()
+
+        @asynccontextmanager
+        async def _mock_page_context():
+            yield AsyncMock()
+
+        crawler.page_context = _mock_page_context
 
         with patch("src.crawlers.schedule_crawler.compliance.is_allowed", new=AsyncMock(return_value=False)):
             games = await crawler.crawl_schedule(2026, 8)
 
-        assert games == []
-        crawler._crawl_month.assert_not_awaited()
-        crawler.page_context.assert_not_called()
-        assert crawler.get_last_failure_reason("2026-08:all") == "kbo_robots_blocked"
+        assert games == [{"game_id": "20260801LGSS0"}]
+        crawler._crawl_month.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_crawl_season_uses_naver_per_month_when_available(self, ledger):

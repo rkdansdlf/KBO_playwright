@@ -60,6 +60,10 @@ class TestParseParkingPage:
 def test_parking_sources_cover_seeded_jamsil_source():
     assert TEAM_PARKING_SOURCES["LG"]["source_key"] == "jamsil_parking_official"
     assert TEAM_PARKING_SOURCES["LG"]["stadium_id"] == "JAMSIL"
+    # SS's page (the Samsung stadium introduction) publishes no parking fees
+    # anywhere on the site (measured 2026-12-07), so it was removed rather
+    # than recording a fee-less failure nightly; the DAEGU seed rows remain.
+    assert "SS" not in TEAM_PARKING_SOURCES
 
 
 class TestParkingCrawlerOperations:

@@ -184,6 +184,11 @@ groups:
           and on (crawler)
           (time() - kbo_crawl_last_run_timestamp)
             < 2 * kbo_crawl_expected_interval_seconds
+          unless on (crawler)
+          (kbo_crawl_source_limited_active{
+            crawler=~"^(preview|roster_transactions|player_movement)$",
+            reason="kbo_robots_blocked"
+          } == 1)
         for: 30m
         labels:
           severity: warning

@@ -1,9 +1,9 @@
 # PostgreSQL health check for the kbo_postgres container.
-# Logs failures to D:\server-data\KBO_playwright\logs\postgres_health.log
+# Logs failures to E:\Server\KBO_playwright\logs\postgres_health.log
 # Exit code: 0 = healthy, 1 = unhealthy
 
 $ErrorActionPreference = "Stop"
-$logDir = "D:\server-data\KBO_playwright\logs"
+$logDir = "E:\Server\KBO_playwright\logs"
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 $logFile = Join-Path $logDir "postgres_health.log"
 $timestamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")

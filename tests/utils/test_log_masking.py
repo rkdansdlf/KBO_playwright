@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 
+import httpx
 import pytest
 
 from src.utils import log_masking
@@ -66,7 +67,14 @@ class TestTheRecordIsMaskedWhereverItComesFrom:
         install_secret_masking()
 
         with caplog.at_level(logging.INFO, logger="httpx"):
-            logging.getLogger("httpx").info("HTTP Request: POST %s", _SEND_URL)
+            logging.getLogger("httpx").info(
+                'HTTP Request: %s %s "%s %d %s"',
+                "POST",
+                httpx.URL(_SEND_URL),
+                "HTTP/1.1",
+                200,
+                "OK",
+            )
 
         assert "AAFjwy00x03IrJG42ZcO3CtF4ZwvIuuCCSo" not in caplog.text
         assert "bot8755432405:***" in caplog.text
@@ -97,6 +105,40 @@ class TestTheRecordIsMaskedWhereverItComesFrom:
         record.filter(built)
 
         assert built.getMessage() == "HTTP 200 for https://api.telegram.org/bot8755432405:***/sendMessage"
+
+    def test_a_url_object_in_an_argument_is_masked(self) -> None:
+        # This is the leak as it actually happens: httpx logs ``request.url``,
+        # which is an ``httpx.URL``, not a string. Masking only string arguments
+        # left the token in the line every alert wrote.
+        install_secret_masking()
+        record = SecretMaskingFilter()
+        built = logging.LogRecord(
+            "httpx",
+            logging.INFO,
+            __file__,
+            1,
+            'HTTP Request: %s %s "%s %d %s"',
+            ("POST", httpx.URL(_SEND_URL), "HTTP/1.1", 200, "OK"),
+            None,
+        )
+
+        record.filter(built)
+
+        assert "AAFjwy00x03IrJG42ZcO3CtF4ZwvIuuCCSo" not in built.getMessage()
+        assert "bot8755432405:***" in built.getMessage()
+
+    def test_a_record_without_a_secret_keeps_its_arguments(self) -> None:
+        # Dropping the arguments is only justified when a mask was applied;
+        # otherwise every non-string argument would lose its formatting.
+        install_secret_masking()
+        record = SecretMaskingFilter()
+        args = (200, "https://example.com/health")
+        built = logging.LogRecord("httpx", logging.INFO, __file__, 1, "HTTP %d for %s", args, None)
+
+        record.filter(built)
+
+        assert built.args == args
+        assert built.getMessage() == "HTTP 200 for https://example.com/health"
 
     def test_installing_twice_does_not_stack(self) -> None:
         install_secret_masking()

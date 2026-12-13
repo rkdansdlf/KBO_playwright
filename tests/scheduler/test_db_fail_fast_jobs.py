@@ -752,3 +752,39 @@ class TestTheGateDoesNotEraseTheJobSignature:
         assert "_with_db_fail_fast_guard(urls=" in pathlib.Path(maintenance.__file__).read_text(encoding="utf-8"), (
             "no job uses the argument spelling, so the overload has no production caller to protect"
         )
+
+
+class TestEveryContextLockJobCatchesLockSkip:
+    """``_scheduler_job_lock``을 쓰는 잡은 ``_LockSkipped``를 반드시 잡아야 한다.
+
+    DB 게이트 전수 검사와 같은 이유다. 예외를 잡지 않는 잡은 락 경합이라는 정상
+    상황을 APScheduler 잡 실패로 둔갑시킨다. live 잡은 ``acquire()``를 직접 쓰고
+    ``_LockSkipped``를 던지지 않으므로 이 검사의 대상이 아니다 -- 실제로 컨텍스트
+    매니저를 쓰는 잡만 센서스에 넣는다.
+    """
+
+    @staticmethod
+    def _context_lock_jobs() -> dict[str, list[str]]:
+        jobs: dict[str, list[str]] = {}
+        for module in (alerts, daily, live, maintenance, sentinel, stadium):
+            source = pathlib.Path(module.__file__).read_text(encoding="utf-8")
+            for node in ast.parse(source).body:
+                if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) or node.name.startswith("_"):
+                    continue
+                body = ast.get_source_segment(source, node) or ""
+                if "_scheduler_job_lock" not in body:
+                    continue
+                jobs[f"{module.__name__}.{node.name}"] = [
+                    ast.unparse(d.func if isinstance(d, ast.Call) else d) for d in node.decorator_list
+                ]
+        return jobs
+
+    def test_no_context_lock_job_lacks_the_skip_guard(self) -> None:
+        """정답을 이름이 아니라 실제 잡 구조로 확인한다."""
+        census = self._context_lock_jobs()
+        assert census, "the census no longer sees any context-lock job"
+        missing = sorted(name for name, decorators in census.items() if "_with_lock_skip_guard" not in decorators)
+        assert missing == [], (
+            f"tier-lock jobs that leak _LockSkipped into APScheduler: {missing}; "
+            "add @_with_lock_skip_guard (inside @_with_db_fail_fast_guard)"
+        )

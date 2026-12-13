@@ -38,7 +38,14 @@ def _measurement(table: str, *, age_days: int, freshness: Freshness = Freshness.
     )
 
 
-def _run(*, succeeded: int, zero_yield: int) -> RunSummary:
+def _run(
+    *,
+    succeeded: int,
+    zero_yield: int,
+    last_policy_refusal_at: datetime | None = None,
+    last_policy_refusal_reason: str | None = None,
+    last_consulted_success_at: datetime | None = None,
+) -> RunSummary:
     return RunSummary(
         crawler="x",
         window_hours=72,
@@ -46,6 +53,9 @@ def _run(*, succeeded: int, zero_yield: int) -> RunSummary:
         succeeded=succeeded,
         zero_yield=zero_yield,
         latest_at=datetime.now(_KST),
+        last_policy_refusal_at=last_policy_refusal_at,
+        last_policy_refusal_reason=last_policy_refusal_reason,
+        last_consulted_success_at=last_consulted_success_at,
     )
 
 
@@ -68,16 +78,28 @@ def _row(
 class TestBlockedAndSilentOpensTheIncident:
     def test_a_blocked_crawler_with_a_stale_table_opens_it(self) -> None:
         inventory = SourceInventory(
-            rows=(_row("preview_crawler", measurements=(_measurement("game_summary", age_days=56),)),)
+            rows=(
+                _row(
+                    "preview_crawler",
+                    measurements=(_measurement("game_summary", age_days=56),),
+                    runs=_run(
+                        succeeded=2,
+                        zero_yield=2,
+                        last_policy_refusal_at=datetime.now(_KST),
+                        last_policy_refusal_reason="kbo_robots_blocked",
+                    ),
+                ),
+            ),
         )
 
         events, resolve_keys = build_source_coverage_incidents(inventory)
 
-        assert resolve_keys == []
+        assert resolve_keys == [INCIDENT_KEY]
         assert len(events) == 1
-        assert events[0].incident_key == INCIDENT_KEY
+        assert events[0].incident_key == f"{INCIDENT_KEY}:preview_crawler"
         assert incident_crawler_names(events) == ("preview_crawler",)
         assert "game_summary 56d" in events[0].message
+        assert events[0].metadata["reason"] == "kbo_robots_blocked"
 
     def test_success_without_a_yield_is_enough_on_its_own(self) -> None:
         """A table with no age column still gives itself away through the ledger."""
@@ -107,6 +129,149 @@ class TestBlockedAndSilentOpensTheIncident:
         assert len(events) == 1
         assert incident_crawler_names(events) == ("a_crawler", "b_crawler", "c_crawler")
         assert events[0].metadata["blocked_total"] == 3
+
+    def test_the_three_target_crawlers_get_acknowledgeable_scoped_incidents(self) -> None:
+        inventory = SourceInventory(
+            rows=(
+                _row(
+                    "preview_crawler",
+                    runs=_run(
+                        succeeded=8,
+                        zero_yield=8,
+                        last_policy_refusal_at=datetime.now(_KST),
+                        last_policy_refusal_reason="kbo_robots_blocked",
+                    ),
+                ),
+                _row(
+                    "roster_transaction_crawler",
+                    runs=_run(
+                        succeeded=7,
+                        zero_yield=7,
+                        last_policy_refusal_at=datetime.now(_KST),
+                        last_policy_refusal_reason="kbo_robots_blocked",
+                    ),
+                ),
+                _row(
+                    "player_movement_crawler",
+                    runs=_run(
+                        succeeded=6,
+                        zero_yield=6,
+                        last_policy_refusal_at=datetime.now(_KST),
+                        last_policy_refusal_reason="kbo_robots_blocked",
+                    ),
+                ),
+                _row("team_history_crawler", runs=_run(succeeded=5, zero_yield=5)),
+            ),
+        )
+
+        events, resolve_keys = build_source_coverage_incidents(inventory)
+
+        keys = {event.incident_key for event in events}
+        assert keys == {
+            f"{INCIDENT_KEY}:preview_crawler",
+            f"{INCIDENT_KEY}:roster_transaction_crawler",
+            f"{INCIDENT_KEY}:player_movement_crawler",
+            INCIDENT_KEY,
+        }
+        assert resolve_keys == []
+        assert incident_crawler_names(events) == (
+            "player_movement_crawler",
+            "preview_crawler",
+            "roster_transaction_crawler",
+            "team_history_crawler",
+        )
+
+    def test_scoped_findings_resolve_the_old_aggregate_key(self) -> None:
+        inventory = SourceInventory(
+            rows=(
+                _row(
+                    "preview_crawler",
+                    runs=_run(
+                        succeeded=2,
+                        zero_yield=2,
+                        last_policy_refusal_at=datetime.now(_KST),
+                        last_policy_refusal_reason="kbo_robots_blocked",
+                    ),
+                ),
+            ),
+        )
+
+        events, resolve_keys = build_source_coverage_incidents(inventory)
+
+        assert [event.incident_key for event in events] == [f"{INCIDENT_KEY}:preview_crawler"]
+        assert resolve_keys == [INCIDENT_KEY]
+
+
+class TestPolicyLiftWaitsForANormalSuccessfulConsult:
+    def test_an_allowed_policy_is_resumable_but_does_not_resolve_before_a_run(self) -> None:
+        blocked_at = datetime.now(_KST) - timedelta(hours=2)
+        inventory = SourceInventory(
+            rows=(
+                _row(
+                    "preview_crawler",
+                    policy=PolicyStatus.OK,
+                    runs=_run(
+                        succeeded=1,
+                        zero_yield=1,
+                        last_policy_refusal_at=blocked_at,
+                        last_policy_refusal_reason="kbo_robots_blocked",
+                    ),
+                ),
+            ),
+        )
+
+        events, resolve_keys = build_source_coverage_incidents(inventory)
+
+        assert len(events) == 1
+        assert events[0].incident_key == f"{INCIDENT_KEY}:preview_crawler"
+        assert events[0].metadata["state"] == "resumable"
+        assert resolve_keys == [INCIDENT_KEY]
+
+    def test_a_successful_normal_consult_after_the_block_resolves_only_that_crawler(self) -> None:
+        blocked_at = datetime.now(_KST) - timedelta(hours=2)
+        consulted_at = blocked_at + timedelta(minutes=5)
+        inventory = SourceInventory(
+            rows=(
+                _row(
+                    "preview_crawler",
+                    policy=PolicyStatus.OK,
+                    runs=_run(
+                        succeeded=2,
+                        zero_yield=1,
+                        last_policy_refusal_at=blocked_at,
+                        last_policy_refusal_reason="kbo_robots_blocked",
+                        last_consulted_success_at=consulted_at,
+                    ),
+                ),
+                _row("team_history_crawler", runs=_run(succeeded=5, zero_yield=5)),
+            ),
+        )
+
+        events, resolve_keys = build_source_coverage_incidents(inventory)
+
+        assert [event.incident_key for event in events] == [INCIDENT_KEY]
+        assert resolve_keys == [f"{INCIDENT_KEY}:preview_crawler"]
+
+
+def test_a_policy_fetch_failure_for_a_target_does_not_get_the_robots_exception() -> None:
+    inventory = SourceInventory(
+        rows=(
+            _row(
+                "preview_crawler",
+                runs=_run(
+                    succeeded=2,
+                    zero_yield=2,
+                    last_policy_refusal_at=datetime.now(_KST),
+                    last_policy_refusal_reason="robots_policy_unavailable",
+                ),
+            ),
+        ),
+    )
+
+    events, _ = build_source_coverage_incidents(inventory)
+
+    assert [event.incident_key for event in events] == [INCIDENT_KEY]
+    assert incident_crawler_names(events) == ("preview_crawler",)
 
 
 class TestTheIncidentClosesOnlyWhenTheDataMoves:

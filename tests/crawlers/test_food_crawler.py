@@ -57,10 +57,14 @@ class TestParseFoodPage:
         assert result[0]["vendor"]["order_method"] == "onsite"
 
 
-def test_food_sources_cover_seeded_refresh_sources():
-    assert TEAM_FOOD_SOURCES["NC"]["source_key"] == "nc_dinos_food_seat"
-    assert TEAM_FOOD_SOURCES["NC"]["url"] == "https://www.ncdinos.com/dinos/stadium.do"
+def test_food_sources_cover_only_live_sources():
     assert TEAM_FOOD_SOURCES["LT"]["source_key"] == "lotte_giants_fnb"
+    assert TEAM_FOOD_SOURCES["LT"]["url"] == "https://www.giantsclub.com/html/?pcode=207"
+    # NC's stadium page carries no menu text anywhere on the NC site
+    # (measured 2026-12-07), so it was removed rather than failing PARSE_EMPTY
+    # on every run; the static Changwon seed remains its fallback.
+    assert "NC" not in TEAM_FOOD_SOURCES
+    assert not any("ncdinos.com" in info["url"] for info in TEAM_FOOD_SOURCES.values())
 
 
 def test_the_expired_domain_is_gone():
@@ -125,10 +129,10 @@ class TestFoodCrawlerOperations:
         crawler._crawl_team_food = AsyncMock(return_value=[{"vendor": {"vendor_name": "매점"}}])
         crawler._save_to_db = MagicMock(return_value=(1, 0))
 
-        records = await crawler.run(save=True, team_filter="NC")
+        records = await crawler.run(save=True, team_filter="LT")
 
         assert len(records) == 1
-        crawler._crawl_team_food.assert_awaited_once_with("NC", TEAM_FOOD_SOURCES["NC"])
+        crawler._crawl_team_food.assert_awaited_once_with("LT", TEAM_FOOD_SOURCES["LT"])
         crawler._save_to_db.assert_called_once_with(records)
 
     def test_save_to_db_persists_vendor_and_menu(self):

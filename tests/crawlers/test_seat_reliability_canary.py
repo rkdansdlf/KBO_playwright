@@ -62,10 +62,9 @@ def _crawler(
 ) -> SeatCrawler:
     """Build a crawler whose per-team answer the test controls.
 
-    Patched at `_crawl_team_seats`, not at the fetch seam, because `TEAM_SEAT_SOURCES`
-    maps every team to the same URL -- LG and OB are both
-    `lgtwins.com/ticket/seatinfo` -- so no fetch stub can tell which team it is
-    answering for. A team mapped to None returns nothing, a team in `failing`
+    Patched at `_crawl_team_seats`, not at the fetch seam, so a test can make
+    one team fail and the other succeed without stubbing transport behaviour
+    per URL. A team mapped to None returns nothing, a team in `failing`
     returns nothing, and a team in `raising` raises; teams not named succeed.
 
     The behaviour of `_crawl_team_seats` itself is covered by calling it directly,
@@ -134,7 +133,7 @@ class TestTheRunIsRecorded:
 
     @pytest.mark.asyncio
     async def test_a_full_sweep_names_every_page_it_requests(self, ledger: sessionmaker) -> None:
-        """Both Jamsil teams read one page, so the record names it once.
+        """The record names each distinct page once, deduplicated.
 
         The dedupe matters as much as the join: the report judges hosts, and two
         spellings of one page would look like two sources to it.
@@ -153,9 +152,8 @@ class TestTheRunIsRecorded:
 class TestFailuresAreDistinguishableFromEmptyPages:
     """A page we could not read and a page with nothing on it are different answers.
 
-    Driven through the fetch seam directly, because `TEAM_SEAT_SOURCES` maps every
-    team to the same URL and `run()` therefore cannot tell a stub which team it is
-    answering for.
+    Driven through the fetch seam directly, so the team under test is an
+    argument rather than something inferred from the URL being fetched.
     """
 
     @staticmethod

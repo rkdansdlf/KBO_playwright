@@ -181,15 +181,20 @@ class RosterTransactionCrawler(BasePlaywrightCrawler):
         )
 
         with track_crawl_run(spec) as run:
-            if not await compliance.is_allowed(self.mobile_url):
+            policy = await compliance.check_url(self.mobile_url)
+            if not policy.allowed:
                 # A deliberate policy skip is not a data outcome, so it is not
                 # EMPTY and not a failure: the source was never consulted.
-                log_source_limited("roster_transaction", self.mobile_url)
+                log_source_limited(
+                    "roster_transaction",
+                    self.mobile_url,
+                    reason=policy.reason or "compliance_blocked",
+                )
                 run.records_read = 0
                 run.records_written = 0
                 run.checkpoint = {
                     "outcome": "source_limited",
-                    "reason": "compliance_blocked",
+                    "reason": policy.reason or "compliance_blocked",
                     "target_date": crawl_date.isoformat(),
                 }
                 logger.info("[ROSTER] %s skipped: blocked by compliance policy", crawl_date)
@@ -203,9 +208,20 @@ class RosterTransactionCrawler(BasePlaywrightCrawler):
                 run.status = RUN_STATUS_FAILED
                 run.error_code = result.error_code or FailureCode.UNKNOWN.value
                 run.error_message = result.error
+                if result.policy_refusal_reason is not None:
+                    run.checkpoint = {
+                        "policy_blocked_reason": result.policy_refusal_reason,
+                        "policy_blocked_source": "desktop_fallback",
+                        "target_date": crawl_date.isoformat(),
+                    }
+                    if result.policy_refusal_url is not None:
+                        run.checkpoint["policy_blocked_url"] = result.policy_refusal_url
                 if record_dead_letters:
                     self._enqueue_dead_letter(run.run_id, crawl_date, result)
                 return data
+
+            if policy.policy_resumable:
+                run.checkpoint = {"policy_transition": "resumable", "target_date": crawl_date.isoformat()}
 
             logger.info("[ROSTER] %s: %s transactions found", crawl_date, len(data))
             if save:
@@ -291,6 +307,8 @@ class RosterTransactionCrawler(BasePlaywrightCrawler):
                 f"desktop[{fallback.error_code or fallback.outcome}]: {fallback.error}"
             ),
             error_code=self._canonical_failure_code(primary, fallback),
+            policy_refusal_reason=fallback.policy_refusal_reason,
+            policy_refusal_url=fallback.policy_refusal_url,
         )
 
     @staticmethod
@@ -588,14 +606,21 @@ class RosterTransactionCrawler(BasePlaywrightCrawler):
         """
         transactions: list[dict[str, Any]] = []
 
-        if not await compliance.is_allowed(self.register_url):
-            log_source_limited("roster_transaction", self.register_url)
+        policy = await compliance.check_url(self.register_url)
+        if not policy.allowed:
+            log_source_limited(
+                "roster_transaction",
+                self.register_url,
+                reason=policy.reason or "compliance_blocked",
+            )
             # Unlike the mobile-only case, the run has already lost its primary
             # source, so a blocked fallback leaves the date with no data at all.
             return CrawlResult.failure(
                 CrawlOutcome.PERMANENT_ERROR,
                 error=f"desktop fallback blocked by compliance policy: {self.register_url}",
                 error_code=FailureCode.FETCH_BLOCKED.value,
+                policy_refusal_reason=policy.reason or "compliance_blocked",
+                policy_refusal_url=self.register_url,
             )
 
         failed_teams = 0

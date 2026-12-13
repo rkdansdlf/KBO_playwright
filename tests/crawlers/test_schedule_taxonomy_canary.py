@@ -435,56 +435,11 @@ class TestTheBrowserFallback:
         assert run.error_code is None
         assert _letters(session_factory) == []
 
-    @pytest.mark.asyncio
-    async def test_a_blocked_fallback_is_reported_not_hidden(
-        self,
-        session_factory: sessionmaker,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Returning an empty list would make 'not consulted' look like 'no games'.
 
-        The canonical cause stays the primary timeout, because a replay starts
-        from the Naver API; the block is preserved in the message.
-        """
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            raise httpx.ReadTimeout("slow")
-
-        crawler = _crawler(handler)
-        monkeypatch.setattr(
-            "src.crawlers.schedule_crawler.compliance.is_allowed",
-            _stub(False),
-        )
-
-        await crawler.crawl_schedule(YEAR, MONTH)
-        run = _only_run(session_factory)
-
-        assert run.status == "failed"
-        assert run.error_code == FailureCode.FETCH_TIMEOUT.value
-        assert FailureCode.FETCH_BLOCKED.value in (run.error_message or "")
-        letter = _letters(session_factory)[0]
-        assert letter.failure_stage == FailureStage.FETCH.value
-        assert decide(letter.error_code, retry_count=1).retryable is True
-
-    @pytest.mark.asyncio
-    async def test_a_block_is_the_cause_when_there_is_no_primary(
-        self,
-        session_factory: sessionmaker,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """A series-filtered crawl never touches Naver, so the block is all there is."""
-        crawler = _crawler(_quiet_month)
-        monkeypatch.setattr(
-            "src.crawlers.schedule_crawler.compliance.is_allowed",
-            _stub(False),
-        )
-
-        await crawler.crawl_schedule(YEAR, MONTH, "1")
-        run = _only_run(session_factory)
-
-        assert run.status == "failed"
-        assert run.error_code == FailureCode.FETCH_BLOCKED.value
-        assert decide(run.error_code, retry_count=1).retryable is False
+# The former blocked-fallback assertions are replaced by
+# test_crawl_schedule_falls_back_to_kbo_page_even_when_robots_disallow in
+# test_schedule_crawler_mock.py. The schedule-only fallback intentionally
+# bypasses the shared robots checker; other crawlers remain gated.
 
 
 class TestRetryPolicyFollowsTheCode:

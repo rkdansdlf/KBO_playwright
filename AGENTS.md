@@ -227,7 +227,7 @@ These modules are operational or diagnostic entrypoints that are less frequently
 
 ## GitHub Actions Automation
 
-The CI/CD pipeline uses 19 workflows and 3 composite actions under `.github/` (count = `.github/workflows/*.yml`; `tests/test_github_workflows.py::test_documented_workflow_inventory_matches_the_repository` keeps this inventory honest):
+The CI/CD pipeline uses 20 workflows and 3 composite actions under `.github/` (count = `.github/workflows/*.yml`; `tests/test_github_workflows.py::test_documented_workflow_inventory_matches_the_repository` keeps this inventory honest):
 
 ### Composite Actions
 - `.github/actions/python-env/`: Shared setup — checkout, setup-python (3.14), pip install, Playwright (cached via actions/cache, ~5s on hit), init-db + seed (optional). Used via `uses: ./.github/actions/python-env` with `playwright`, `init-db` boolean inputs.
@@ -266,6 +266,7 @@ All six backfill types are defined in a single `backfill.yml` using a job matrix
 - `full_recalculation.yml`: Manual dispatch — season stat recalculation against the configured database
 - `kbo_automation.yml`: Manual dispatch — 8 phases: pregame, live, finalize, freshness, quality-report, gap-report, backfill, recalc-stats
 - `backfill_season_team_codes.yml`: Manual — futures season team-code repair
+- `phase7_staging_rehearsal.yml`: Manual (`workflow_dispatch`) — ephemeral PostgreSQL 16 + pgvector Phase 7 staging rehearsal (`preflight`, `migrations`, `backup`, `restore-drill`)
 - `text_relay_docker.yml`: Scheduled + manual — text relay Docker job
 - `test_suite.yml`: CI on push/PR — ruff lint + pytest matrix (3.14)
 - `agent_harness.yml`: Push/PR on `tools/agent_harness/**`, `tests/agent_harness/**`, `.agent-harness/**` or composite actions, plus manual dispatch — Harness gate + execution gate

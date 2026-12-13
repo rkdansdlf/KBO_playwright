@@ -101,6 +101,7 @@ class PreviewCrawler(BasePlaywrightCrawler):
         #: Reset per run: the crawler outlives one date, and a block on one date
         #: must not be reported as the outcome of the next.
         self._source_limited_reason: str | None = None
+        self._policy_resumable = False
 
     @staticmethod
     def _coerce_api_payload(payload: object) -> object | None:
@@ -333,13 +334,19 @@ class PreviewCrawler(BasePlaywrightCrawler):
         """
         headers = dict(self.BASE_HEADERS)
 
-        if not await compliance.is_allowed(url):
+        policy = await compliance.check_url(url)
+        if not policy.allowed:
             # Recorded, not merely logged: the caller otherwise reads this None
             # as "no preview data" and reports a fetch error for a request that
             # was never made.
-            self._source_limited_reason = log_source_limited(PREVIEW_CRAWLER_NAME, url)
+            self._source_limited_reason = log_source_limited(
+                PREVIEW_CRAWLER_NAME,
+                url,
+                reason=policy.reason or "compliance_blocked",
+            )
             logger.info("[COMPLIANCE] Navigation to %s aborted.", url)
             return None
+        self._policy_resumable = self._policy_resumable or policy.policy_resumable
 
         headers["Referer"] = referer
 
@@ -425,6 +432,7 @@ class PreviewCrawler(BasePlaywrightCrawler):
             # dates, and a block recorded for one date must not become the
             # reported outcome of the next.
             self._source_limited_reason = None
+            self._policy_resumable = False
             previews = await self.crawl_preview_for_date(game_date)
             run.records_read = len(previews)
 
@@ -464,6 +472,8 @@ class PreviewCrawler(BasePlaywrightCrawler):
                 return []
 
             run.checkpoint = {"game_date": game_date, "previews": len(previews)}
+            if self._policy_resumable:
+                run.checkpoint["policy_transition"] = "resumable"
 
             if not previews and not confirmed_empty:
                 failed = CrawlResult.failure(
@@ -500,13 +510,19 @@ class PreviewCrawler(BasePlaywrightCrawler):
             Whether the date is confirmed to hold no games.
 
         """
-        if not await compliance.is_allowed(self.GAME_LIST_URL):
+        policy = await compliance.check_url(self.GAME_LIST_URL)
+        if not policy.allowed:
             # `False` means "cannot confirm", which is shared with an unreachable
             # host and an unreadable page. The block is the one case where the
             # answer will not change on retry, so it is recorded separately
             # rather than left to the caller's classification.
-            self._source_limited_reason = log_source_limited(PREVIEW_CRAWLER_NAME, self.GAME_LIST_URL)
+            self._source_limited_reason = log_source_limited(
+                PREVIEW_CRAWLER_NAME,
+                self.GAME_LIST_URL,
+                reason=policy.reason or "compliance_blocked",
+            )
             return False
+        self._policy_resumable = self._policy_resumable or policy.policy_resumable
         try:
             payload = await self._http.post_json(
                 self.GAME_LIST_URL,

@@ -42,6 +42,7 @@ from src.services import crawl_replay_dispatcher as dispatcher_module
 from src.services.crawl_dead_letter_service import CrawlDeadLetterService
 from src.services.crawl_replay_dispatcher import build_default_dispatcher
 from src.services.crawl_retry_policy import decide
+from src.utils.compliance import ComplianceDecision, ComplianceResult
 
 TARGET = "2026-09-27"
 
@@ -98,7 +99,7 @@ def _wire_sessions(monkeypatch: pytest.MonkeyPatch, session_factory: sessionmake
     monkeypatch.setattr("src.crawlers.roster_transaction_crawler.SessionLocal", session_factory)
     # Compliance is decided explicitly per test, never by an ambient allowlist.
     monkeypatch.setattr(
-        "src.crawlers.roster_transaction_crawler.compliance.is_allowed",
+        "src.crawlers.roster_transaction_crawler.compliance.check_url",
         _allowed(True),
     )
 
@@ -117,7 +118,8 @@ def _no_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
 def _allowed(value: bool):
     from unittest.mock import AsyncMock
 
-    return AsyncMock(return_value=value)
+    decision = ComplianceDecision.ALLOWED if value else ComplianceDecision.ROBOTS_BLOCKED
+    return AsyncMock(return_value=ComplianceResult(decision))
 
 
 def _transport(handler) -> CrawlerHttpClient:
@@ -496,7 +498,7 @@ class TestPolicySkipIsNeitherEmptyNorFailure:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(
-            "src.crawlers.roster_transaction_crawler.compliance.is_allowed",
+            "src.crawlers.roster_transaction_crawler.compliance.check_url",
             _allowed(False),
         )
         crawler = _crawler(lambda request: httpx.Response(200, text=ROWS_HTML))
@@ -508,8 +510,49 @@ class TestPolicySkipIsNeitherEmptyNorFailure:
         assert run.status == "success"
         assert run.error_code is None
         assert run.checkpoint["outcome"] == "source_limited"
-        assert run.checkpoint["reason"] == "compliance_blocked"
+        assert run.checkpoint["reason"] == "kbo_robots_blocked"
         assert _letters(session_factory) == []
+
+    @pytest.mark.asyncio
+    async def test_blocked_desktop_fallback_keeps_primary_failure_and_records_policy_evidence(
+        self,
+        session_factory: sessionmaker,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from unittest.mock import AsyncMock
+
+        crawler = _crawler(lambda _request: httpx.Response(503, text="unavailable"))
+        monkeypatch.setattr(
+            crawler,
+            "_crawl_mobile_page",
+            AsyncMock(return_value=_failure(FailureCode.FETCH_TIMEOUT)),
+        )
+        monkeypatch.setattr(
+            crawler,
+            "_crawl_desktop_page",
+            AsyncMock(
+                return_value=CrawlResult.failure(
+                    CrawlOutcome.PERMANENT_ERROR,
+                    error="desktop fallback refused by robots policy",
+                    error_code=FailureCode.FETCH_BLOCKED.value,
+                    policy_refusal_reason="kbo_robots_blocked",
+                    policy_refusal_url="https://www.koreabaseball.com/Player/Register.aspx",
+                ),
+            ),
+        )
+
+        data = await crawler.run(target_date=TARGET)
+        run = _only_run(session_factory)
+
+        assert data == []
+        assert run.status == "failed"
+        assert run.error_code == FailureCode.FETCH_TIMEOUT.value
+        assert run.checkpoint["policy_blocked_reason"] == "kbo_robots_blocked"
+        assert run.checkpoint["policy_blocked_source"] == "desktop_fallback"
+        assert run.checkpoint["policy_blocked_url"] == "https://www.koreabaseball.com/Player/Register.aspx"
+        assert run.checkpoint["target_date"] == TARGET
+        assert run.checkpoint["contract"]["vocabulary"] == 1
+        assert len(_letters(session_factory)) == 1
 
     @pytest.mark.asyncio
     async def test_a_blocked_source_is_never_counted_as_a_failure(self, session_factory: sessionmaker) -> None:
@@ -517,7 +560,7 @@ class TestPolicySkipIsNeitherEmptyNorFailure:
         from unittest.mock import patch as sync_patch
 
         with sync_patch(
-            "src.crawlers.roster_transaction_crawler.compliance.is_allowed",
+            "src.crawlers.roster_transaction_crawler.compliance.check_url",
             _allowed(False),
         ):
             await _crawler(lambda r: httpx.Response(200, text=ROWS_HTML)).run(target_date=TARGET)

@@ -31,6 +31,15 @@ class TestRefusalDetection:
         assert is_refusal(checkpoint=checkpoint) is True
         assert is_source_limited(checkpoint) is True
 
+    def test_a_blocked_fallback_is_a_refusal_without_being_source_limited(self) -> None:
+        checkpoint = {
+            "policy_blocked_reason": "kbo_robots_blocked",
+            "policy_blocked_source": "desktop_fallback",
+        }
+
+        assert is_refusal(error_code="FETCH_TIMEOUT", checkpoint=checkpoint) is True
+        assert is_source_limited(checkpoint) is False
+
     def test_a_checkpoint_stored_as_a_json_string_is_still_read(self) -> None:
         """The column arrives as text on some paths and as a mapping on others."""
         assert is_source_limited(json.dumps({"outcome": "source_limited"})) is True
@@ -74,6 +83,7 @@ class TestExplain:
         """Silence sends the reader looking; a confident wrong answer stops them."""
         assert explain("status", "almost_success") is None
         assert explain("checkpoint.reason", "some_new_reason") is None
+        assert explain("checkpoint.policy_blocked_reason", "some_new_reason") is None
         assert explain("no_such_column", "x") is None
 
     def test_a_missing_value_does_not_crash(self) -> None:
@@ -119,6 +129,7 @@ class TestVocabularyIsComplete:
 
     def test_the_reason_is_named(self) -> None:
         assert SourceLimitReason.KBO_ROBOTS_BLOCKED.value in EXPLANATIONS["checkpoint.reason"]
+        assert SourceLimitReason.ROBOTS_POLICY_UNAVAILABLE.value in EXPLANATIONS["checkpoint.reason"]
 
     def test_every_status_is_named(self) -> None:
         for status in RunStatus:

@@ -78,11 +78,13 @@ class TestImagesArePinned:
     def test_image_lock_doc_records_every_pinned_digest(self) -> None:
         lock = IMAGE_LOCK_DOC.read_text(encoding="utf-8")
         for compose in (DEV_COMPOSE, PROD_COMPOSE):
-            for service in _services(_load(compose)).values():
+            for name, service in _services(_load(compose)).items():
                 image = service.get("image")
                 if not image:
                     continue
-                digest = DIGEST_PATTERN.search(image).group(0).lstrip("@")  # type: ignore[union-attr]
+                match = DIGEST_PATTERN.search(image)
+                assert match, f"{compose.name}:{name} image is missing a digest: {image}"
+                digest = match.group(0).lstrip("@")
                 assert digest in lock, f"{image} is not recorded in {IMAGE_LOCK_DOC.name}"
 
 

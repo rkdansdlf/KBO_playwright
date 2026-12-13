@@ -96,22 +96,24 @@ class TestCreateAndLookup:
 
 
 class TestFindOpenForTarget:
-    """One target can hold several non-resolved letters (one per failing run).
+    """One target can hold many non-resolved letters; the query must not raise.
 
-    ``find_open_for_target`` promises the most recently updated one; asking for
-    exactly one row instead raised ``MultipleResultsFound`` and crashed the
-    enqueue path for any target with failure history (seen live on
-    ``20261026HTSS0`` with seven ignored letters).
+    The incident key includes ``original_run_id``, so each failing run adds a
+    row. ``find_open_for_target`` used ``scalar_one_or_none()``, which raised
+    ``MultipleResultsFound`` as soon as a target accumulated a second open
+    letter -- and the raising call was the dead-letter enqueue itself, so the
+    seat crawl's original TLS failure was replaced by the queue's own error
+    (2026-12-05/06).
     """
 
-    def test_returns_most_recent_of_several_open_letters(self, session: Session) -> None:
+    def test_returns_the_most_recently_updated_open_letter(self, session: Session) -> None:
         repo = CrawlDeadLetterRepository(session)
-        older = repo.create_dead_letter(_spec(original_run_id="run-old", dlq_id="older-letter"))
-        newer = repo.create_dead_letter(_spec(original_run_id="run-new", dlq_id="newer-letter"))
-        older.status = DlqStatus.IGNORED.value
-        older.updated_at = datetime.now(UTC) - timedelta(days=1)
-        newer.updated_at = datetime.now(UTC)
-        session.commit()
+        older = repo.create_dead_letter(_spec(original_run_id="run-old"))
+        newer = repo.create_dead_letter(_spec(original_run_id="run-new"))
+        repo.mark_ignored(older)
+        older.updated_at = datetime(2026, 1, 1)
+        newer.updated_at = datetime(2026, 6, 1)
+        session.flush()
 
         found = repo.find_open_for_target(
             crawler="awards",
@@ -120,13 +122,13 @@ class TestFindOpenForTarget:
         )
 
         assert found is not None
-        assert found.dlq_id == "newer-letter"
+        assert found.dlq_id == newer.dlq_id
 
-    def test_resolved_letter_is_not_open(self, session: Session) -> None:
+    def test_resolved_letters_are_not_open(self, session: Session) -> None:
         repo = CrawlDeadLetterRepository(session)
         letter = repo.create_dead_letter(_spec())
         letter.status = DlqStatus.RESOLVED.value
-        session.commit()
+        session.flush()
 
         assert (
             repo.find_open_for_target(
@@ -138,6 +140,12 @@ class TestFindOpenForTarget:
         )
 
     def test_no_letters_returns_none(self, session: Session) -> None:
+        """An empty queue is not an error, and must not look like one.
+
+        Main's ``test_resolved_letters_are_not_open`` covers a letter that exists
+        but is closed. This covers the other shape -- no letter at all -- which
+        is what the very first failure of a target sees.
+        """
         repo = CrawlDeadLetterRepository(session)
 
         assert (

@@ -27,8 +27,14 @@ from src.crawlers.preview_crawler import PREVIEW_CRAWLER_NAME, PreviewCrawler
 from src.crawlers.result import CrawlOutcome, CrawlResult
 from src.models.crawl_execution import RUN_STATUS_FAILED, RUN_STATUS_RUNNING
 from src.repositories.crawl_execution_repository import CrawlRunSpec
+from src.utils.compliance import ComplianceDecision, ComplianceResult
 
 GAME_DATE = "20260822"
+
+
+def _policy(allowed: bool) -> ComplianceResult:
+    decision = ComplianceDecision.ALLOWED if allowed else ComplianceDecision.ROBOTS_BLOCKED
+    return ComplianceResult(decision)
 
 
 @pytest.fixture
@@ -57,7 +63,7 @@ def harness(monkeypatch):
     # The compliance check is a network read (robots.txt) the first time it runs
     # in a process. Allowed by default so the tests exercise the crawl path, and
     # the one that needs a block overrides this.
-    monkeypatch.setattr(preview_module.compliance, "is_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(preview_module.compliance, "check_url", AsyncMock(return_value=_policy(True)))
     return crawler, run, specs, enqueue
 
 
@@ -160,7 +166,7 @@ class TestAnEmptyResultIsToldApartFromAFailure:
         crawler, run, _, enqueue = harness
         crawler._http.post_json = AsyncMock(return_value=_empty_games_response())
 
-        with patch.object(preview_module.compliance, "is_allowed", AsyncMock(return_value=False)):
+        with patch.object(preview_module.compliance, "check_url", AsyncMock(return_value=_policy(False))):
             asyncio.run(crawler.run(GAME_DATE))
 
         crawler._http.post_json.assert_not_awaited()
@@ -178,7 +184,7 @@ class TestAnEmptyResultIsToldApartFromAFailure:
         crawler, run, _, enqueue = harness
         crawler._http.post_json = AsyncMock(return_value=_empty_games_response())
 
-        with patch.object(preview_module.compliance, "is_allowed", AsyncMock(return_value=False)):
+        with patch.object(preview_module.compliance, "check_url", AsyncMock(return_value=_policy(False))):
             previews = asyncio.run(crawler.run(GAME_DATE))
 
         assert previews == []
@@ -196,7 +202,7 @@ class TestAnEmptyResultIsToldApartFromAFailure:
         crawler, run, _, _ = harness
         crawler._http.post_json = AsyncMock(return_value=_empty_games_response())
 
-        with patch.object(preview_module.compliance, "is_allowed", AsyncMock(return_value=False)):
+        with patch.object(preview_module.compliance, "check_url", AsyncMock(return_value=_policy(False))):
             asyncio.run(crawler.run(GAME_DATE))
 
         assert run.checkpoint["reason"] == "kbo_robots_blocked"
@@ -221,7 +227,7 @@ class TestAnEmptyResultIsToldApartFromAFailure:
 
         crawler.crawl_preview_for_date = AsyncMock(side_effect=_blocked)
 
-        with patch.object(preview_module.compliance, "is_allowed", AsyncMock(return_value=True)):
+        with patch.object(preview_module.compliance, "check_url", AsyncMock(return_value=_policy(True))):
             asyncio.run(crawler.run(GAME_DATE))
 
         assert run.checkpoint["outcome"] == "source_limited"
@@ -237,13 +243,13 @@ class TestAnEmptyResultIsToldApartFromAFailure:
         crawler, run, _, enqueue = harness
         crawler._http.post_json = AsyncMock(return_value=_empty_games_response())
 
-        with patch.object(preview_module.compliance, "is_allowed", AsyncMock(return_value=False)):
+        with patch.object(preview_module.compliance, "check_url", AsyncMock(return_value=_policy(False))):
             asyncio.run(crawler.run(GAME_DATE))
 
         assert run.checkpoint["outcome"] == "source_limited"
 
         # Second date, allowed this time: the previous block must not carry over.
-        with patch.object(preview_module.compliance, "is_allowed", AsyncMock(return_value=True)):
+        with patch.object(preview_module.compliance, "check_url", AsyncMock(return_value=_policy(True))):
             asyncio.run(crawler.run(GAME_DATE))
 
         assert run.checkpoint.get("outcome") != "source_limited"

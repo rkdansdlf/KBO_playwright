@@ -216,7 +216,14 @@ class BaseHistoricalInvariant:
                         try:
                             s_cursor = conn.execute(text(sample_sql), {"season": s})
                             s_rows = s_cursor.mappings().fetchmany(20)
-                            samples = [dict(sr) for sr in s_rows]
+                            samples = []
+                            for sr in s_rows:
+                                row_dict = dict(sr)
+                                # Convert date/datetime objects to ISO strings for JSON serialization
+                                for key, value in row_dict.items():
+                                    if hasattr(value, "isoformat"):  # date, datetime
+                                        row_dict[key] = value.isoformat()
+                                samples.append(row_dict)
                         except SQLAlchemyError:
                             samples = []
 

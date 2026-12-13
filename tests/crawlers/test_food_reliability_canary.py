@@ -70,6 +70,27 @@ def _wire_sessions(monkeypatch: pytest.MonkeyPatch, session_factory: sessionmake
     monkeypatch.setattr("src.services.crawl_dead_letter_service.SessionLocal", session_factory)
 
 
+@pytest.fixture(autouse=True)
+def _two_food_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the sweep a second team, whatever the live source list holds.
+
+    The contracts in this file are about one team failing while another
+    succeeds; they must not go silent just because a live source was retired
+    (NC was, on 2026-12-07). The second entry is synthetic and exists only
+    inside the test process.
+    """
+    sources = {
+        **TEAM_FOOD_SOURCES,
+        "NC": {
+            "source_key": "test_nc_food",
+            "stadium_id": "CHANGWON",
+            "url": "https://example.invalid/nc-food",
+        },
+    }
+    monkeypatch.setattr("src.crawlers.food_crawler.TEAM_FOOD_SOURCES", sources)
+    monkeypatch.setattr(f"{__name__}.TEAM_FOOD_SOURCES", sources)
+
+
 def _crawler(failing_urls: set[str] | None = None) -> FoodCrawler:
     failing = failing_urls or set()
 
@@ -157,12 +178,12 @@ class TestHealthyAndFilteredRuns:
 
     @pytest.mark.asyncio
     async def test_a_team_filter_narrows_the_ledger_target(self, session_factory: sessionmaker) -> None:
-        vendors = await _crawler().run(team_filter="NC")
+        vendors = await _crawler().run(team_filter="LT")
 
         assert len(vendors) == 1
         run = _only_run(session_factory)
-        assert run.target_id == "NC"
-        assert run.source_url == TEAM_FOOD_SOURCES["NC"]["url"]
+        assert run.target_id == "LT"
+        assert run.source_url == TEAM_FOOD_SOURCES["LT"]["url"]
 
     @pytest.mark.asyncio
     async def test_an_unfiltered_sweep_records_every_source_it_reads(self, session_factory: sessionmaker) -> None:
@@ -191,8 +212,8 @@ class TestAPageThatAnswersWithNothing:
     producing nothing at all.
     """
 
-    #: The body `https://www.giantsclub.com/food` actually serves: the site's
-    #: "page removed" screen, delivered with HTTP 200.
+    #: The body the old LT source URL (`giantsclub.com/food`) served: the
+    #: site's "page removed" screen, delivered with HTTP 200.
     REMOVED_PAGE = (
         "<html><body><div class='error_nopage'>"
         "<p class='t1'>서비스 이용에 불편을 드려 죄송합니다.</p>"

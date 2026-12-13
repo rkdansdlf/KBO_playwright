@@ -33,6 +33,7 @@ from __future__ import annotations
 import ast
 import logging
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from enum import StrEnum
 from functools import cache
 from pathlib import Path
@@ -40,7 +41,8 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.crawlers.run_vocabulary import is_refusal
+from src.crawlers.run_vocabulary import is_refusal, parse_checkpoint
+from src.crawlers.source_limited import policy_refusal_reason
 from src.repositories.crawl_execution_repository import MULTI_SOURCE_SEPARATOR
 from src.utils.host_policy import HostVerdict, read_policy
 
@@ -161,6 +163,9 @@ class PolicyBasis(StrEnum):
 
     OBSERVED = "observed"
     """Judged from URLs the ledger recorded being fetched."""
+
+    POLICY_REFUSAL = "policy_refusal"
+    """Judged using a URL the ledger recorded as refused before it was fetched."""
 
     SOURCE_SCAN = "source_scan"
     """Judged from string literals in the crawler source."""
@@ -528,6 +533,9 @@ class RunSummary:
     not ask -- a host can allow `/` and refuse `/Player/Trade.aspx`.
     """
 
+    policy_refusal_urls: tuple[str, ...] = ()
+    """URLs explicitly refused by policy; kept separate from URLs actually fetched."""
+
     policy_blocked: int = 0
     """Runs whose outcome was a refusal rather than an unreachable host.
 
@@ -537,6 +545,15 @@ class RunSummary:
     -- and hardcoding one of them made the other invisible, which is how a
     report ends up disagreeing with a ledger that agrees with it.
     """
+
+    last_policy_refusal_at: datetime | None = None
+    """Most recent explicit policy refusal in the measured run window."""
+
+    last_policy_refusal_reason: str | None = None
+    """Bounded reason on the most recent policy-refused run, when checkpointed."""
+
+    last_consulted_success_at: datetime | None = None
+    """Most recent successful run that was not refused before consulting its source."""
 
     @property
     def yields(self) -> bool:
@@ -552,6 +569,103 @@ class RunSummary:
         exists to find.
         """
         return self.succeeded == 0 or self.zero_yield < self.succeeded
+
+
+@dataclass
+class _RunSummaryAccumulator:
+    """Mutable per-crawler fold of the run-ledger rows in a time window."""
+
+    total: int = 0
+    succeeded: int = 0
+    zero_yield: int = 0
+    policy_blocked: int = 0
+    latest_at: datetime | None = None
+    last_policy_refusal_at: datetime | None = None
+    last_policy_refusal_reason: str | None = None
+    last_consulted_success_at: datetime | None = None
+    observed_urls: list[str] = dataclass_field(default_factory=list)
+    policy_refusal_urls: list[str] = dataclass_field(default_factory=list)
+
+    def record(self, row: Sequence[object]) -> None:
+        """Fold one selected ledger row into this crawler's summary."""
+        (
+            _crawler,
+            status,
+            records_read,
+            records_written,
+            raw_started_at,
+            error_code,
+            checkpoint,
+            source_url,
+        ) = row
+        started_at = _coerce_ledger_datetime(raw_started_at)
+        self.total += 1
+        if status == "success":
+            self.succeeded += 1
+            if not (records_read or 0) and not (records_written or 0):
+                self.zero_yield += 1
+
+        refused = is_refusal(error_code=error_code, checkpoint=checkpoint)
+        if refused:
+            self.policy_blocked += 1
+            parsed_checkpoint = parse_checkpoint(checkpoint)
+            refused_url = parsed_checkpoint.get("policy_blocked_url")
+            if (
+                policy_refusal_reason(parsed_checkpoint) is not None
+                and isinstance(refused_url, str)
+                and refused_url.strip()
+            ):
+                self.policy_refusal_urls.append(refused_url.strip())
+            if started_at is not None and (
+                self.last_policy_refusal_at is None or started_at > self.last_policy_refusal_at
+            ):
+                self.last_policy_refusal_at = started_at
+                self.last_policy_refusal_reason = policy_refusal_reason(parsed_checkpoint)
+        elif status in {"success", "partial"} and started_at is not None:
+            if self.last_consulted_success_at is None or started_at > self.last_consulted_success_at:
+                self.last_consulted_success_at = started_at
+
+        if started_at is not None and (self.latest_at is None or started_at > self.latest_at):
+            self.latest_at = started_at
+        self.observed_urls.extend(_source_urls(source_url))
+
+    def build(self, crawler: str, window_hours: int) -> RunSummary:
+        """Return the immutable public view of this fold."""
+        return RunSummary(
+            crawler=crawler,
+            window_hours=window_hours,
+            total=self.total,
+            succeeded=self.succeeded,
+            zero_yield=self.zero_yield,
+            latest_at=self.latest_at,
+            policy_blocked=self.policy_blocked,
+            observed_urls=tuple(dict.fromkeys(self.observed_urls)),
+            policy_refusal_urls=tuple(dict.fromkeys(self.policy_refusal_urls)),
+            last_policy_refusal_at=self.last_policy_refusal_at,
+            last_policy_refusal_reason=self.last_policy_refusal_reason,
+            last_consulted_success_at=self.last_consulted_success_at,
+        )
+
+
+def _coerce_ledger_datetime(value: object) -> datetime | None:
+    """Read a typed or SQLite text timestamp from the raw run-ledger query."""
+    from datetime import datetime as _datetime
+
+    if value is None:
+        return None
+    if isinstance(value, _datetime):
+        return value
+    try:
+        return _datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def _source_urls(value: object) -> list[str]:
+    """Split and trim source URLs recorded together by a multi-source crawler."""
+    if not value:
+        return []
+    return [url for recorded in str(value).split(MULTI_SOURCE_SEPARATOR) if (url := recorded.strip())]
 
 
 class CollectionState(StrEnum):
@@ -766,6 +880,15 @@ class SourceRow:
                     "succeeded": self.runs.succeeded,
                     "zero_yield": self.runs.zero_yield,
                     "latest_at": (self.runs.latest_at.isoformat() if self.runs.latest_at else None),
+                    "policy_blocked": self.runs.policy_blocked,
+                    "policy_refusal_urls": list(self.runs.policy_refusal_urls),
+                    "last_policy_refusal_at": (
+                        self.runs.last_policy_refusal_at.isoformat() if self.runs.last_policy_refusal_at else None
+                    ),
+                    "last_policy_refusal_reason": self.runs.last_policy_refusal_reason,
+                    "last_consulted_success_at": (
+                        self.runs.last_consulted_success_at.isoformat() if self.runs.last_consulted_success_at else None
+                    ),
                 }
                 if self.runs
                 else None
@@ -993,27 +1116,28 @@ def _worst(seen: Sequence[HostVerdict | None]) -> PolicyStatus:
     return PolicyStatus.UNKNOWN
 
 
-def policy_status_of(
+def policy_status_of(  # noqa: PLR0913 - fetched and policy-refused URLs are distinct evidence inputs
     module: str,
     verdicts: Mapping[str, HostVerdict],
     *,
     observed_urls: Sequence[str] = (),
+    policy_refusal_urls: Sequence[str] = (),
     crawler_dir: Path = CRAWLER_DIR,
     policy_dir: Path = ROBOTS_DIR,
 ) -> tuple[PolicyStatus, PolicyBasis]:
     """Return what a crawler's sources permit, and how that was determined.
 
-    Prefers the URLs the ledger recorded over the crawler's source text, and says
-    which it used. The preference is not arbitrary: a source scan is an inference
-    about code, and a URL assembled at runtime is invisible to it, so a crawler
-    can read as permitted while production refuses it. The ledger's URL is also
-    the precise path, which settles questions like a host allowing `/` while
-    refusing `/Player/Trade.aspx`.
+    Prefers ledger URL evidence over the crawler's source text, and says which
+    kind it used. Fetched URLs and explicitly refused URLs are evaluated together
+    but remain separate in the run summary: recording a fallback refusal must not
+    claim that the fallback was fetched. A source scan is only an inference about
+    code and can miss runtime-assembled paths such as `/Player/Trade.aspx`.
 
     Args:
         module: Crawler module stem, without ``.py``.
         verdicts: Recorded verdicts by host, judged at the root path.
         observed_urls: URLs the ledger recorded this crawler fetching.
+        policy_refusal_urls: URLs refused by policy before they were fetched.
         crawler_dir: Directory holding the crawler modules.
         policy_dir: Directory holding the per-host snapshots.
 
@@ -1021,8 +1145,10 @@ def policy_status_of(
         The verdict, and the basis it came from.
 
     """
-    if observed_urls:
-        return _worst([verdict_for_url(url, policy_dir=policy_dir) for url in observed_urls]), PolicyBasis.OBSERVED
+    if observed_urls or policy_refusal_urls:
+        urls = (*observed_urls, *policy_refusal_urls)
+        basis = PolicyBasis.POLICY_REFUSAL if policy_refusal_urls else PolicyBasis.OBSERVED
+        return _worst([verdict_for_url(url, policy_dir=policy_dir) for url in urls]), basis
     domains = source_domains(module, crawler_dir=crawler_dir)
     if not domains:
         return PolicyStatus.UNKNOWN, PolicyBasis.NONE
@@ -1148,47 +1274,13 @@ def run_summaries(session: Session, *, window_hours: int = RUN_WINDOW_HOURS) -> 
         logger.info("crawl_execution_runs is not readable; skipping the run measurement", exc_info=True)
         return {}
 
-    # Aggregated here rather than in SQL for the same reason the table age is:
-    # `count(*) FILTER (...)` and `make_interval` are PostgreSQL, and a
-    # measurement that cannot run against a test database is a measurement whose
-    # error handling silently replaces it with nothing.
-    summaries: dict[str, list[int]] = {}
-    latest_at: dict[str, datetime] = {}
-    urls: dict[str, list[str]] = {}
-    for crawler, status, records_read, records_written, started_at, error_code, checkpoint, source_url in rows:
-        if source_url:
-            # A sweep names every source it reads, joined; judging the joined
-            # string as one URL would read only its first host. `food` and
-            # `award` both record more than one, and the second host is where a
-            # refusal hides.
-            for recorded in str(source_url).split(MULTI_SOURCE_SEPARATOR):
-                url = recorded.strip()
-                if url:
-                    urls.setdefault(str(crawler), []).append(url)
-        counts = summaries.setdefault(str(crawler), [0, 0, 0, 0])
-        counts[0] += 1
-        if status == "success":
-            counts[1] += 1
-            if not (records_read or 0) and not (records_written or 0):
-                counts[2] += 1
-        if is_refusal(error_code=error_code, checkpoint=checkpoint):
-            counts[3] += 1
-        if started_at is not None:
-            seen = latest_at.get(str(crawler))
-            latest_at[str(crawler)] = started_at if seen is None or started_at > seen else seen
-    return {
-        crawler: RunSummary(
-            crawler=crawler,
-            window_hours=window_hours,
-            total=counts[0],
-            succeeded=counts[1],
-            zero_yield=counts[2],
-            latest_at=latest_at.get(crawler),
-            policy_blocked=counts[3],
-            observed_urls=tuple(dict.fromkeys(urls.get(crawler, []))),
-        )
-        for crawler, counts in summaries.items()
-    }
+    # Fold in Python rather than using PostgreSQL-only aggregate expressions, so
+    # the same ledger query is usable in the SQLite inventory tests.
+    summaries: dict[str, _RunSummaryAccumulator] = {}
+    for row in rows:
+        crawler = str(row[0])
+        summaries.setdefault(crawler, _RunSummaryAccumulator()).record(row)
+    return {crawler: summary.build(crawler, window_hours) for crawler, summary in summaries.items()}
 
 
 def rag_chunk_counts(session: Session) -> dict[str, int]:
@@ -1375,10 +1467,19 @@ def _build_rows(
     for module in discover_crawler_modules(crawler_dir=sources.crawler_dir):
         declaration = DECLARED.get(module)
         table_measurements = measurements.get(module, ())
+        ledger_name = (
+            declaration.ledger_name
+            if declaration and declaration.ledger_name
+            else module.removesuffix(
+                "_crawler",
+            )
+        )
+        run_summary = ledger.runs.get(ledger_name)
         status, basis = policy_status_of(
             module,
             sources.verdicts,
             observed_urls=ledger.observed.get(module.removesuffix("_crawler"), ()),
+            policy_refusal_urls=run_summary.policy_refusal_urls if run_summary else (),
             crawler_dir=sources.crawler_dir,
             policy_dir=sources.policy_dir,
         )
@@ -1392,9 +1493,7 @@ def _build_rows(
                 declaration=declaration,
                 measurements=table_measurements,
                 rag_chunks=sum(chunks.get(m.table, 0) for m in table_measurements),
-                runs=ledger.runs.get(declaration.ledger_name or module.removesuffix("_crawler"))
-                if declaration
-                else None,
+                runs=run_summary if declaration else None,
                 consumers=(consumers_of(declaration.repository) if declaration and declaration.repository else ()),
             ),
         )

@@ -15,7 +15,21 @@ from src.models.team_stats import TeamSeasonBatting, TeamSeasonPitching
 from src.repositories.oracle_upsert import upsert_model_by_unique_keys
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from sqlalchemy.orm import Session
+
+
+#: Ceiling on the bind parameters a single statement may carry.
+#:
+#: PostgreSQL's frontend/backend protocol carries the parameter count as an
+#: int16, so a statement binding more than 65535 values is rejected with
+#: "number of parameters must be between 0 and 65535". A multi-row VALUES upsert
+#: binds every column of every row, and a season's rankings are thousands of
+#: rows wide enough to cross that line -- which is how ``rebuild_rankings`` died
+#: mid-pipeline. The limit is a property of the statement, not of the row count,
+#: so batching has to be derived from the row width.
+MAX_BIND_PARAMETERS = 65_535
 
 
 class BaseStatsUpsertRepository:
@@ -75,26 +89,50 @@ class BaseStatsUpsertRepository:
                 for payload in cleaned:
                     upsert_model_by_unique_keys(self.session, self.model, payload, self.unique_keys)
             else:
-                # Group records by their column key-set so we can bulk-execute
-                # each group in one statement instead of one-per-record.
-                groups: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
-                for payload in cleaned:
-                    groups[tuple(sorted(payload.keys()))].append(payload)
-
-                for group in groups.values():
-                    # Build stmt from the first record (representative shape)
-                    stmt = self._build_insert_stmt(group[0])
-                    if len(group) == 1:
-                        self.session.execute(stmt)
-                    else:
-                        # Re-build as VALUES-list stmt for bulk insert
-                        bulk_stmt = self._build_bulk_insert_stmt(group)
-                        self.session.execute(bulk_stmt)
+                self._execute_grouped_upserts(cleaned)
 
             return len(cleaned)
         finally:
             if db_type == "sqlite":
                 self.session.execute(text("PRAGMA foreign_keys = ON"))
+
+    def _execute_grouped_upserts(self, payloads: list[dict[str, Any]]) -> None:
+        """Send records as batched multi-row upserts, one run per column key-set.
+
+        Records are grouped by the columns they actually carry so a shape can
+        share a statement instead of costing one statement per record.
+        """
+        groups: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
+        for payload in payloads:
+            groups[tuple(sorted(payload.keys()))].append(payload)
+
+        for group in groups.values():
+            if len(group) == 1:
+                # A single record needs no VALUES list; the plain upsert carries
+                # the same shape in one row.
+                self.session.execute(self._build_insert_stmt(group[0]))
+                continue
+            for batch in self._batched(group):
+                self.session.execute(self._build_bulk_insert_stmt(batch))
+
+    def _batched(self, payloads: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+        """Split same-shaped payloads into statements that fit the parameter ceiling.
+
+        Args:
+            payloads: Payloads sharing one column key-set.
+
+        Yields:
+            Consecutive slices whose row count times column count stays within
+            :data:`MAX_BIND_PARAMETERS`.
+
+        """
+        per_row = max(1, len(payloads[0]))
+        batch_size = max(1, MAX_BIND_PARAMETERS // per_row)
+        if len(payloads) <= batch_size:
+            yield payloads
+            return
+        for start in range(0, len(payloads), batch_size):
+            yield payloads[start : start + batch_size]
 
     def _filter_model_fields(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Filter out keys that are not present in the model's columns.

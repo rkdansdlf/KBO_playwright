@@ -8,14 +8,20 @@ import pytest
 from src.crawlers.http_client import CrawlerHttpClient
 from src.crawlers.preview_crawler import PreviewCrawler
 from src.crawlers.result import CrawlOutcome, CrawlResult
+from src.utils.compliance import ComplianceDecision, ComplianceResult
+
+
+def _policy(allowed: bool) -> ComplianceResult:
+    decision = ComplianceDecision.ALLOWED if allowed else ComplianceDecision.ROBOTS_BLOCKED
+    return ComplianceResult(decision)
 
 
 @pytest.fixture(autouse=True)
 def _allow_source(monkeypatch) -> None:
     """Keep transport tests offline and avoid consulting robots.txt."""
     monkeypatch.setattr(
-        "src.crawlers.preview_crawler.compliance.is_allowed",
-        AsyncMock(return_value=True),
+        "src.crawlers.preview_crawler.compliance.check_url",
+        AsyncMock(return_value=_policy(True)),
     )
 
 
@@ -86,8 +92,8 @@ async def test_disallowed_source_does_not_call_either_transport(monkeypatch) -> 
     client = MagicMock(spec=CrawlerHttpClient)
     client.post_json = AsyncMock()
     crawler = PreviewCrawler(http_client=client)
-    allowed = AsyncMock(return_value=False)
-    monkeypatch.setattr("src.crawlers.preview_crawler.compliance.is_allowed", allowed)
+    allowed = AsyncMock(return_value=_policy(False))
+    monkeypatch.setattr("src.crawlers.preview_crawler.compliance.check_url", allowed)
     page = MagicMock()
     page.request.post = AsyncMock()
 

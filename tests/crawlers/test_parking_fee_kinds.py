@@ -89,6 +89,27 @@ class TestTheRepositoryUpsertsByLotAndKind:
         assert len(rows) == 1
         assert rows[0].amount_krw == 6000
 
+    def test_a_second_write_in_one_transaction_upserts_without_autoflush(self, factory: sessionmaker) -> None:
+        """Prod sessions run ``autoflush=False``; the test factory does not.
+
+        Without a flush on insert the second ``save`` cannot see the pending
+        row, inserts a duplicate, and the commit violates
+        ``uq_parking_fee_kind`` -- the LG parking save's nightly failure from
+        2026-12-05. ``ParkingLotRepository.save`` already flushed; this pins
+        the fee-kind repository to the same behaviour.
+        """
+        lot = _seed_lot(factory)
+        with factory() as session:
+            session.autoflush = False
+            repo = ParkingFeeKindRepository(session)
+            repo.save({"parking_lot_id": lot.id, "fee_kind": "회원", "amount_krw": 10000})
+            repo.save({"parking_lot_id": lot.id, "fee_kind": "회원", "amount_krw": 20000})
+            session.commit()
+            rows = repo.get_by_lot(lot.id)
+
+        assert len(rows) == 1
+        assert rows[0].amount_krw == 20000
+
     def test_get_by_lot_orders_by_kind(self, factory: sessionmaker) -> None:
         lot = _seed_lot(factory)
         with factory() as session:
@@ -99,6 +120,28 @@ class TestTheRepositoryUpsertsByLotAndKind:
             kinds = [r.fee_kind for r in repo.get_by_lot(lot.id)]
 
         assert kinds == ["기본", "일일", "추가"]
+
+
+class TestParsingDeduplicatesFeeKinds:
+    def test_duplicate_kinds_keep_the_first_stated_amount(self) -> None:
+        """The Jamsil page repeats the fee block and tiers 회원 by 강습일.
+
+        One (lot, kind) row holds one amount, so duplicates collapse to the
+        first amount stated instead of violating ``uq_parking_fee_kind`` when
+        the save replays them.
+        """
+        html = (
+            "<html><body>회원 10,000원 회원 20,000원 회원 30,000원 "
+            "소형 6,000원 대형 12,000원 소형 6,000원 대형 12,000원</body></html>"
+        )
+
+        lots = ParkingCrawler()._parse_parking_page(html, {"stadium_id": "JAMSIL"})
+
+        assert lots[0]["fee_rules"] == [
+            {"label": "회원", "amount": 10000},
+            {"label": "소형", "amount": 6000},
+            {"label": "대형", "amount": 12000},
+        ]
 
 
 class TestTheLiveCrawlSavesTheKinds:

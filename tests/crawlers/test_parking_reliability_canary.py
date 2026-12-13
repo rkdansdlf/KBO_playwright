@@ -72,6 +72,27 @@ def _wire_sessions(monkeypatch: pytest.MonkeyPatch, session_factory: sessionmake
     monkeypatch.setattr("src.services.crawl_dead_letter_service.SessionLocal", session_factory)
 
 
+@pytest.fixture(autouse=True)
+def _three_parking_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the sweep a third team, whatever the live source list holds.
+
+    The contracts in this file are about fee-less pages, per-team write
+    isolation and partial runs; they must not go silent just because a live
+    source was retired (SS was, on 2026-12-07, after its page published no
+    fees at all). The SS entry is synthetic and exists only in-process.
+    """
+    sources = {
+        **TEAM_PARKING_SOURCES,
+        "SS": {
+            "source_key": "test_daegu_parking",
+            "stadium_id": "DAEGU",
+            "url": "https://example.invalid/daegu-parking",
+        },
+    }
+    monkeypatch.setattr("src.crawlers.parking_crawler.TEAM_PARKING_SOURCES", sources)
+    monkeypatch.setattr(f"{__name__}.TEAM_PARKING_SOURCES", sources)
+
+
 def _crawler(failing_urls: set[str] | None = None) -> ParkingCrawler:
     failing = failing_urls or set()
 
