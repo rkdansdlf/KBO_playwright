@@ -10,6 +10,8 @@ go manual) plus the executor's nested-lock and idempotence guards.
 
 from __future__ import annotations
 
+import json
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
@@ -458,6 +460,103 @@ class TestMetricsExposition:
         assert families["kbo_reconciliation_oldest_missing_age_seconds"] == "gauge"
         assert families["kbo_recovery_attempts"] == "counter"
         assert families["kbo_scheduler_lock_wait_seconds"] == "histogram"
+
+
+class TestProcessClaimRace:
+    """The recovery claim is a file/advisory lock, not a thread lock.
+
+    The in-process race test injects its own probe, so it proves the executor
+    honours a busy claim but not that the *default* claim actually excludes a
+    second OS process. Gate B needs the latter: two executors in different
+    processes racing one identity must not both spend budget.
+    """
+
+    def _claim_program(
+        self,
+        ledger_path: str,
+        *,
+        block_seconds: float,
+        print_result: bool,
+    ) -> str:
+        return (
+            "import json, sys, time\n"
+            "from pathlib import Path\n"
+            "from src.scheduler.config import KST\n"
+            "from src.scheduler.reconciliation import (\n"
+            "    AttemptLedger, Decision, DecisionStatus, Evidence, EvidenceStatus,\n"
+            "    candidate_identities, execute_decision,\n"
+            ")\n"
+            "from datetime import datetime\n"
+            "now = datetime(2026, 12, 7, 7, 5, tzinfo=KST)\n"
+            "identity = next(i for i in candidate_identities(now) "
+            "if i.job_id == 'crawl_daily_games' and i.logical_slot.date().isoformat() == '2026-12-07')\n"
+            "class P:\n"
+            "    def evidence_for(self, _i, _p):\n"
+            "        return Evidence(EvidenceStatus.MISSING, 'stub')\n"
+            f"def runner():\n    time.sleep({block_seconds})\n"
+            f"ledger = AttemptLedger(path=Path({ledger_path!r}))\n"
+            "outcome = execute_decision(\n"
+            "    Decision(identity, DecisionStatus.RETRY_ELIGIBLE, 'test'),\n"
+            "    runners={'crawl_daily_games': runner}, evidence_provider=P(), ledger=ledger, now=now)\n"
+            + ("print(json.dumps({'result': outcome.result, 'ran': outcome.ran}))\n" if print_result else "")
+        )
+
+    def test_second_process_is_refused_while_first_holds_the_claim(self, tmp_path) -> None:
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        ledger_path = tmp_path / "ledger.json"
+        repo_root = Path(__file__).resolve().parents[2]
+        holder_code = self._claim_program(str(ledger_path), block_seconds=8.0, print_result=True)
+        contender_code = self._claim_program(str(ledger_path), block_seconds=0.0, print_result=True)
+
+        holder = subprocess.Popen(
+            [sys.executable, "-c", holder_code],
+            cwd=repo_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            # Wait until the holder has actually entered its runner: the
+            # attempt is recorded before the runner starts, so the ledger
+            # appearing is the synchronization point.
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if ledger_path.exists():
+                    break
+                if holder.poll() is not None:
+                    break
+                time.sleep(0.1)
+            assert ledger_path.exists(), "holder never recorded its attempt"
+
+            contender = subprocess.run(
+                [sys.executable, "-c", contender_code],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            assert contender.returncode == 0, contender.stderr
+            payload = json.loads(contender.stdout.strip().splitlines()[-1])
+            assert payload == {"result": "claim_busy", "ran": False}
+
+            stdout, stderr = holder.communicate(timeout=30)
+            assert holder.returncode == 0, stderr
+            holder_payload = json.loads(stdout.strip().splitlines()[-1])
+            assert holder_payload["ran"] is True
+        finally:
+            if holder.poll() is None:
+                holder.kill()
+                holder.wait(timeout=10)
+
+        ledger = AttemptLedger(path=ledger_path)
+        ledger.load()
+        assert ledger.load_failed is False
+        key = "crawl_daily_games|2026-12-06|2026-12-07"
+        assert ledger.attempts_for(key) == 1
 
 
 class TestHardeningR1toR7:
