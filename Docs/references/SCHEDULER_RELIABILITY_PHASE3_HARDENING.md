@@ -180,6 +180,41 @@ Gate B therefore stays **CONDITIONAL GO** and LIMITED_RECOVERY stays
 host is deployed on `dab9bce9` (Docker, `source=env` provenance confirmed
 2026-12-13); OBSERVE clock starts at the 2026-12-14 07:05 tick.
 
+### Gate B composition addendum (2026-12-14, isolated PG16 + ledger fix)
+
+The composition gap above was closed by an isolated local PostgreSQL 16.16
+(Homebrew, trust auth, disposable data dir on 127.0.0.1) — never production:
+
+- Holder process acquires the claim through the real `pg_advisory_lock`
+  path (`DATABASE_URL` PostgreSQL, `ENVIRONMENT=production`) and blocks
+  inside its runner.
+- Contender process is refused: `claim_busy`, `ran=False`, no budget spent.
+- Holder is SIGKILLed; the advisory lock frees on session drop and a fresh
+  process acquires the claim and runs.
+
+That run exposed a real defect the file-lock test could not see:
+`AttemptLedger` never re-read the file, so a second process starting from
+an empty in-memory ledger overwrote the first process's recorded spend
+(`attempts` stayed 1 after two spends). The claim lock serialized *who
+runs*, but the budget ledger was not shared across processes.
+
+Fix (`5536a522`): `record_attempt` / `set_result` reload before writing,
+`load()` clears `load_failed` on success, and `_recheck_inside_claim`
+reloads the ledger (fail-closed on unreadable) before judging budget.
+Reload failure mutates nothing. Regression:
+`TestProcessClaimRace` now kills the holder mid-run and asserts the retry
+spends the second unit on top of the first (`attempts == 2`). Re-running
+the composition check after the fix: contender `claim_busy`, retry runs,
+`attempts == 2`, `load_failed == False`.
+
+With this, Gate B evidence is: primitive on PG (CI) + claim race across
+processes (local) + executor composition on PG (isolated local). The
+remaining Gate B-adjacent item is the **normal scheduled job vs recovery
+executor** race on PG, which needs the scheduler process itself; that is
+covered at mock level and by the tier-lock contract, and is recorded as a
+residual rather than claimed here. LIMITED_RECOVERY remains **NO-GO**
+pending 7-day OBSERVE data.
+
 ## Remaining risks
 
 - Claim lock is host-local (file/advisory via ForceProcessLock on the
