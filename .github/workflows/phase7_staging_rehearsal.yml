@@ -2,6 +2,12 @@ name: Phase 7 Ephemeral Staging Rehearsal
 
 on:
   workflow_dispatch:
+    inputs:
+      bega_ai_ref:
+        description: "bega_AI commit SHA (40 hex). Keep equal to the KBO_platform bega_AI submodule pointer that will be deployed."
+        required: true
+        default: "64b049851b66abe44c2e297a909de179dc2b3440"
+        type: string
 
 permissions:
   contents: read
@@ -21,12 +27,35 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Validate bega_AI ref
+        env:
+          BEGA_AI_REF: ${{ inputs.bega_ai_ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${BEGA_AI_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::bega_ai_ref must be a full 40-hex commit SHA, got: ${BEGA_AI_REF}"
+            exit 1
+          fi
+
       - name: Checkout bega_AI
         uses: actions/checkout@v7
         with:
           repository: rkdansdlf/bega_AI
+          ref: ${{ inputs.bega_ai_ref }}
           path: bega_AI
           persist-credentials: false
+
+      - name: Verify bega_AI checkout SHA
+        env:
+          BEGA_AI_REF: ${{ inputs.bega_ai_ref }}
+        run: |
+          set -euo pipefail
+          actual="$(git -C bega_AI rev-parse HEAD)"
+          if [[ "${actual}" != "${BEGA_AI_REF}" ]]; then
+            echo "::error::bega_AI checkout ${actual} does not match requested ${BEGA_AI_REF}"
+            exit 1
+          fi
+          echo "bega_AI rehearsal SHA: ${actual}" | tee -a "${GITHUB_STEP_SUMMARY}"
 
       - uses: ./.github/actions/kbo-job-setup
         with:
