@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import and_, exists, or_, select
 
 from src.constants import FINAL_PBP_MARKER
-from src.models.crawl_dead_letter import SETTLED_DLQ_STATUSES, CrawlDeadLetter
+from src.models.crawl_dead_letter import SETTLED_DLQ_STATUSES, CrawlDeadLetter, DlqStatus
 from src.models.game import Game, GameBattingStat, GameEvent, GamePitchingStat, GamePlayByPlay
 from src.services.game_collection.models import (
     DETAIL_IMPOSSIBLE_STATUSES,
@@ -26,6 +28,61 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 
+#: Days an ``exhausted`` letter keeps a game out of collection (``0`` = forever).
+#: Five failed attempts are evidence about those attempts, not a verdict on the
+#: source: a record that was unpublished in October can exist in December.
+DEFAULT_DLQ_RECHECK_DAYS = 30
+
+
+def dlq_recheck_days() -> int:
+    """Return the settled-letter re-check interval in days (``0`` disables it)."""
+    raw = os.getenv("DLQ_RECHECK_DAYS")
+    if raw is None:
+        return DEFAULT_DLQ_RECHECK_DAYS
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_DLQ_RECHECK_DAYS
+
+
+def settled_recheck_cutoff(now: datetime | None = None) -> datetime | None:
+    """Return the cutoff before which an exhausted letter stops excluding.
+
+    ``None`` means no cutoff: the letter excludes forever
+    (``DLQ_RECHECK_DAYS=0``). ``crawl_dead_letters.updated_at`` is naive UTC --
+    ``func.now()`` written into a timestamp-without-timezone column under a UTC
+    session -- so the cutoff is naive UTC too (the schema-wide convention).
+    """
+    days = dlq_recheck_days()
+    if days <= 0:
+        return None
+    reference = now or datetime.now(UTC).replace(tzinfo=None)
+    return reference - timedelta(days=days)
+
+
+def _settled_conditions() -> list[object]:
+    """Return the predicates for a settled letter that still excludes a game.
+
+    ``exhausted`` is re-checked after the interval; ``ignored`` is not. The
+    first is the system's own conclusion after five attempts, and a machine
+    rule may revisit the machine's conclusion. The second is an operator's
+    explicit decision that the work is not worth doing -- bringing it back on
+    a timer would silently overrule the person who made it.
+    """
+    cutoff = settled_recheck_cutoff()
+    if cutoff is None:
+        return [CrawlDeadLetter.status.in_(SETTLED_DLQ_STATUSES)]
+    return [
+        or_(
+            and_(
+                CrawlDeadLetter.status == DlqStatus.EXHAUSTED.value,
+                CrawlDeadLetter.updated_at >= cutoff,
+            ),
+            CrawlDeadLetter.status == DlqStatus.IGNORED.value,
+        ),
+    ]
+
+
 def settled_dead_letter_exists() -> object:
     """Return correlated ``EXISTS`` matching a settled ``game_detail`` dead letter."""
     return exists().where(
@@ -35,7 +92,7 @@ def settled_dead_letter_exists() -> object:
             CrawlDeadLetter.game_id == Game.game_id,
             CrawlDeadLetter.target_id == Game.game_id,
         ),
-        CrawlDeadLetter.status.in_(SETTLED_DLQ_STATUSES),
+        *_settled_conditions(),
     )
 
 
@@ -49,7 +106,7 @@ def settled_game_ids(session: Session, game_ids: Iterable[str]) -> set[str]:
         .where(
             CrawlDeadLetter.target_type == GAME_DETAIL_TARGET_TYPE,
             CrawlDeadLetter.crawler == GAME_DETAIL_CRAWLER_NAME,
-            CrawlDeadLetter.status.in_(SETTLED_DLQ_STATUSES),
+            *_settled_conditions(),
             or_(
                 CrawlDeadLetter.game_id.in_(list(wanted)),
                 CrawlDeadLetter.target_id.in_(list(wanted)),

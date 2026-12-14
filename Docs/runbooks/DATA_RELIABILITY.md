@@ -1044,6 +1044,7 @@ Prometheus `db_availability` collector and the alert rules under `monitoring/`.
 | `KBO_ALLOW_SNAPSHOT_PERSIST` | unset | opt-in for `snapshot replay --persist` |
 | `CRAWL_EVIDENCE_DIR` | `data/crawl_evidence` | evidence root; replay rejects paths outside it |
 | `DLQ_STALE_RETRYING_SECONDS` | `1800` | a `retrying` letter older than this is rescued |
+| `DLQ_RECHECK_DAYS` | `30` | an `exhausted` letter older than this stops excluding its game from collection (`0` = exclude forever; `ignored` is never re-checked) |
 | `DLQ_RUN_STALE_SECONDS` | `3600` | an interrupted replay run older than this is finalized |
 | `SNAPSHOT_DRIFT_SAMPLE_LIMIT` | `100` | snapshots validated per drift run |
 | `SNAPSHOT_DRIFT_MAX` | `0` | drifted snapshots tolerated before the gate fails |

@@ -24,7 +24,7 @@ The filter has to cut both ways, and the edges are where it is easy to get wrong
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -37,6 +37,11 @@ from src.services.game_collection_service import load_game_targets_from_db
 
 GAME_ID = "20241124USVE0"
 GAME_DATE = date(2024, 11, 24)
+
+
+def _days_ago(days: int) -> datetime:
+    """Return a naive-UTC timestamp the schema can store."""
+    return datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
 
 
 @pytest.fixture
@@ -69,21 +74,23 @@ def _letter(
     target_type: str = "game",
     game_id: str | None = GAME_ID,
     target_id: str | None = GAME_ID,
+    updated_at: datetime | None = None,
 ) -> None:
     with session_factory() as session:
-        session.add(
-            CrawlDeadLetter(
-                dlq_id=f"dlq-{status}-{crawler}-{game_id}-{target_id}",
-                original_run_id="run-1",
-                crawler=crawler,
-                target_type=target_type,
-                target_id=target_id,
-                game_id=game_id,
-                failure_stage="fetch",
-                error_code="FETCH_HTTP_ERROR",
-                status=status,
-            ),
+        letter = CrawlDeadLetter(
+            dlq_id=f"dlq-{status}-{crawler}-{game_id}-{target_id}-{updated_at}",
+            original_run_id="run-1",
+            crawler=crawler,
+            target_type=target_type,
+            target_id=target_id,
+            game_id=game_id,
+            failure_stage="fetch",
+            error_code="FETCH_HTTP_ERROR",
+            status=status,
         )
+        if updated_at is not None:
+            letter.updated_at = updated_at
+        session.add(letter)
         session.commit()
 
 
@@ -321,3 +328,96 @@ class TestSettledUnlessRelayFinished:
 
         with session_factory() as session:
             assert settled_unless_relay_finished(session, set()) == set()
+
+
+class TestTheRecheckInterval:
+    """An ``exhausted`` letter is re-checked; an ``ignored`` one is not.
+
+    Five failed attempts are evidence about those attempts, not a verdict on the
+    source forever: a record that was unpublished in October can exist in
+    December. An ``ignored`` letter is different in kind -- a person decided --
+    so no timer may overrule it.
+    """
+
+    def test_a_fresh_exhausted_letter_still_excludes(self, session_factory) -> None:
+        _game(session_factory)
+        _letter(session_factory, status=DlqStatus.EXHAUSTED.value, updated_at=_days_ago(1))
+
+        assert _targets() == []
+
+    def test_an_exhausted_letter_older_than_the_interval_stops_excluding(self, session_factory) -> None:
+        _game(session_factory)
+        _letter(session_factory, status=DlqStatus.EXHAUSTED.value, updated_at=_days_ago(31))
+
+        assert _targets() == [GAME_ID]
+
+    def test_just_inside_the_interval_still_excludes(self, session_factory) -> None:
+        _game(session_factory)
+        _letter(session_factory, status=DlqStatus.EXHAUSTED.value, updated_at=_days_ago(29))
+
+        assert _targets() == []
+
+    def test_an_ignored_letter_excludes_however_old(self, session_factory) -> None:
+        """The operator's decision is not the system's to revisit on a timer."""
+        _game(session_factory)
+        _letter(session_factory, status=DlqStatus.IGNORED.value, updated_at=_days_ago(400))
+
+        assert _targets() == []
+
+    def test_zero_keeps_the_old_permanent_rule(self, session_factory, monkeypatch) -> None:
+        monkeypatch.setenv("DLQ_RECHECK_DAYS", "0")
+        _game(session_factory)
+        _letter(session_factory, status=DlqStatus.EXHAUSTED.value, updated_at=_days_ago(4000))
+
+        assert _targets() == []
+
+    def test_a_negative_value_also_means_permanent(self, session_factory, monkeypatch) -> None:
+        monkeypatch.setenv("DLQ_RECHECK_DAYS", "-5")
+        _game(session_factory)
+        _letter(session_factory, status=DlqStatus.EXHAUSTED.value, updated_at=_days_ago(4000))
+
+        assert _targets() == []
+
+    def test_the_interval_is_configurable(self, session_factory, monkeypatch) -> None:
+        monkeypatch.setenv("DLQ_RECHECK_DAYS", "7")
+        _game(session_factory)
+        _letter(session_factory, status=DlqStatus.EXHAUSTED.value, updated_at=_days_ago(8))
+
+        assert _targets() == [GAME_ID]
+
+    def test_an_invalid_value_falls_back_to_the_default(self, session_factory, monkeypatch) -> None:
+        monkeypatch.setenv("DLQ_RECHECK_DAYS", "not-a-number")
+        _game(session_factory)
+        _letter(session_factory, status=DlqStatus.EXHAUSTED.value, updated_at=_days_ago(31))
+
+        assert _targets() == [GAME_ID]
+
+    def test_the_batch_lookup_applies_the_same_rule(self, session_factory, monkeypatch) -> None:
+        from src.services.game_collection_service import settled_game_ids
+
+        monkeypatch.setenv("DLQ_RECHECK_DAYS", "7")
+        _letter(session_factory, status=DlqStatus.EXHAUSTED.value, updated_at=_days_ago(8))
+
+        with session_factory() as session:
+            assert settled_game_ids(session, {GAME_ID}) == set()
+
+    def test_the_batch_lookup_keeps_a_fresh_one(self, session_factory) -> None:
+        from src.services.game_collection_service import settled_game_ids
+
+        _letter(session_factory, status=DlqStatus.EXHAUSTED.value, updated_at=_days_ago(1))
+
+        with session_factory() as session:
+            assert settled_game_ids(session, {GAME_ID}) == {GAME_ID}
+
+    def test_the_relay_exception_still_wins_for_an_old_letter(self, session_factory) -> None:
+        _game(session_factory, finished_relay=True)
+        _letter(session_factory, status=DlqStatus.EXHAUSTED.value, updated_at=_days_ago(400))
+
+        assert _targets() == [GAME_ID]
+
+    def test_the_cutoff_is_naive_utc_and_injectable(self, monkeypatch) -> None:
+        from src.services.game_collection.targets import settled_recheck_cutoff
+
+        monkeypatch.setenv("DLQ_RECHECK_DAYS", "30")
+
+        assert settled_recheck_cutoff(now=datetime(2026, 12, 14, 12)) == datetime(2026, 11, 14, 12)
