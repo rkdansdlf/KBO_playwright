@@ -13,11 +13,14 @@ from src.services.rag_legacy_content_match import (
     PARSE_FAILED,
     UNMATCHED,
     LegacySourceRow,
+    legacy_key_pattern,
     match_award,
     match_movement,
+    match_team_event,
     match_team_history,
     normalize_award_category,
     normalize_award_type,
+    normalize_event_title,
     normalize_source_team_name,
     parse_fields,
     team_franchise_ids,
@@ -381,3 +384,114 @@ class TestMatchTeamHistory:
         outcome = match_team_history(body, by_key)
         assert outcome.reason == FIELD_CONFLICT
         assert outcome.candidates == (7,)
+
+
+TEAM_EVENT_BODY = "이벤트: 엘린이 하이파이브 (7월 5일) | 유형: promotion | 팀: LG | 상태: unknown"
+TEAM_EVENT_TITLE = "엘린이 하이파이브 (7월 5일)"
+
+
+class TestMatchTeamEvent:
+    """A team-event chunk is one line: title, type, team, status.
+
+    The title identifies and the team only splits rows that share one -- the
+    same shape as movements, and the same reason for checking the team rather
+    than trusting it.
+    """
+
+    def test_a_unique_title_matches(self) -> None:
+        by_title = {normalize_event_title(TEAM_EVENT_TITLE): [LegacySourceRow(1, "team_1")]}
+
+        outcome = match_team_event(TEAM_EVENT_BODY, by_title, {})
+
+        assert outcome.reason == MATCHED
+        assert outcome.natural_source_row_id == "team_1"
+        # The team was checked and could not contradict: the only candidate
+        # names none, so it is not evidence against the pairing.
+        assert outcome.matched_fields == ("title",)
+
+    def test_the_team_splits_rows_that_share_a_title(self) -> None:
+        by_title = {
+            normalize_event_title(TEAM_EVENT_TITLE): [
+                LegacySourceRow(1, "lg", team_code="LG"),
+                LegacySourceRow(2, "do", team_code="DO"),
+            ]
+        }
+
+        outcome = match_team_event(TEAM_EVENT_BODY, by_title, {})
+
+        assert outcome.reason == MATCHED
+        assert outcome.source_row_id == 1
+
+    def test_a_korean_team_name_resolves_to_its_code(self) -> None:
+        body = "이벤트: x | 유형: promotion | 팀: 두산 | 상태: unknown"
+        by_title = {
+            normalize_event_title("x"): [
+                LegacySourceRow(1, "lg", team_code="LG"),
+                LegacySourceRow(2, "do", team_code="DO"),
+            ]
+        }
+
+        outcome = match_team_event(body, by_title, {"두산": "DO"})
+
+        assert outcome.source_row_id == 2
+
+    def test_a_team_no_candidate_has_is_a_conflict(self) -> None:
+        body = "이벤트: x | 유형: promotion | 팀: NC | 상태: unknown"
+        by_title = {normalize_event_title("x"): [LegacySourceRow(1, "lg", team_code="LG")]}
+
+        assert match_team_event(body, by_title, {}).reason == FIELD_CONFLICT
+
+    def test_without_a_team_two_candidates_are_ambiguous(self) -> None:
+        body = "이벤트: x | 유형: promotion | 상태: unknown"
+        by_title = {
+            normalize_event_title("x"): [
+                LegacySourceRow(1, "a", team_code="LG"),
+                LegacySourceRow(2, "b", team_code="DO"),
+            ]
+        }
+
+        outcome = match_team_event(body, by_title, {})
+
+        assert outcome.reason == AMBIGUOUS
+        assert outcome.candidates == (1, 2)
+
+    def test_a_chunk_without_a_title_cannot_be_paired(self) -> None:
+        assert match_team_event("유형: promotion | 팀: LG", {}, {}).reason == PARSE_FAILED
+
+    def test_an_unknown_title_is_unmatched(self) -> None:
+        assert match_team_event(TEAM_EVENT_BODY, {}, {}).reason == UNMATCHED
+
+    def test_whitespace_does_not_decide_a_match(self) -> None:
+        body = "이벤트:  엘린이   하이파이브 (7월 5일) | 유형: promotion | 팀: LG"
+        by_title = {normalize_event_title(TEAM_EVENT_TITLE): [LegacySourceRow(1, "x", team_code="LG")]}
+
+        assert match_team_event(body, by_title, {}).reason == MATCHED
+
+    def test_the_proof_carries_the_chunk_hash(self) -> None:
+        by_title = {normalize_event_title(TEAM_EVENT_TITLE): [LegacySourceRow(1, "x", team_code="LG")]}
+
+        outcome = match_team_event(TEAM_EVENT_BODY, by_title, {})
+
+        assert outcome.chunk_content_hash is not None
+
+
+class TestLegacyKeyShape:
+    """The shape that marks a legacy key is the source's own convention.
+
+    ``team_events`` wrote the bare source id (``1``), everything else wrote
+    ``id=N``. Applying one pattern everywhere would either miss team events or
+    classify a natural key that happens to be digits as legacy.
+    """
+
+    def test_team_events_legacy_keys_are_bare_digits(self) -> None:
+        assert legacy_key_pattern("team_events") == r"^[0-9]+$"
+
+    def test_other_sources_keep_the_id_prefix(self) -> None:
+        assert legacy_key_pattern("awards") == r"^id=[0-9]+$"
+
+    def test_a_bare_digit_is_legacy_only_where_digits_are_the_convention(self) -> None:
+        import re
+
+        assert re.match(legacy_key_pattern("team_events"), "1")
+        assert not re.match(legacy_key_pattern("awards"), "1")
+        assert not re.match(legacy_key_pattern("team_events"), "team_2026_promotion")

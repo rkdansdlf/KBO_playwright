@@ -163,9 +163,13 @@ class TestNonTargetProtection:
         res_pitch = _match_one("player_season_pitching", "2024 시즌 투구 기록 원태인", {})
         assert res_pitch.reason == UNMATCHED
 
-    def test_sources_tuple_strictly_contains_only_three_sources(self) -> None:
-        """Only player_movements, awards, team_history are in SOURCES."""
-        assert set(SOURCES) == {"player_movements", "awards", "team_history"}
+    def test_sources_tuple_contains_only_supported_sources(self) -> None:
+        """The matcher's source list is the approved set, nothing more.
+
+        ``team_events`` joined it once its chunks could be paired by content
+        (title + team) rather than by the numeric ``id`` the census trusts.
+        """
+        assert set(SOURCES) == {"player_movements", "awards", "team_history", "team_events"}
 
     def test_part_split_keys_are_filtered_from_legacy_chunks(self) -> None:
         """#part keys (e.g. id=123#part1) are NOT matched by ^id=[0-9]+$ regex."""

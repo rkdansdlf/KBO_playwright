@@ -38,6 +38,7 @@ from src.db.engine import get_rag_index_session
 from src.services.rag_index_identity import (
     stable_award_source_row_id,
     stable_player_movement_source_row_id,
+    stable_team_event_source_row_id,
     stable_team_history_source_row_id,
 )
 from src.services.rag_legacy_content_match import (
@@ -48,9 +49,12 @@ from src.services.rag_legacy_content_match import (
     LegacyMatchOutcome,
     LegacySourceRow,
     disposition,
+    legacy_key_pattern,
     match_award,
     match_movement,
+    match_team_event,
     match_team_history,
+    normalize_event_title,
     normalize_source_team_name,
 )
 from src.services.rag_rekey_manifest import build_manifest
@@ -59,7 +63,7 @@ from src.utils.team_codes import TEAM_NAME_TO_CODE
 EXIT_OK = 0
 EXIT_STORE_UNREACHABLE = 2
 
-SOURCES = ("player_movements", "awards", "team_history")
+SOURCES = ("player_movements", "awards", "team_history", "team_events")
 #: The applier's vocabulary. ``REKEY`` becomes ``SAFE_REKEY`` (the natural key is
 #: free) and ``DUPLICATE`` becomes ``TARGET_EXISTS_CONTENT_MISMATCH`` (the target
 #: exists and its text differs from this chunk's, so merging would lose one of
@@ -180,6 +184,30 @@ def _team_history_index(session: Session) -> dict:
     return index
 
 
+def _team_event_index(session: Session) -> dict:
+    """Index team-event rows by normalized title, carrying the team code."""
+    from sqlalchemy import select
+
+    from src.models.team_event import TeamEvent
+
+    index: dict[str, list[LegacySourceRow]] = {}
+    statement = select(
+        TeamEvent.id,
+        TeamEvent.event_scope,
+        TeamEvent.team_id,
+        TeamEvent.event_type,
+        TeamEvent.title,
+        TeamEvent.published_at,
+    )
+    for row in session.execute(statement).yield_per(1_000):
+        identity = stable_team_event_source_row_id(row[1], row[2], row[3], row[4], row[5])
+        snap = hashlib.sha256(repr(tuple(row)).encode("utf-8")).hexdigest()
+        index.setdefault(normalize_event_title(row[4]), []).append(
+            LegacySourceRow(int(row[0]), identity, team_code=row[2], source_snapshot_hash=snap),
+        )
+    return index
+
+
 def _legacy_chunks(session: Session, source_table: str) -> list[dict]:
     """Return legacy chunk rows with the CAS fields the applier verifies.
 
@@ -202,7 +230,7 @@ def _legacy_chunks(session: Session, source_table: str) -> list[dict]:
     ).where(
         RagChunk.source_table == source_table,
         RagChunk.index_status == "ACTIVE",
-        RagChunk.source_row_id.regexp_match(r"^id=[0-9]+$"),
+        RagChunk.source_row_id.regexp_match(legacy_key_pattern(source_table)),
     )
     return [
         {
@@ -225,7 +253,7 @@ def _existing_natural_keys(session: Session, source_table: str) -> frozenset[str
 
     statement = select(RagChunk.source_row_id).where(
         RagChunk.source_table == source_table,
-        ~RagChunk.source_row_id.regexp_match(r"^id=[0-9]+$"),
+        ~RagChunk.source_row_id.regexp_match(legacy_key_pattern(source_table)),
     )
     return frozenset(str(row[0]) for row in session.execute(statement).yield_per(1_000))
 
@@ -238,6 +266,8 @@ def _match_one(source_table: str, content: str, indexes: dict) -> LegacyMatchOut
         return match_award(content, exact, by_year_type)
     if source_table == "team_history":
         return match_team_history(content, indexes["team_history"])
+    if source_table == "team_events":
+        return match_team_event(content, indexes["team_events"], TEAM_NAME_TO_CODE)
     return LegacyMatchOutcome(UNMATCHED)
 
 
@@ -254,6 +284,7 @@ def build_report(
         "player_movements": _movement_index(source_session),
         "awards": _award_index(source_session),
         "team_history": _team_history_index(source_session),
+        "team_events": _team_event_index(source_session),
     }
     per_source: list[dict] = []
     entries: list[dict] = []

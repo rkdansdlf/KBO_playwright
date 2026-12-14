@@ -778,3 +778,16 @@ class TestApplyRekey:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_the_approved_sources_are_the_matchers_sources() -> None:
+    """One contract, two files: a source may be rekeyed only if it can be proven.
+
+    The matcher produces the content proof; the applier decides whether that
+    proof is enough to move an identity. Listing a source in one and not the
+    other either blocks a reviewed source or admits an unreviewed one.
+    """
+    from src.cli.rag.apply_rag_rekey import _APPROVED_SOURCE_TABLES
+    from src.cli.rag.match_legacy_content import SOURCES
+
+    assert set(_APPROVED_SOURCE_TABLES) == set(SOURCES)

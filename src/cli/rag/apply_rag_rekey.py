@@ -145,7 +145,15 @@ def _get_current_database_fingerprint() -> str:
 
 
 _MAX_VALIDATION_ERRORS = 5
-_APPROVED_SOURCE_TABLES = frozenset({"awards", "team_history", "player_movements"})
+#: Sources whose content pairing has been reviewed well enough to move an
+#: identity. A manifest naming anything else is refused: the list is the record
+#: of that review, so adding a source is a decision, not a parameter.
+#: ``team_events`` joined on 2026-12-14 after ``match_legacy_content`` paired
+#: 51/51 of its legacy chunks by title+team (0 unsafe) -- before that its only
+#: pairing evidence was the numeric census, which is exactly what the content
+#: proof exists to replace. ``tests/cli/test_apply_rag_rekey.py`` pins this set
+#: to the matcher's ``SOURCES`` so the two cannot drift.
+_APPROVED_SOURCE_TABLES = frozenset({"awards", "team_history", "player_movements", "team_events"})
 
 
 def _validate_entries_proof(entries: list[dict]) -> list[str]:

@@ -163,6 +163,30 @@ TEAM_HISTORY_FIELDS = {
 TEAM_HISTORY_RANKING_FIELD = re.compile(r"순위:\s*([0-9]+)")
 TEAM_HISTORY_CITY_FIELD = re.compile(r"도시:\s*([^\n]+)")
 
+#: Team-event chunks are one pipe-separated line: ``이벤트: … | 유형: … | 팀: … | 상태: …``.
+#: Only the title is required to pair a chunk; the team splits rows that share a title
+#: (the same promotion run for two clubs) and the type is descriptive.
+TEAM_EVENT_FIELDS = {
+    "title": re.compile(r"이벤트:\s*([^|\n]+)"),
+}
+TEAM_EVENT_TEAM_FIELD = re.compile(r"팀:\s*([^|\n]+)")
+
+#: Legacy key shapes. ``id=N`` is the old pipeline's convention, but ``team_events``
+#: wrote the bare source id as the key (``1``, ``10``), so digits alone mark it there.
+DEFAULT_LEGACY_KEY_PATTERN = r"^id=[0-9]+$"
+LEGACY_KEY_PATTERNS: Mapping[str, str] = {"team_events": r"^[0-9]+$"}
+
+
+def legacy_key_pattern(source_table: str) -> str:
+    """Return the key shape that marks a legacy row for one source."""
+    return LEGACY_KEY_PATTERNS.get(source_table, DEFAULT_LEGACY_KEY_PATTERN)
+
+
+def normalize_event_title(title: str | None) -> str:
+    """Collapse whitespace so the chunk text and the column compare as one value."""
+    return " ".join((title or "").split())
+
+
 #: The legacy award generator wrote English names; the column holds Korean ones.
 AWARD_TYPE_ALIASES: Mapping[str, str] = {
     "Golden Glove": "골든글러브",
@@ -359,6 +383,54 @@ def match_award(
         return _unique_or_ambiguous(valid, matched_fields=tuple(matched_fields), content=content)
 
     return LegacyMatchOutcome(AMBIGUOUS, candidates=tuple(row.source_row_id for row in valid))
+
+
+def _match_team_event_candidates(
+    candidates: Sequence[LegacySourceRow],
+    chunk_labels: set[str],
+    content: str,
+) -> LegacyMatchOutcome:
+    """Narrow same-title candidates by the team the chunk names."""
+    matching = [row for row in candidates if {row.team_code, row.team_name} & chunk_labels]
+    if len(matching) == 1:
+        return _unique_or_ambiguous(matching, matched_fields=("title", "team"), content=content)
+    if matching:
+        return LegacyMatchOutcome(AMBIGUOUS, candidates=tuple(row.source_row_id for row in matching))
+    # A candidate with no team label cannot contradict the chunk's team; only a
+    # claimed-but-different team is a conflict.
+    if any({row.team_code, row.team_name} - {None} for row in candidates):
+        return LegacyMatchOutcome(FIELD_CONFLICT, candidates=tuple(row.source_row_id for row in candidates))
+    return _unique_or_ambiguous(candidates, matched_fields=("title",), content=content)
+
+
+def match_team_event(
+    content: str,
+    by_title: Mapping[str, Sequence[LegacySourceRow]],
+    team_name_to_code: Mapping[str, str],
+) -> LegacyMatchOutcome:
+    """Pair a legacy team-event chunk with its row, using the team to split twins.
+
+    The title is the identifying field: one line carries no date, scope or
+    publication time, which is what the natural key is built from. The team is
+    checked when the chunk names it, so a chunk claiming a club the candidate
+    does not belong to is a conflict rather than a match.
+    """
+    fields = parse_fields(content, TEAM_EVENT_FIELDS)
+    if fields is None:
+        return LegacyMatchOutcome(PARSE_FAILED)
+    candidates = by_title.get(normalize_event_title(fields["title"]), ())
+    if not candidates:
+        return LegacyMatchOutcome(UNMATCHED)
+
+    team_match = TEAM_EVENT_TEAM_FIELD.search(content)
+    chunk_team = team_match.group(1).strip() if team_match else None
+    chunk_code = team_name_to_code.get(chunk_team) if chunk_team else None
+    # ``None`` is not a label: a tuple containing it would match a candidate
+    # whose team is also unknown, which reads as agreement between two blanks.
+    chunk_labels = {label for label in (chunk_team, chunk_code) if label}
+    if not chunk_labels:
+        return _unique_or_ambiguous(candidates, matched_fields=("title",), content=content)
+    return _match_team_event_candidates(candidates, chunk_labels, content)
 
 
 def match_team_history(
