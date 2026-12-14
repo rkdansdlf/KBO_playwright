@@ -112,10 +112,6 @@ _EVIDENCE_SQL = """
            COUNT(*) FILTER (WHERE gps.decision = 'L') AS dec_losses,
            COUNT(*) FILTER (WHERE gps.decision = 'S') AS dec_saves,
            COUNT(*) FILTER (WHERE gps.decision = 'H') AS dec_holds,
-           MAX(gps.wins) AS snap_wins,
-           MAX(gps.losses) AS snap_losses,
-           MAX(gps.saves) AS snap_saves,
-           MAX(gps.holds) AS snap_holds,
            SUM(CASE WHEN gps.is_starting THEN 1 ELSE 0 END) AS games_started
     FROM game_pitching_stats gps
     JOIN game gm ON gm.game_id = gps.game_id
@@ -126,7 +122,9 @@ _EVIDENCE_SQL = """
 """
 
 _SEQUENCE_SQL = """
-    SELECT gps.game_id, gps.wins, gps.losses, gps.saves, gps.holds
+    SELECT gps.game_id,
+           COALESCE(gps.team_code, '') AS team_code,
+           gps.wins, gps.losses, gps.saves, gps.holds
     FROM game_pitching_stats gps
     JOIN game gm ON gm.game_id = gps.game_id
     JOIN kbo_seasons ks ON ks.season_id = gm.season_id
@@ -135,6 +133,9 @@ _SEQUENCE_SQL = """
       AND ks.season_year = :season
     ORDER BY gps.game_id
 """
+
+#: Snapshot columns that hold season-to-date totals.
+SNAPSHOT_COLUMNS = ("wins", "losses", "saves", "holds")
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -155,6 +156,52 @@ def _is_monotonic(values: list[int | None]) -> bool:
             return False
         seen.append(value)
     return True
+
+
+def team_interval_snapshot_maxima(
+    sequence: list[Any],
+) -> tuple[tuple[int | None, ...] | None, bool]:
+    """Season snapshot totals summed over contiguous team intervals.
+
+    The snapshot columns are season-to-date totals *per team*: when a player
+    changes teams the counter restarts, so the season total is the sum of each
+    interval's maximum, not one global maximum. Within one interval the
+    sequence must still be non-decreasing; a reset without a team change is a
+    data defect, not a new interval, so it keeps the interval non-monotonic.
+
+    Args:
+        sequence: Per-appearance rows ordered by game id, with ``team_code``
+            and the ``SNAPSHOT_COLUMNS`` values.
+
+    Returns:
+        ``(maxima, monotonic)`` where ``maxima`` is a (W, L, S, H) tuple or
+        None when no interval observed a value.
+
+    """
+    intervals: list[list[Any]] = []
+    current_team: Any = object()
+    for entry in sequence:
+        team = entry["team_code"]
+        if not intervals or team != current_team:
+            intervals.append([])
+            current_team = team
+        intervals[-1].append(entry)
+
+    totals: dict[str, int | None] = dict.fromkeys(SNAPSHOT_COLUMNS)
+    monotonic = True
+    for interval in intervals:
+        for column in SNAPSHOT_COLUMNS:
+            values = [_int_or_none(entry[column]) for entry in interval]
+            if not _is_monotonic(values):
+                monotonic = False
+            observed = [value for value in values if value is not None]
+            if not observed:
+                continue
+            maximum = max(observed)
+            totals[column] = maximum if totals[column] is None else totals[column] + maximum
+
+    maxima = tuple(totals[column] for column in SNAPSHOT_COLUMNS)
+    return (None if all(value is None for value in maxima) else maxima), monotonic
 
 
 def classify(
@@ -269,10 +316,7 @@ def build_report(conn: Connection) -> list[dict[str, Any]]:
         player_id, season = int(stored["player_id"]), int(stored["season"])
         evidence = evidence_by_key.get((player_id, season))
         sequence = sequences[(player_id, season)]
-        monotonic = all(
-            _is_monotonic([_int_or_none(entry[column]) for entry in sequence])
-            for column in ("wins", "losses", "saves", "holds")
-        )
+        snapshot_maxima, monotonic = team_interval_snapshot_maxima(sequence)
         if evidence is None:
             classification, proposed, reason = classify(
                 game_rows=0,
@@ -291,12 +335,6 @@ def build_report(conn: Connection) -> list[dict[str, Any]]:
                 _plain_int(evidence["dec_losses"]),
                 _plain_int(evidence["dec_saves"]),
                 _plain_int(evidence["dec_holds"]),
-            )
-            snapshot_maxima = (
-                _int_or_none(evidence["snap_wins"]),
-                _int_or_none(evidence["snap_losses"]),
-                _int_or_none(evidence["snap_saves"]),
-                _int_or_none(evidence["snap_holds"]),
             )
             game_rows = _plain_int(evidence["game_rows"])
             evidence_games_started = _plain_int(evidence["games_started"])

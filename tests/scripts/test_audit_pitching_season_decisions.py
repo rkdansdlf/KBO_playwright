@@ -11,6 +11,7 @@ from scripts.maintenance.audit_pitching_season_decisions import (
     CLASS_UNVERIFIED,
     build_report,
     classify,
+    team_interval_snapshot_maxima,
 )
 
 
@@ -91,6 +92,7 @@ def _create_schema(conn) -> None:
                 game_id TEXT,
                 player_id INTEGER,
                 team_code TEXT,
+                canonical_team_code TEXT,
                 decision TEXT,
                 is_starting INTEGER,
                 wins INTEGER,
@@ -126,18 +128,28 @@ def _create_schema(conn) -> None:
 
 
 def _add_game(
-    conn, game_id: str, season_id: int, pid: int, *, decision, wins, losses, saves, holds, starting=0
+    conn, game_id: str, season_id: int, pid: int, *, decision, wins, losses, saves, holds, starting=0, team="KT"
 ) -> None:
     conn.execute(text("INSERT INTO game VALUES (:g, :s)"), {"g": game_id, "s": season_id})
     conn.execute(
         text(
             """
             INSERT INTO game_pitching_stats
-                (game_id, player_id, team_code, decision, is_starting, wins, losses, saves, holds)
-            VALUES (:g, :p, 'KT', :d, :st, :w, :l, :sv, :h)
+                (game_id, player_id, team_code, canonical_team_code, decision, is_starting, wins, losses, saves, holds)
+            VALUES (:g, :p, :t, :t, :d, :st, :w, :l, :sv, :h)
             """,
         ),
-        {"g": game_id, "p": pid, "d": decision, "st": starting, "w": wins, "l": losses, "sv": saves, "h": holds},
+        {
+            "g": game_id,
+            "p": pid,
+            "t": team,
+            "d": decision,
+            "st": starting,
+            "w": wins,
+            "l": losses,
+            "sv": saves,
+            "h": holds,
+        },
     )
 
 
@@ -199,3 +211,62 @@ def test_build_report_classifies_stored_rows_and_skips_healthy_ones() -> None:
         by_player[30001]["proposed_saves"],
         by_player[30001]["proposed_holds"],
     ) == (1, 0, 1, 0)
+
+
+def _seq(rows):
+    return [
+        {"team_code": team, "wins": wins, "losses": losses, "saves": saves, "holds": holds}
+        for team, wins, losses, saves, holds in rows
+    ]
+
+
+def test_team_intervals_sum_their_maxima() -> None:
+    """A trade restarts the season-to-date counter, so totals add up."""
+    maxima, monotonic = team_interval_snapshot_maxima(
+        _seq([("KT", 1, 0, 2, 0), ("KT", 2, 0, 3, 0), ("LG", 1, 1, 0, 0), ("LG", 1, 2, 1, 0)])
+    )
+    assert maxima == (3, 2, 4, 0)
+    assert monotonic is True
+
+
+def test_a_reset_within_one_team_is_not_a_new_interval() -> None:
+    """Same team and a lower value means the snapshot is defective, not a new interval."""
+    maxima, monotonic = team_interval_snapshot_maxima(_seq([("KT", 3, 1, 8, 0), ("KT", 1, 0, 1, 0)]))
+    assert maxima == (3, 1, 8, 0)
+    assert monotonic is False
+
+
+def test_missing_snapshot_values_are_ignored() -> None:
+    maxima, monotonic = team_interval_snapshot_maxima(_seq([("KT", None, 0, None, 0), ("KT", 2, None, 5, None)]))
+    assert maxima == (2, 0, 5, 0)
+    assert monotonic is True
+
+
+def test_empty_sequence_has_no_maxima() -> None:
+    assert team_interval_snapshot_maxima([]) == (None, True)
+
+
+def test_traded_pitcher_report_sums_intervals() -> None:
+    """Stored row is impossible; the snapshot evidence must add both team intervals."""
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        _create_schema(conn)
+        _add_game(conn, "20240401KTXX0", 202400, 60001, decision=None, wins=1, losses=0, saves=0, holds=0, team="KT")
+        _add_game(conn, "20240402KTXX0", 202400, 60001, decision=None, wins=2, losses=0, saves=0, holds=0, team="KT")
+        _add_game(conn, "20240403LGXX0", 202400, 60001, decision=None, wins=1, losses=0, saves=0, holds=0, team="LG")
+        _add_game(conn, "20240404LGXX0", 202400, 60001, decision=None, wins=2, losses=0, saves=0, holds=0, team="LG")
+        conn.execute(
+            text(
+                """
+                INSERT INTO player_season_pitching
+                    (id, player_id, season, league, source, team_code, canonical_team_code,
+                     games, games_started, wins, losses, saves, holds)
+                VALUES (1, 60001, 2024, 'REGULAR', 'FINAL_VERIFICATION', 'KT', 'KT', 4, 0, 40, 0, 0, 0)
+                """
+            )
+        )
+        report = build_report(conn)
+
+    row = {r["player_id"]: r for r in report}[60001]
+    assert row["classification"] == CLASS_SNAPSHOT_REVIEW
+    assert (row["proposed_wins"], row["proposed_losses"], row["proposed_saves"], row["proposed_holds"]) == (4, 0, 0, 0)
