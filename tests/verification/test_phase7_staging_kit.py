@@ -765,9 +765,26 @@ class TestPhase7StagingVerify:
         assert ai_step["uses"] == "actions/checkout@v7"
         assert ai_step["with"] == {
             "repository": "rkdansdlf/bega_AI",
+            "ref": "${{ inputs.bega_ai_ref }}",
             "path": "bega_AI",
             "persist-credentials": False,
         }
+
+        # PyYAML parses the bare `on` key as boolean True.
+        triggers = workflow.get("on", workflow.get(True))
+        ref_input = triggers["workflow_dispatch"]["inputs"]["bega_ai_ref"]
+        assert ref_input["required"] is True
+        assert re.fullmatch(r"[0-9a-f]{40}", ref_input["default"])
+
+        validate_idx = step_names.index("Validate bega_AI ref")
+        verify_idx = step_names.index("Verify bega_AI checkout SHA")
+        assert validate_idx < ai_idx < verify_idx < bootstrap_idx
+        validate_run = steps[validate_idx]["run"]
+        assert "${{ inputs" not in validate_run
+        assert steps[validate_idx]["env"]["BEGA_AI_REF"] == "${{ inputs.bega_ai_ref }}"
+        verify_run = steps[verify_idx]["run"]
+        assert "git -C bega_AI rev-parse HEAD" in verify_run
+        assert "GITHUB_STEP_SUMMARY" in verify_run
 
         rehearsal_step = next(s for s in steps if s.get("name") == "Run Phase 7 4-stage PG16 + pgvector rehearsal")
         run_script = rehearsal_step["run"]
