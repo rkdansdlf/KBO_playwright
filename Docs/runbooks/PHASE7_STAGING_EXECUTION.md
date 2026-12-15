@@ -71,6 +71,9 @@ set +a
   --json
 ```
 
+> [!NOTE]
+> CI 리허설 워크플로([`.github/workflows/phase7_staging_rehearsal.yml`](../../.github/workflows/phase7_staging_rehearsal.yml))는 `rkdansdlf/bega_AI`를 체크아웃한 뒤 `--bega-ai-dir bega_AI`로 실행하여 `bega_AI/scripts/migrate_ai_runtime_schema.sh`가 `rag_chunks` 런타임 컬럼(`is_active` 등)을 생성·검증하도록 위임합니다.
+
 ### 종료 코드 및 판정 기준
 
 | 종료 코드 | `verdict` | 의미 |

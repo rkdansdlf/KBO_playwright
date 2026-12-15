@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.db.sqlite_integrity import (
     DEFAULT_QUARANTINE_ROOT,
@@ -22,10 +25,35 @@ from src.notifications.bridge import apply_incidents
 #: never clear another database's open quarantine.
 SQLITE_QUARANTINE_PREFIX = "integrity:sqlite:quarantine:"
 
+logger = logging.getLogger(__name__)
+
 
 def quarantine_incident_key(database_path: object) -> str:
     """Return the incident key for one guarded database file."""
     return f"{SQLITE_QUARANTINE_PREFIX}{database_path or 'unknown'}"
+
+
+def _ensure_incident_ledger(database_path: object) -> None:
+    """Create ``notification_incidents`` in an existing, already-validated SQLite file.
+
+    The ledger lives in the same file the guard inspects, and this guard runs
+    before ``init_db``. A healthy file created before the table existed would
+    otherwise fail the recovery lookup. Only that one table is created (the
+    same ``create_all`` mechanism ``init_db`` uses), never the full schema.
+    """
+    from src.db.engine import Engine
+    from src.db.sqlite_integrity import sqlite_path_from_url
+    from src.models.notification_incident import NotificationIncident
+
+    if Engine.dialect.name != "sqlite":
+        return
+    engine_path = sqlite_path_from_url(Engine.url.render_as_string(hide_password=False))
+    if engine_path is None or engine_path.resolve() != Path(str(database_path)).resolve():
+        return
+    try:
+        NotificationIncident.__table__.create(bind=Engine, checkfirst=True)
+    except SQLAlchemyError:
+        logger.exception("Could not ensure notification_incidents table in %s", database_path)
 
 
 def apply_quarantine_incident(report: object, *, notify: bool) -> None:
@@ -43,7 +71,11 @@ def apply_quarantine_incident(report: object, *, notify: bool) -> None:
     key = quarantine_incident_key(database_path)
 
     if status not in ("quarantined", "quarantine_failed"):
-        if notify:
+        # A missing or empty file has no ledger (it lives in the same file), so
+        # there is nothing to recover and touching it would only create it.
+        if notify and status not in ("missing", "empty"):
+            if status == "ok":
+                _ensure_incident_ledger(database_path)
             apply_incidents([], resolve_keys=[key])
         return
 
