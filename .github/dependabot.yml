@@ -32,3 +32,10 @@ updates:
     labels:
       - "dependencies"
       - "docker"
+    ignore:
+      # The images pin python:3.14 and Dockerfile copies from the versioned
+      # /usr/local/lib/python3.14/site-packages path, so a 3.15 base image is a
+      # migration, not a bump (two such PRs were closed: #79, #88). Remove this
+      # once the Dockerfile resolves site-packages without hardcoding the version.
+      - dependency-name: "python"
+        versions: [">=3.15"]
