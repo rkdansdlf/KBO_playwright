@@ -1,7 +1,7 @@
 ###############################################################################
 # Stage 0: Pinned uv binary source (never use floating :latest)
 ###############################################################################
-FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv-bin
+FROM ghcr.io/astral-sh/uv:0.13.17@sha256:8378047194bd6f361220fb1a9af9cebb3f348ae967f2c7d5997d47fc3dd64fe9 AS uv-bin
 
 ###############################################################################
 # Stage 1: Builder — compile native extensions, install locked packages
