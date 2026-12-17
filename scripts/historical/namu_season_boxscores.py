@@ -226,7 +226,7 @@ SEASONS: dict[int, dict[str, str]] = {
 SCORE_FIXES: dict[tuple[int, str], dict[str, int]] = {
     # 1983-09-24 OB-SM: 양 문서 박스 R열이 OB 4-3으로 일관(이닝 합도 일치)했으나
     # 문서 헤더 "1패"·캘린더(삼미 4:3)·양팀 누적표·위키 앵커가 모두 삼미 승을 지지.
-    # 6개 신호 교차검증으로 OB 3-4 확정. (Docs/references/HISTORICAL_1983_2000_PLAN.md)
+    # 6개 신호 교차검증으로 OB 3-4 확정.
     (1983, "09-24"): {"OB": 3, "SM": 4},
 }
 
@@ -257,7 +257,7 @@ DROP_BOXES: dict[int, set[tuple[str, str, str]]] = {
         ("06-19", "MBC", "LT-MBC"),
     },
     # 날짜 오기 유령 — 동일 박스(스코어·구장 동일)가 문서마다 다른 날짜로 기재된 케이스.
-    # 1986: 진짜 날짜는 각주 참조 (Docs/references/HISTORICAL_1983_2000_PLAN.md).
+    # 1986: 진짜 날짜는 나무위키 각주 참조.
     1986: {
         ("04-12", "CB", "BE-CB"),  # 진짜 04-06 (BE doc). CB는 4/12에 OB전 (헤더 "4/12~13 VS OB")
         ("05-25", "CB", "CB-MBC"),  # 춘천 경기 진짜 05-24 (MBC doc, 헤더 "5/24~25 스윕")

@@ -3,7 +3,7 @@
 Usage:
     python3 scripts/investigations/check_season_answer_set.py --year 1988
 
-Checks (mirrors HISTORICAL_1983_2000_PLAN.md batch methodology):
+Checks (mirrors the historical season-batch methodology):
     1. total/per-team/matchup counts vs expected round-robin arithmetic
     2. team W-L-D vs Wikipedia anchors (data/archives/season_anchors_1983_2000.json)
     3. draw accounting (equal-score games)
