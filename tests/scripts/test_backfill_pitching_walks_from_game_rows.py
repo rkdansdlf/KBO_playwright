@@ -154,6 +154,17 @@ class TestPlanning:
 
         assert fills == []
 
+    def test_over_counting_game_rows_can_be_excluded_by_an_upper_bound(self, tmp_path):
+        path = tmp_path / "over.db"
+        _seed(path, season_innings=90, game_rows=10)
+        engine = create_engine(_url(path))
+        with engine.connect() as conn:
+            candidates = load_candidates(conn)
+
+        assert candidates[0].coverage() > 1.0
+        assert plan_fills(candidates)
+        assert plan_fills(candidates, coverage=1.0, max_coverage=1.0) == []
+
 
 class TestApply:
     def test_the_dry_run_writes_nothing(self, db_path, tmp_path):
