@@ -5,17 +5,21 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.cli.historical_boxscore_import import (
     ImportContext,
     _process_single_entry,
     load_boxscore_manifest,
     main,
+    normalize_json_boxscore_payload,
     process_historical_manifest,
     read_boxscore_manifest_entries,
     validate_boxscore_payload,
 )
 
 SAMPLE_MANIFEST = Path("data/manifests/samples/sample_2001_boxscore_manifest.json")
+SAMPLE_PAYLOAD = SAMPLE_MANIFEST.parent / "payloads/20010405LTHU0.json"
 
 
 def _write_manifest(tmp_path: Path, payload: object, name: str = "manifest.json") -> Path:
@@ -115,16 +119,19 @@ class TestManifestLoading:
         assert entry["sha256"] == "805b4de1bee8479b18ffc64141f254003e7450b9283e2cc925579680da72586b"
         assert (SAMPLE_MANIFEST.parent / entry["locator"]).is_file()
 
-    def test_the_sample_payload_is_reported_instead_of_being_parsed_as_html(self):
+    def test_the_repository_sample_json_is_normalized_without_the_html_crawler(self):
         with patch("src.cli.historical_boxscore_import.LegacyGameDetailCrawler") as crawler_cls:
-            report = process_historical_manifest(SAMPLE_MANIFEST, dry_run=True, strict=False)
+            report = process_historical_manifest(SAMPLE_MANIFEST, dry_run=True, strict=True)
 
         crawler_cls.return_value.extract_from_html.assert_not_called()
         assert report["summary"]["total_entries"] == 1
+        assert report["summary"]["valid"] == 1
+        assert report["summary"]["errors"] == 0
         assert report["load_diagnostics"] == []
         game = report["games"][0]
-        assert game["status"] == "error"
-        assert "unsupported_payload_type: json_boxscore" in game["reason"]
+        assert game["status"] == "valid"
+        assert (game["away_hitters"], game["home_hitters"]) == (1, 1)
+        assert (game["away_pitchers"], game["home_pitchers"]) == (1, 1)
 
     def test_locator_wins_over_payload_path_and_the_conflict_is_reported(self, tmp_path):
         manifest = _write_manifest(
@@ -244,3 +251,75 @@ class TestManifestLoading:
         assert report["summary"]["load_errors"] == 1
         assert report["summary"]["total_entries"] == 0
         assert report["load_diagnostics"][0]["code"] == "invalid_manifest_shape"
+
+
+class TestJsonPayloadNormalization:
+    def _sample(self) -> dict:
+        return json.loads(SAMPLE_PAYLOAD.read_text(encoding="utf-8"))
+
+    def test_the_sample_payload_maps_sides_from_team_codes(self):
+        payload = normalize_json_boxscore_payload(self._sample(), game_id="20010405LTHU0", game_date="20010405")
+
+        assert payload["game_id"] == "20010405LTHU0"
+        assert payload["game_date"] == "20010405"
+        assert payload["teams"]["home"]["code"] == "HU"
+        assert payload["teams"]["away"]["code"] == "LT"
+        assert (payload["teams"]["home"]["score"], payload["teams"]["away"]["score"]) == (6, 4)
+        assert payload["home_team_code"] == "HU"
+        assert payload["away_team_code"] == "LT"
+        assert payload["metadata"] == {"stadium": "수원"}
+        assert [row["player_name"] for row in payload["hitters"]["home"]] == ["박재홍"]
+        assert [row["player_name"] for row in payload["hitters"]["away"]] == ["호세"]
+        assert [row["player_name"] for row in payload["pitchers"]["home"]] == ["정민태"]
+        assert [row["player_name"] for row in payload["pitchers"]["away"]] == ["손민한"]
+
+    def test_a_row_from_an_unknown_team_is_refused(self):
+        data = self._sample()
+        data["batting"][0]["team_code"] = "XX"
+
+        with pytest.raises(ValueError, match="unknown team_code"):
+            normalize_json_boxscore_payload(data, game_id="20010405LTHU0", game_date="20010405")
+
+    def test_a_payload_without_team_codes_is_refused(self):
+        data = self._sample()
+        del data["away_team"]
+
+        with pytest.raises(ValueError, match="home_team/away_team"):
+            normalize_json_boxscore_payload(data, game_id="20010405LTHU0", game_date="20010405")
+
+    def test_the_same_team_on_both_sides_is_refused(self):
+        data = self._sample()
+        data["away_team"] = data["home_team"]
+
+        with pytest.raises(ValueError, match="both"):
+            normalize_json_boxscore_payload(data, game_id="20010405LTHU0", game_date="20010405")
+
+    def test_a_non_list_table_is_refused(self):
+        data = self._sample()
+        data["pitching"] = {"player_name": "정민태"}
+
+        with pytest.raises(TypeError, match="pitching must be a list"):
+            normalize_json_boxscore_payload(data, game_id="20010405LTHU0", game_date="20010405")
+
+    def test_a_non_object_payload_is_reported_not_raised(self, tmp_path):
+        (tmp_path / "list.json").write_text("[]", encoding="utf-8")
+        manifest = _write_manifest(tmp_path, [{"game_id": "20010405LTHU0", "locator": "list.json"}])
+
+        report = process_historical_manifest(manifest, dry_run=True, strict=False)
+
+        game = report["games"][0]
+        assert game["status"] == "error"
+        assert "invalid_json_payload: payload must be an object" in game["reason"]
+
+    def test_a_malformed_json_payload_is_reported_not_raised(self, tmp_path):
+        (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
+        manifest = _write_manifest(
+            tmp_path,
+            [{"game_id": "20010405LTHU0", "payload_path": "bad.json", "payload_type": "json_boxscore"}],
+        )
+
+        report = process_historical_manifest(manifest, dry_run=True, strict=False)
+
+        game = report["games"][0]
+        assert game["status"] == "error"
+        assert game["reason"].startswith("invalid_json_payload")
