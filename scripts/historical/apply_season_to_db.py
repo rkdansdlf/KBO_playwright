@@ -85,8 +85,14 @@ def compute_winning(g: dict) -> tuple[str | None, int | None]:
     return None, None
 
 
-def plan_rows(games: list[dict], year: int, fid: dict[str, int]) -> list[dict]:
-    """Answer set → game 테이블 행 플랜 (Oracle DATE는 파이썬 date 객체로)."""
+def plan_rows(games: list[dict], season_id: int, fid: dict[str, int]) -> list[dict]:
+    """Answer set → game 테이블 행 플랜 (Oracle DATE는 파이썬 date 객체로).
+
+    ``season_id``는 그 연도의 **실제** kbo_seasons 행 id다. ``year * 100``으로
+    가정하지 않는다: 2026-12-17 병합 이후 여러 시즌이 레거시 id를 유지하므로
+    (2001 정규시즌 = 115) 하드코딩하면 모든 경기가 아무도 조회하지 않는 시즌의
+    고아가 된다.
+    """
     rows = []
     for g in games:
         win_team, win_score = compute_winning(g)
@@ -106,7 +112,7 @@ def plan_rows(games: list[dict], year: int, fid: dict[str, int]) -> list[dict]:
                 "away_score": g["away_score"],
                 "winning_team": win_team,
                 "winning_score": win_score,
-                "season_id": year * 100,
+                "season_id": season_id,
                 "game_status": "COMPLETED",
                 "game_lifecycle_state": None,
                 "is_primary": True,
@@ -116,6 +122,17 @@ def plan_rows(games: list[dict], year: int, fid: dict[str, int]) -> list[dict]:
             }
         )
     return rows
+
+
+def regular_season_id(session, year: int) -> int:
+    """그 연도 정규시즌 kbo_seasons 행 id (없으면 만든다).
+
+    dry-run에서도 호출되지만 호출자가 commit하지 않으므로 저장되지는 않는다.
+    """
+    from src.repositories.season_repository import get_or_create_season
+    from src.utils.season_classification import REGULAR, SEASON_TYPE_TO_LEAGUE_CODE
+
+    return get_or_create_season(session, year, SEASON_TYPE_TO_LEAGUE_CODE[REGULAR])
 
 
 def existing_count(session, year: int) -> int:
@@ -234,7 +251,9 @@ def apply_year(session, year: int, *, do_apply: bool) -> int:
     print(f"answer set: {len(games)} games")
     fid = franchise_map(session, year)
     print(f"franchise map (team_history {year}): {dict(sorted(fid.items()))}")
-    rows = plan_rows(games, year, fid)
+    season_id = regular_season_id(session, year)
+    print(f"kbo_seasons row: {season_id}")
+    rows = plan_rows(games, season_id, fid)
 
     n_existing = existing_count(session, year)
     print(f"existing {year}% game rows: {n_existing}")

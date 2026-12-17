@@ -1,5 +1,8 @@
 # Reconciliation Integration Verification — 2026-12-07
 
+> **현황 (2026-12-17 갱신)**: 활성화 판정은 `NO-GO` 유지다. 이후 CI PG16에서 advisory-lock
+> 프리미티브는 검증됐지만(run 48063013555), shadow 실측은 없고 OBSERVE도 활성화되지 않았다.
+
 범위: 기존 Phase 3 조정자(`src/scheduler/reconciliation.py`)의 검증만 수행했다.
 신규 프레임워크는 만들지 않았고, 자동 복구 모드는 활성화하지 않았다.
 본 검증 시점(2026-12-07 22:2x KST) 해당 모듈과 그 테스트는 병행 세션이

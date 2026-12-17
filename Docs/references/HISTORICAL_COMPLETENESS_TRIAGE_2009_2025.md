@@ -1,5 +1,10 @@
 # Historical Completeness Triage (2009-2025)
 
+> **현황 (2026-12-17 갱신)**: 이후 재수집과 복구로 일부 결손이 닫혔다
+> (`DATA_REPAIR_2026_12.md` §3.14·§3.16: 2020–2025 전수 재수집, 2015–2019는
+> 2026-12-14 Naver 애플리케이션 계층 차단 확정). 2009–2010 relay/PBP와 2001–2009
+> 상세는 여전히 source-limited다. 이 문서의 원칙(읽기 전용 triage, 적용 아님)은 유지된다.
+
 Last verified: 2026-08-29
 
 This is a read-only triage of the local SQLite completeness audit. It is a

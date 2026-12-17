@@ -44,7 +44,7 @@
   {
     "id": "prod_pitch_007",
     "query": "2026시즌 박세웅의 투구 기록을 알려줘",
-    "relevantChunkIds": ["player_season_pitching:1784_2026_LT_REGULAR"],
+    "relevantChunkIds": ["player_season_pitching:64021_2026_LT_REGULAR"],
     "filters": {"source_table": "player_season_pitching"},
     "tags": ["pitching"]
   },

@@ -1,5 +1,8 @@
 # Team-Player Reconciliation Report
 
+> **현황 (2026-12-17 갱신)**: §적용 상태의 남은 작업은 미완료다. 이 문서의 OCI 게이트 항목은
+> Oracle이 운영 주 저장소에서 빠진 뒤의 기록이므로 현재 판정 기준으로 쓰지 않는다.
+
 작성 범위: 2021/2026 정규시즌, local SQLite와 과거 OCI sync target의
 `team_season_*` 대 `player_season_*` 비교.
 

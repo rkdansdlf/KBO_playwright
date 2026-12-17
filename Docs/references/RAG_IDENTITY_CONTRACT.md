@@ -1,5 +1,9 @@
 # RAG Identity Contract
 
+> **현황 (2026-12-17 갱신)**: 포지션 충돌 4건은 2026-10-12에 해소됐고, 이름 변형 1건은
+> 미해결이다. `awards`에 2025 MVP가 `코디 폰세`(id=46, `player_id` NULL)와
+> `폰세`(id=470, `player_id` 55730) 두 행으로 남아 있다(12-17 실측).
+
 2026-08-23 reconciliation(`RAG_RECONCILIATION.md`)에서 확정된 3류 identity 불안정 문제의
 근본 해결 계약. **생성 경로는 적용되었고, 기존 프로덕션 legacy row rekey는 별도
 apply 게이트에서 수행한다.** id 체계 변경은 기존 chunk identity와의 충돌 검토를

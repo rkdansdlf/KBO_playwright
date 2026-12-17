@@ -27,6 +27,7 @@ from scripts.maintenance.restore_deleted_game_rows import (
     restore_year,
 )
 from src.models.game import Game, GameMetadata
+from src.models.season import KboSeason
 from src.models.team_history import TeamHistory
 
 ANSWER_SHAPE = {
@@ -82,7 +83,7 @@ def answer_dir(tmp_path, monkeypatch):
 @pytest.fixture
 def session_factory():
     engine = create_engine("sqlite:///:memory:")
-    for table in (Game.__table__, GameMetadata.__table__, TeamHistory.__table__):
+    for table in (Game.__table__, GameMetadata.__table__, TeamHistory.__table__, KboSeason.__table__):
         table.create(engine)
     return sessionmaker(bind=engine)
 
@@ -232,12 +233,13 @@ class TestInsertShape:
                 stadium="잠실",
                 game_status="CANCELLED",
             ),
+            19950,
         )
 
         assert planned["game_id"] == "19950620LTOB0"
         assert planned["away_score"] == 4
         assert planned["home_score"] == 9
-        assert planned["season_id"] == 199500
+        assert planned["season_id"] == 19950
         assert planned["is_primary"] is True
         # The answer set carries no franchise id, and a guessed one is worse
         # than a null the dedup pass can still resolve.

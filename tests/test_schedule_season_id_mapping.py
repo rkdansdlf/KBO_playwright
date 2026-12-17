@@ -71,23 +71,22 @@ def test_save_schedule_game_preserves_existing_season_id_when_mapping_missing(mo
         assert game.season_id == 225
 
 
-def test_save_schedule_game_uses_official_kbo_season_id(monkeypatch):
+def test_save_schedule_game_keeps_the_existing_season_row(monkeypatch):
+    """A season is resolved by (year, code); the row's own id is kept, not re-minted.
+
+    Until the 2026-12-17 dedupe this test seeded two rows for ``(2025, regular)``
+    and asserted the smallest id won. The unique constraint makes that state
+    impossible -- which is the point of the constraint -- so what remains worth
+    pinning is that a non-conventional id is honoured instead of a ``202500`` row
+    being created beside it.
+    """
     SessionLocal = _build_session_factory()
     monkeypatch.setattr(game_save_module, "get_db_session", _mock_get_db_session(SessionLocal))
 
     with SessionLocal() as session:
-        # two mappings for same year/type -> official(min season_id) should be selected
         session.add(
             KboSeason(
                 season_id=251,
-                season_year=2025,
-                league_type_code=0,
-                league_type_name="정규시즌",
-            ),
-        )
-        session.add(
-            KboSeason(
-                season_id=250,
                 season_year=2025,
                 league_type_code=0,
                 league_type_name="정규시즌",
@@ -109,4 +108,5 @@ def test_save_schedule_game_uses_official_kbo_season_id(monkeypatch):
 
     with SessionLocal() as session:
         game = session.query(Game).filter(Game.game_id == "20250402LGSS0").one()
-        assert game.season_id == 250
+        assert game.season_id == 251
+        assert session.query(KboSeason).count() == 1

@@ -56,6 +56,7 @@ from scripts.historical.apply_season_to_db import (
     franchise_map,
     load_answer_set,
     plan_rows,
+    regular_season_id,
 )
 from src.models.game import Game, GameMetadata
 from src.utils.game_status import GAME_STATUS_CANCELLED
@@ -153,14 +154,19 @@ def _metadata_ids(session: Session, game_ids: Sequence[str]) -> set[str]:
     return {str(value) for value in rows}
 
 
-def _planned_row(row: RestoreRow) -> dict[str, object]:
+def _planned_row(row: RestoreRow, season_id: int) -> dict[str, object]:
     """Shape one answer-set row for insertion.
+
+    ``season_id`` is passed in rather than derived from the game date: the
+    ``kbo_seasons`` row for a season keeps whatever id it already has (2001
+    regular is ``115``), so ``year * 100`` would point at nothing.
 
     Franchise ids are left unset on purpose: the answer set carries none, and a
     guessed id is worse than a null one that the dedup pass can still resolve.
 
     Args:
         row: Answer-set row.
+        season_id: The ``kbo_seasons`` row the season's games belong to.
 
     Returns:
         Column mapping for the insert.
@@ -175,7 +181,7 @@ def _planned_row(row: RestoreRow) -> dict[str, object]:
         "home_score": row.home_score,
         "stadium": row.stadium,
         "game_status": row.game_status,
-        "season_id": row.game_date.year * 100,
+        "season_id": season_id,
         "is_primary": True,
     }
 
@@ -222,7 +228,8 @@ def restore_year(
     if not apply:
         return report
 
-    session.execute(Game.__table__.insert(), [_planned_row(row) for row in missing])
+    season_id = regular_season_id(session, year)
+    session.execute(Game.__table__.insert(), [_planned_row(row, season_id) for row in missing])
     session.commit()
     report.restored = len(missing)
     return report

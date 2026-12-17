@@ -110,8 +110,17 @@ def _create_session(tmp_path, db_name="test_aggregator.db"):
     return sessionmaker(bind=engine)
 
 
-def _add_season(session, season_id=1, year=2025, league_type_name="정규시즌"):
-    session.add(KboSeason(season_id=season_id, season_year=year, league_type_code=1, league_type_name=league_type_name))
+def _add_season(session, season_id=1, year=2025, league_type_name="정규시즌", league_type_code=1):
+    # (season_year, league_type_code) is unique: a test that needs two season rows
+    # in one year must give them different codes (the aggregator filters by name).
+    session.add(
+        KboSeason(
+            season_id=season_id,
+            season_year=year,
+            league_type_code=league_type_code,
+            league_type_name=league_type_name,
+        ),
+    )
     session.commit()
 
 
@@ -246,8 +255,8 @@ class TestSeriesFilterIsExactMatch:
     """
 
     def _setup_two_series(self, session):
-        _add_season(session, season_id=1, league_type_name="플레이오프")
-        _add_season(session, season_id=2, league_type_name="준플레이오프")
+        _add_season(session, season_id=1, league_type_name="플레이오프", league_type_code=4)
+        _add_season(session, season_id=2, league_type_name="준플레이오프", league_type_code=3)
         _add_game(session, game_id="20251025HTSS0", season_id=1)
         _add_game(session, game_id="20251017LGHT0", season_id=2)
         _add_player(session, player_id=10001, name="김테스트")
@@ -523,8 +532,8 @@ class TestAggregateBattingSeasonBulk:
     def test_filters_by_series(self, tmp_path):
         SessionLocal = _create_session(tmp_path)
         with SessionLocal() as session:
-            _add_season(session, league_type_name="정규시즌")
-            _add_season(session, season_id=2, league_type_name="POSTSEASON")
+            _add_season(session, league_type_name="정규시즌", league_type_code=0)
+            _add_season(session, season_id=2, league_type_name="POSTSEASON", league_type_code=5)
             _add_game(session, game_id="20250315LGSS0", season_id=1)
             _add_game(session, game_id="20250316LGSS0", season_id=2)
             _add_player(session, player_id=10001, name="김테스트")

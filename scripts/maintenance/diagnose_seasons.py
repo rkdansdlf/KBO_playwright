@@ -10,14 +10,18 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.db.engine import SessionLocal
+from src.repositories.season_repository import get_or_create_season
+from src.utils.season_classification import REGULAR, SEASON_TYPE_TO_LEAGUE_CODE
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -60,9 +64,9 @@ def diagnose_null_seasons() -> dict:
         }
 
 
-def diagnose_missing_core_types() -> dict:
+def diagnose_missing_core_types(session_factory: Callable[[], Session] = SessionLocal) -> dict:
     """Find (year, code) combos missing from kbo_seasons for core types."""
-    with SessionLocal() as session:
+    with session_factory() as session:
         result = session.execute(
             text(
                 """
@@ -100,9 +104,9 @@ def diagnose_orphan_games() -> dict:
         return {"orphan_game_count": count}
 
 
-def fix_null_seasons(dry_run: bool) -> int:
+def fix_null_seasons(dry_run: bool, session_factory: Callable[[], Session] = SessionLocal) -> int:
     """Auto-create missing kbo_seasons rows for core types."""
-    diag = diagnose_missing_core_types()
+    diag = diagnose_missing_core_types(session_factory)
     missing = diag["missing"]
     if not missing:
         logger.info("No missing core type seasons found.")
@@ -110,7 +114,7 @@ def fix_null_seasons(dry_run: bool) -> int:
 
     logger.info("Found %d missing season entries (dry_run=%s)", len(missing), dry_run)
     created = 0
-    with SessionLocal() as session:
+    with session_factory() as session:
         for entry in missing:
             sid = entry["year"] * 100 + entry["code"]
             name = CORE_TYPES.get(entry["code"], f"Type {entry['code']}")
@@ -123,7 +127,7 @@ def fix_null_seasons(dry_run: bool) -> int:
                     name,
                 )
             else:
-                session.execute(
+                inserted = session.execute(
                     text(
                         """
                         INSERT INTO kbo_seasons
@@ -132,6 +136,7 @@ def fix_null_seasons(dry_run: bool) -> int:
                         VALUES (:sid, :year, :code, :name,
                                 CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                         ON CONFLICT DO NOTHING
+                        RETURNING season_id
                         """,
                     ),
                     {
@@ -140,7 +145,16 @@ def fix_null_seasons(dry_run: bool) -> int:
                         "code": entry["code"],
                         "name": name,
                     },
-                )
+                ).first()
+                if inserted is None:
+                    # A row with this (year, code) appeared after the diagnosis:
+                    # ON CONFLICT DO NOTHING wrote nothing, so this is not a creation.
+                    logger.info(
+                        "  SKIPPED (already exists): year=%s code=%s",
+                        entry["year"],
+                        entry["code"],
+                    )
+                    continue
                 logger.info(
                     "  CREATED: season_id=%s year=%s code=%s name=%s",
                     sid,
@@ -155,14 +169,21 @@ def fix_null_seasons(dry_run: bool) -> int:
     return created
 
 
-def fix_orphan_games(dry_run: bool) -> int:
-    """Re-point orphan games to the correct season_id based on game_date."""
-    with SessionLocal() as session:
+def fix_orphan_games(dry_run: bool, session_factory: Callable[[], Session] = SessionLocal) -> int:
+    """Re-point orphan games at their year's regular-season row.
+
+    The row is resolved by ``(season_year, league_type_code)``. After the
+    2026-12-17 dedupe a season keeps whatever id it already had (2001 regular
+    is ``115``), so ``year * 100`` would point at a row that does not exist and
+    leave the game orphaned. Dry-run never persists: the session is not
+    committed.
+    """
+    with session_factory() as session:
         result = session.execute(
             text(
                 """
                 SELECT g.game_id, g.game_date, g.season_id
-                FROM games g
+                FROM game g
                 LEFT JOIN kbo_seasons s ON g.season_id = s.season_id
                 WHERE s.season_id IS NULL
                 LIMIT 1000
@@ -178,7 +199,7 @@ def fix_orphan_games(dry_run: bool) -> int:
         fixed = 0
         for game_id, game_date, old_sid in orphans:
             year = game_date.year if hasattr(game_date, "year") else int(str(game_date)[:4])
-            sid = year * 100
+            sid = get_or_create_season(session, year, SEASON_TYPE_TO_LEAGUE_CODE[REGULAR])
             if dry_run:
                 logger.info(
                     "  DRY-RUN: game_id=%s date=%s old_sid=%s -> new_sid=%s",
@@ -189,7 +210,7 @@ def fix_orphan_games(dry_run: bool) -> int:
                 )
             else:
                 session.execute(
-                    text("UPDATE games SET season_id = :sid WHERE game_id = :gid"),
+                    text("UPDATE game SET season_id = :sid WHERE game_id = :gid"),
                     {"sid": sid, "gid": game_id},
                 )
             fixed += 1

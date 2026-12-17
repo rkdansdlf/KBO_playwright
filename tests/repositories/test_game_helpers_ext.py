@@ -638,9 +638,10 @@ class TestResolveSeasonIdFallback:
         result = _resolve_season_id_fallback(session, {}, None, None)
         assert result is None
 
-    def test_returns_year_code_when_create_missing_false(self, session):
+    def test_missing_season_without_create_returns_none(self, session):
+        # No row means no row: the conventional 202402 is not a season that exists.
         result = _resolve_season_id_fallback(session, {"season_type": "wildcard"}, None, 2024, create_missing=False)
-        assert result == 202402
+        assert result is None
 
 
 class TestUpsertMetadata:

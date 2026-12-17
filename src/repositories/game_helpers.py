@@ -32,8 +32,7 @@ from src.models.game import (
     GameSummary,
 )
 from src.models.player import PlayerBasic
-from src.models.season import KboSeason
-from src.repositories.oracle_upsert import upsert_model_by_unique_keys
+from src.repositories.season_repository import get_or_create_season
 from src.services.game_write_contract import GameWriteContract, GameWriteSource
 from src.services.player_id_resolver import PlayerIdResolver
 from src.utils.game_status import (
@@ -406,12 +405,15 @@ def _resolve_season_id_fallback(
         return existing_season_id
     if create_missing:
         return _ensure_season_exists(session, season_year, league_type_code)
+    # Do not invent ``year * 100 + code``: after the 2026-12-17 dedupe the row for
+    # a season keeps whatever id it has (2025 regular is 259), so the
+    # conventional id is usually not a row at all and would orphan the game.
     logger.warning(
-        "No kbo_seasons match for year=%s type=%s; falling back to year*100",
+        "No kbo_seasons match for year=%s type=%s; not creating it (create_missing=False)",
         season_year,
         league_type_code,
     )
-    return season_year * 100 + league_type_code
+    return None
 
 
 def _ensure_season_exists(
@@ -421,43 +423,19 @@ def _ensure_season_exists(
 ) -> int:
     """Auto-create a kbo_seasons row if missing; return its season_id.
 
+    The row is resolved by ``(season_year, league_type_code)``, never by the id
+    convention: an existing row keeps whatever ``season_id`` it already carries.
+
     Args:
         session: Session.
         season_year: Season Year.
         league_type_code: League Type Code.
-        session: Session.
-        season_year: Season Year.
-        league_type_code: League Type Code.
+
+    Returns:
+        The existing or newly created season id.
 
     """
-    result = _query_db_season_by_code(session, season_year, league_type_code)
-
-    if result is not None:
-        return result
-    sid = season_year * 100 + league_type_code
-    name = {code: SEASON_TYPE_TO_LEAGUE_NAME[key] for key, code in SEASON_TYPE_TO_LEAGUE_CODE.items()}.get(
-        league_type_code,
-        f"Type {league_type_code}",
-    )
-    logger.warning(
-        "Auto-creating kbo_seasons row: year=%s, code=%s (%s)",
-        season_year,
-        league_type_code,
-        name,
-    )
-    upsert_model_by_unique_keys(
-        session,
-        KboSeason,
-        {
-            "season_id": sid,
-            "season_year": season_year,
-            "league_type_code": league_type_code,
-            "league_type_name": name,
-        },
-        ("season_id",),
-    )
-    session.flush()
-    return sid
+    return get_or_create_season(session, season_year, league_type_code)
 
 
 def _resolve_game_season_id(

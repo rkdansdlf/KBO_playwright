@@ -15,7 +15,12 @@ from sqlalchemy import select
 
 from src.crawlers.schedule_crawler import ScheduleCrawler
 from src.models.game import Game, GameMetadata
-from src.models.season import KboSeason
+from src.repositories.season_repository import get_or_create_season
+from src.utils.season_classification import (
+    REGULAR,
+    SEASON_TYPE_TO_LEAGUE_CODE,
+    SEASON_TYPE_TO_LEAGUE_NAME,
+)
 from src.utils.team_codes import resolve_team_code
 
 if TYPE_CHECKING:
@@ -36,6 +41,16 @@ class HistoricalCrawlSummary:
     crawled_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class _SeasonWriteContext:
+    """What every game of one crawl run shares: its year, season row, source and clock."""
+
+    year: int
+    season_id: int
+    source_name: str
+    crawled_at: datetime
+
+
 class HistoricalSeasonCrawler:
     """Collects and stores verified historical season schedules from official KBO sources."""
 
@@ -44,27 +59,26 @@ class HistoricalSeasonCrawler:
         self.request_delay = request_delay
         self.schedule_crawler = ScheduleCrawler(request_delay=request_delay)
 
-    def _ensure_season_stub(self, session: Session, year: int) -> None:
-        season_stub = (
-            session.query(KboSeason).filter(KboSeason.season_year == year, KboSeason.league_type_code == 0).first()
+    def _ensure_season_stub(self, session: Session, year: int) -> int:
+        """Return the season id for ``year``'s regular season, creating the row if absent.
+
+        Resolving by ``(season_year, league_type_code)`` matters: the historical
+        chain already holds rows minted as ``year * 10`` (``19820``), and a game
+        written against a freshly minted ``year * 100`` row would point at a
+        season nobody queries.
+        """
+        return get_or_create_season(
+            session,
+            year,
+            SEASON_TYPE_TO_LEAGUE_CODE[REGULAR],
+            league_type_name=SEASON_TYPE_TO_LEAGUE_NAME[REGULAR],
         )
-        if not season_stub:
-            season_stub = KboSeason(
-                season_id=year * 10,
-                season_year=year,
-                league_type_code=0,
-                league_type_name="정규시즌",
-            )
-            session.add(season_stub)
-            session.flush()
 
     def _save_game_record(
         self,
         session: Session,
         g_dict: dict,
-        year: int,
-        source_name: str,
-        now: datetime,
+        context: _SeasonWriteContext,
     ) -> bool:
         game_id = g_dict.get("game_id")
         if not game_id:
@@ -76,7 +90,7 @@ class HistoricalSeasonCrawler:
         elif isinstance(game_date_val, date):
             g_date = game_date_val
         else:
-            g_date = date(year, 1, 1)
+            g_date = date(context.year, 1, 1)
 
         away_team = resolve_team_code(g_dict.get("away_team") or "")
         home_team = resolve_team_code(g_dict.get("home_team") or "")
@@ -86,7 +100,7 @@ class HistoricalSeasonCrawler:
             game_row = Game(
                 game_id=game_id,
                 game_date=g_date,
-                season_id=year * 10,
+                season_id=context.season_id,
                 home_team=home_team,
                 away_team=away_team,
             )
@@ -107,8 +121,8 @@ class HistoricalSeasonCrawler:
 
         meta_row.stadium_name = g_dict.get("stadium")  # type: ignore[assignment]
         meta_row.source_payload = {  # type: ignore[assignment]
-            "source_name": source_name,
-            "crawled_at": now.isoformat(),
+            "source_name": context.source_name,
+            "crawled_at": context.crawled_at.isoformat(),
             "raw_game_data": g_dict,
         }
         return True
@@ -148,10 +162,15 @@ class HistoricalSeasonCrawler:
                 crawled_at=now,
             )
 
-        self._ensure_season_stub(session, year)
+        context = _SeasonWriteContext(
+            year=year,
+            season_id=self._ensure_season_stub(session, year),
+            source_name=source_name,
+            crawled_at=now,
+        )
         saved_count = 0
         for g_dict in raw_games:
-            if not dry_run and self._save_game_record(session, g_dict, year, source_name, now):
+            if not dry_run and self._save_game_record(session, g_dict, context):
                 saved_count += 1
 
         if not dry_run:

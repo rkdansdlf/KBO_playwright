@@ -1,5 +1,9 @@
 # Release → main Merge Review (2026-12-08)
 
+> **현황 (2026-12-17 갱신)**: §8의 fast-forward는 이후 반영됐다. 병합 커밋 `536058e3`과
+> release HEAD `125d4c56`이 현재 `main`에 포함돼 있다(12-17 확인). 이 문서의 병합 심사는
+> 종료됐고, 남은 것은 없다.
+
 범위: KBO_playwright `release/phase1-5-production-readiness`(`eb6a1ea9`, 39 ahead) →
 `origin/main`(`a1a18db9`, 16 ahead) 병합 사전 심사. **실제 병합은 수행하지 않았습니다.**
 근거: `git merge-tree --write-tree HEAD origin/main`, merge-base `f6f91a80` 기준 양쪽 diff.

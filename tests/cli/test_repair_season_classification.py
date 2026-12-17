@@ -1141,3 +1141,44 @@ def test_rollback_with_a_missing_backup_file_says_so(
     out = capsys.readouterr().out
     assert "backup file not found" in out
     assert "no backup was written" not in out
+
+
+def test_a_season_created_after_the_plan_stops_the_apply(factory: sessionmaker) -> None:
+    """Plan and apply are separate transactions, so the world can change between them.
+
+    Adopting the new row silently would apply dates that were never reviewed;
+    minting the planned row beside it is exactly the parallel-row state the
+    unique constraint forbids.
+    """
+    from src.cli.backfill.repair_season_classification import (
+        RepairError,
+        RepairPlan,
+        SeasonRowChange,
+        apply_plan,
+    )
+
+    with factory() as db:
+        plan = RepairPlan(year=2026)
+        plan.season_rows.append(
+            SeasonRowChange(
+                season_id=202601,
+                league_type_code=1,
+                action="create",
+                old=None,
+                new={
+                    "season_year": 2026,
+                    "league_type_code": 1,
+                    "league_type_name": "시범경기",
+                    "start_date": None,
+                    "end_date": None,
+                },
+            ),
+        )
+        # Another writer created the same season under a legacy id after planning.
+        db.add(KboSeason(season_id=42, season_year=2026, league_type_code=1, league_type_name="시범경기"))
+        db.flush()
+
+        with pytest.raises(RepairError, match="appeared after the plan"):
+            apply_plan(db, plan)
+
+        assert db.get(KboSeason, 202601) is None

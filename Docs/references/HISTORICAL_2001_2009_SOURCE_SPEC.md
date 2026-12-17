@@ -1,5 +1,10 @@
 # 2001–2009 Historical Data Source Specification & Manifest Contract
 
+> **현황 (2026-12-17 갱신)**: 매니페스트를 갖춘 외부 아카이브는 아직 입수되지 않았다.
+> `data/manifests`에는 샘플(`sample_2001_boxscore_manifest.json`)만 있고, 2001–2009 상세·
+> PBP 결손은 그대로다. 이 문서의 수용 게이트(체크섬·완전성·점수 정합·멱등)는 입수 시점에
+> 그대로 적용된다.
+
 Last updated: 2026-08-24
 Issue reference: [#3 Acquire archive source for 2001-2009 detail and PBP backfill](https://github.com/rkdansdlf/KBO_playwright/issues/3)
 

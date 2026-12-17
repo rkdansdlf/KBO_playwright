@@ -1,5 +1,9 @@
 # Scheduler Reliability Hardening — Phase 1 Report
 
+> **현황 (2026-12-17 갱신)**: 당시 미실행이던 live PostgreSQL advisory-lock 테스트는
+> 이후 CI 격리 PG16(`integration-test-postgres`, run 48063013555)에서 통과했다.
+> 나머지 Phase 1·2 수정은 코드에 반영돼 있다.
+
 Date: 2026-12-07 · Scope: audit + minimal fixes only. No production code path was
 deployed, no schedule was changed, no production data was written. Operational
 database access was read-only (`SET TRANSACTION READ ONLY`, SELECT only).

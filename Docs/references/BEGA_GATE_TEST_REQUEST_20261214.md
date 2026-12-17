@@ -1,5 +1,9 @@
 # bega_AI 임베딩 게이트 테스트 요청 (2026-12-14)
 
+> **현황 (2026-12-17 갱신)**: KBO_playwright 기록상 요청된 테스트는 아직 미반영이다.
+> `D10_STAMP_UNIFICATION_DESIGN_20261210.md` §6 체크리스트의 해당 두 항목이 미체크다.
+> 이 저장소는 bega_AI가 아니므로 실제 반영 여부는 그쪽에서 확인해야 한다.
+
 KBO_playwright 세션에서 작성했으나 소유 저장소가 bega_AI라 요청으로 넘깁니다.
 근거: `D10_STAMP_UNIFICATION_DESIGN_20261210.md` §6, `GATE_ACTIVATION_PLAN_20261214.md`.
 

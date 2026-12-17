@@ -1,5 +1,9 @@
 # SCH-03.1 — Scheduler Phase 3 Independent Verification
 
+> **현황 (2026-12-17 갱신)**: 권고 1의 CI PG 실행은 이후 통과했다(run 48063013555,
+> advisory lock 멀티프로세스/단절, 격리 PG16). 권고 2(OBSERVE 7일)와 3(LIMITED 결정)은
+> 미완료이고, SCH-04 데이터 준비 프로브도 미착수다.
+
 Date: 2026-12-07 · Baseline commit: `e8532aaf` on
 `release/phase1-5-production-readiness`. This report re-verifies Phase 1–3
 contracts against the current tree instead of repeating earlier reports.

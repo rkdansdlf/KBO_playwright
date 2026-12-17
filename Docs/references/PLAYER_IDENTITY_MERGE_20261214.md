@@ -1,5 +1,11 @@
 # 박세웅 LT 신원 병합 실행 기록 (1784 → 64021) — 2026-12-14
 
+> **현황 (2026-12-18 갱신)**
+> - 남은 것 1(RAG 청크): **완료**. 1784의 ACTIVE 13건(`player_season_pitching` 12 + `player_basic` 1)을 `ACTIVE → DELETE_PENDING → DELETED`로 전이했다(milestone 1건은 기존 DELETED 유지). 실측: 1784 ACTIVE/INDEXED 0, DELETED 14. 64021 정본은 12개 시즌 전부 ACTIVE·임베딩 보유로 대체 커버를 확인했다.
+> - 남은 것 6(골든 라벨): **완료**. `rag_golden_queries.json`의 `prod_pitch_007`을 `player_season_pitching:64021_2026_LT_REGULAR`로 교체하고 BM25/ANN을 분리 평가했다(단일 케이스 Recall@5/MRR/hit: 원본 0.0/0.0/0.0 → 정정 1.0/1.0/1.0, 두 검색기 모두).
+> - 남은 것 2(`player_identities` 제외)는 코드에 반영됐고, 3~5(provenance·부분 프로필·2015/2016 값)는 재산출 후속 비교 대상으로 남아 있다(이번 제외 범위).
+> - 백업: `data/repair_backups/player_1784_rag_cleanup_20261217T164514Z.{json,csv}` (29행, 임베딩 제외).
+
 ## 결론
 
 `player_basic` 1784(LT·투수, legacy)를 64021(LT, modern 정본)로 병합했고

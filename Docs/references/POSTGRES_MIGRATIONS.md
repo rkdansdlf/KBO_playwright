@@ -1,8 +1,10 @@
 # PostgreSQL Development and pgvector Database
 
-PostgreSQL is not the primary baseball-data database. Oracle Autonomous Database is
-the production source of truth. PostgreSQL remains available for local integration
-tests and the separate pgvector dense-search service.
+PostgreSQL is the operational database. Oracle is a legacy target kept only for
+the residual paths listed in `AGENTS.md` ("Database Contract") and is no longer
+the production source of truth. `migrations/postgresql/` is the canonical chain;
+`migrations/oracle/` is the longer legacy chain applied by
+`src.cli.apply_oracle_migrations`.
 
 ## Schema Contract
 
@@ -12,8 +14,8 @@ tests and the separate pgvector dense-search service.
 4. `python3 -m src.cli.apply_postgres_migrations --check` checks pending versions without writing.
 5. `python3 -m src.cli.apply_postgres_migrations --adopt-existing` validates the current ORM-shaped schema and records only the current migration baseline metadata.
 
-The migration runner uses `DATABASE_URL` for a PostgreSQL development target only.
-The Oracle production path uses `src.cli.apply_oracle_migrations`.
+The migration runner uses `DATABASE_URL`, which points at the operational PostgreSQL
+database. The legacy Oracle path uses `src.cli.apply_oracle_migrations`.
 
 The explicit adoption mode does not call `init_db()` or execute migration SQL. It requires
 the current `awards` player-link columns and index, then writes only `schema_migrations`
