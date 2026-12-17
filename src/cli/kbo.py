@@ -200,6 +200,23 @@ def _add_incident_subparser(
     p_incidents.add_argument("--days", type=int, default=None, help="Delivery window in days; 0 means unbounded.")
 
 
+def _add_state_subparser(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """Add the external state-ledger subparser (restore detection, OBSERVE only).
+
+    ``add_help=False`` keeps ``kbo state --help`` flowing through to
+    :mod:`src.cli.state`, which owns the full option list; duplicating every
+    option here would let the two parsers drift apart.
+    """
+    p_state = subparsers.add_parser(
+        "state",
+        help="Inspect and compare the external database state ledger.",
+        add_help=False,
+    )
+    p_state.add_argument("subcommand", nargs="?", help="observe | check | show | record-repair | explain")
+
+
 def _add_crawl_and_snapshot_subparsers(
     subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
@@ -523,6 +540,7 @@ def build_master_parser() -> argparse.ArgumentParser:
     _add_advanced_subparsers(subparsers)
     _add_cert_and_lineage_subparsers(subparsers)
     _add_repair_subparser(subparsers)
+    _add_state_subparser(subparsers)
 
     return parser
 
@@ -627,6 +645,16 @@ def _lazy_snapshot(args: list[str]) -> int:
     return module.main(args[1:])
 
 
+def _lazy_state(args: list[str]) -> int:
+    """Import and dispatch the state-ledger CLI on demand."""
+    try:
+        from src.cli.state import main as state_main
+    except ImportError:
+        print("state command not available", file=sys.stderr)
+        return 1
+    return state_main(args)
+
+
 def _get_dispatcher_map() -> dict[str, Callable[[list[str]], int]]:
     """Return map of subcommand strings to their respective module main entrypoints."""
     from src.cli.bulk_load import main as bulk_main
@@ -672,6 +700,7 @@ def _get_dispatcher_map() -> dict[str, Callable[[list[str]], int]]:
         "lineage": _lazy_lineage,
         "dlq": _lazy_dlq,
         "incidents": _lazy_incidents,
+        "state": _lazy_state,
         "crawl": _lazy_crawl,
         "snapshot": _lazy_snapshot,
         "formula": form_main,
