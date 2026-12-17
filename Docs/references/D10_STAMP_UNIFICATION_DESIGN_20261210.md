@@ -1,5 +1,10 @@
 # D-10 Stamp Unification Design & Implementation (2026-12-10)
 
+> **현황 (2026-12-17 갱신)**: §5-2 백필은 완료됐다(12-14, `fillable=0`, 충돌 0). 남은 것은
+> 1(bega 인제스트 해시 수렴 정책), 3(게이트 활성화), 4(배포)다. 12-17 실측에서
+> ACTIVE 365,563 중 모델/차원 스탬프가 없는 행은 398건이다. 007 DDL은 적용됐고
+> (`GATE_ACTIVATION_PLAN_20261214.md` §6) 플래그는 아직 꺼져 있다.
+
 범위: 크로스 레포 임베딩 스탬프·content_hash 계약 통일. 근거:
 `BEGA_CROSS_REPO_AUDIT_20261207.md` §5, 본 세션 운영 DB 읽기 전용 실측,
 KBO_playwright `d061d026` / bega_AI `1ae1436` 코드 대조.

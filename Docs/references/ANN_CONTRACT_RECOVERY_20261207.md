@@ -1,5 +1,10 @@
 # ANN Search Contract Recovery — 2026-12-07 실측
 
+> **현황 (2026-12-17 갱신)**: §6의 정정대로 dense 질의 형태는 2026-12-14 plain `vector`로
+> 돌아갔고, 12-17 실측에서 `rag_chunks`의 dense 인덱스는 `idx_rag_chunks_embedding_ivfflat`
+> 하나뿐이다(halfvec HNSW 없음). 남은 것은 L3 verdict(`undetermined` —
+> `rag_query_events` 4건)와 iterative index scan 평가(NOT VERIFIED)다.
+
 운영 PostgreSQL은 읽기 전용(`BEGIN TRANSACTION READ ONLY` + statement_timeout)으로만
 조회했고, 운영 DDL·인덱스 삭제·쓰기는 수행하지 않았다. L3 verdict는 실사용
 근거가 확보될 때까지 `undetermined`로 유지한다(본 측정은 테스트 트래픽이며

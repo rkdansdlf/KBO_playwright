@@ -1,5 +1,10 @@
 # Generation Gate Activation Plan (2026-12-14)
 
+> **현황 (2026-12-17 갱신)**: Step 1–3(DDL·세대 등록·드라이런)은 완료됐고 Step 4–5
+> (플래그 배포·검증)는 여전히 운영자 대기다(§6). 12-17 실측에서 `rag_chunks`의 dense
+> 인덱스는 ivfflat 하나이고, 모델/차원 스탬프가 없는 ACTIVE 행은 398건이다.
+> 게이트는 아직 꺼져 있으므로 현행 검색 동작은 무변경이다.
+
 범위: beGA_AI `RAG_GENERATION_GATE_ENABLED` 활성화. 009 물리 세대 모드는 보류.
 본 문서는 **실행 계획서이며 DDL은 아직 실행하지 않았습니다.** §5 승인 후에만 실행합니다.
 근거: `D10_STAMP_UNIFICATION_DESIGN_20261210.md`, 본 계획 수립 중 실측(2026-12-14).

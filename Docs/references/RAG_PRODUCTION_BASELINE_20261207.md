@@ -1,5 +1,10 @@
 # BEGA RAG — Production Baseline & Retrieval Correctness Audit (2026-12-07)
 
+> **현황 (2026-12-17 갱신)**: D-1(dense 형태)은 12-14에 해소됐고, 12-17 실측에서
+> `rag_chunks`는 ACTIVE 365,563 · DELETED 15,182 · REINDEX_REQUIRED 21이며 dense 인덱스는
+> `idx_rag_chunks_embedding_ivfflat` 하나다. §0 표의 8번(L3 트래픽)은 여전히 BLOCKED다 —
+> `rag_query_events` 누적이 4건뿐이다(최소 표본 100). holdout은 아직 없다.
+
 - 감사 범위: 읽기 전용 운영 인벤토리(A), 골든셋 30건 성능 베이스라인(B, 부하 제한 프로토콜), 실사용 원장(C), 정확성 감사(D), Structured 확장 타당성(E), holdout 설계(F)
 - 코드 기준: `1a01b64c`, 측정일 2026-12-07
 - 제약 준수: 운영 DB 읽기 전용 트랜잭션(`SET TRANSACTION READ ONLY` + statement_timeout)만 사용. 인덱스/ANN/RRF/데이터 무변경. 임베딩 캐시 쓰기는 평가 스크립트에서 패치해 차단. `rag_ask` 전체 경로는 원장 오염·LLM 비용 이유로 실행하지 않음(→ NOT VERIFIED)

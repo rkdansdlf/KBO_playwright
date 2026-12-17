@@ -1,5 +1,10 @@
 # BEGA Cross-Repository RAG Integrity & Player Registry Audit (2026-12-07)
 
+> **현황 (2026-12-17 갱신)**
+> - §10의 "조건부 GO" 4건 중 (1) 릴리스→main 병합은 12-13~14에 완료돼 fast-forward 대기다(`RELEASE_TO_MAIN_MERGE_REVIEW_20261208.md` §8), (3) 스탬프 통일 설계는 문서화되고 백필도 끝났다(`D10_STAMP_UNIFICATION_DESIGN_20261210.md`).
+> - (2) 격리 PG 리허설과 (4) holdout 동결은 미완료다. holdout 파일은 저장소에 없다(12-17 확인).
+> - 선수 병합은 박세웅 LT `1784`→`64021`만 실행됐고(12-14), 일괄 1,309 페어는 NO-GO 유지다.
+
 범위: KBO_playwright(`release/phase1-5-production-readiness`)와 bega_AI(`main`)의
 최신 로컬·원격 커밋, D-6/D-10 실제 반영 상태, 선수 레지스트리 전수 실측,
 크로스 레포 계약 대조. 운영 PostgreSQL은 읽기 전용(`BEGIN TRANSACTION READ ONLY` +
