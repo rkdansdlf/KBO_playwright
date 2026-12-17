@@ -1,0 +1,130 @@
+# 양현종 KIA 신원 병합 실행 기록 (3632 → 77637) — 2026-12-18
+
+> **현황 (2026-12-18)**
+> - 병합·기본 행 정정(`team KH→KIA`, `position NULL→투수`)·`2010 WE` 중복 행 정리·RAG lifecycle 폐기·검색 골든 2건 반영 완료.
+> - 후속 재산출 비교 대상: **2020 시즌**, **2010 KIA 29G**.
+> - `77637`의 legacy 청크 `id=6575`(2024 KS)와 `rag_golden_benchmark_dataset.json`은 이번 범위에서 **미수정 유지**.
+> - `55370`(2006년생 KH 3루수)은 동명이인으로 유지 → 팀·역할 미지정 프로필 질의는 `AMBIGUOUS` 지속.
+
+## 결론
+
+`player_basic` 3632(KIA·투수)를 77637(KIA·투수)로 병합했습니다. 3632를 참조하던 도메인 행
+172건(`player_season_pitching` 18 포함)은 전부 77637로 이관되거나 충돌 병합됐고, 병합 후
+3632 참조는 0건입니다. `players.id=3632`는 이 선수가 아니라 **권윤민(77632)** 이므로 손대지
+않았습니다. `2010 WE REGULAR` 행(`player_season_pitching.id=467687`)은 경기 근거가 0건인
+KIA 행의 복제라 백업 후 삭제했고, 그 청크는 lifecycle로 폐기했습니다.
+
+## 근거
+
+### 동시 출전 실측 (§15와 같은 방법)
+
+`PLAYER_REGISTRY_INTEGRITY_AUDIT_20261207.md` §15 표에는 **양현종 행이 없습니다**(박세웅·김현수·김도영만).
+이번에 같은 방법으로 직접 쟀습니다.
+
+| 테이블 | 3632 경기 | 77637 경기 | 겹침 |
+|---|---|---|---|
+| `game_pitching_stats` | 7 | 571 | **0** |
+| `player_game_pitching` | 7 | 412 | **5** |
+
+겹친 5경기(`20120525LGHT0`·`20120616LGHT0`·`20120628HTLG0`·`20200904HTLT1`·`20201007HHHT1`)는
+안타·실점·자책·탈삼진이 모두 동일하고, 볼넷(2/3/1 vs 0) 3건·이닝 2 vs 0 1건·승패 스냅샷
+(9-6, 9-8 vs 0-0) 2건만 달랐습니다. **동일 인물 이중 등록의 강한 증거이지만 §15의 "스탯까지
+동일" 기준을 전부 충족하지는 않습니다.**
+
+### 기본 행 비교 (병합 전)
+
+| 필드 | 3632 | 77637 |
+|---|---|---|
+| team | **KIA** | **KH (키움)** |
+| position | 투수 | **NULL** |
+| status | active (`canonical_fb`) | active (`profile`) |
+| draft_info | `07 KIA 2차 1라운드 1순위` | NULL |
+| birth_date (player_basic) | NULL | NULL |
+| birth_date (players) | NULL (players.id=47744) | **1988-03-01** (players.id=3633, debut 2007) |
+| updated_at | 2026-05-20 | 2026-10-24 |
+
+## 병합 정책 (충돌 행)
+
+`scripts/maintenance/merge_player_identity.py`가 컬럼 단위로 판정합니다.
+
+1. modern이 NULL이면 legacy를 채택.
+2. 시즌 승패(W-L)는 **legacy가 부분 스냅샷이 아니고 공식 프로필이 타당 범위(`0 < W+L`, 각 30 이하)** 면
+   modern이 0이 아니어도 legacy를 채택. 부분 스냅샷(2020: 2G)이거나 legacy가 `0-0`·NULL이면 modern 유지.
+3. 시즌 카운팅 컬럼은 경기 단위 합계(`player_game_pitching`, legacy 이닝아웃이 NULL일 때만
+   `game_pitching_stats` 추가)와 일치하는 쪽을 우선. legacy가 부분 스냅샷이면 modern 유지.
+4. modern이 단일 시즌 불가능(승/패 30 초과·1,200아웃 초과)이면 누적 오염으로 보고 legacy 채택.
+5. 경기 행에 승/패 2 이상(시즌 스냅샷)은 복사하지 않음.
+
+Dry-run과 apply가 4개 컬럼에서 달랐던 것은 apply 트랜잭션이 먼저 경기 행을 77637로 재연결해
+합산이 바뀌었기 때문입니다(2011 G 28 vs 29, 2011 피안타 116 vs 117, 2012 탈삼진 22 vs 26,
+2015 자책 51 vs 50). **2011 G만 승인된 dry-run 값 29로 보정**했고(백업:
+`player_season_pitching_467734_2011G_20261217T232638Z.json`), 나머지 3개는 병합 후 경기 합산이
+적용값을 지지해 유지했습니다. 이 순서 의존성은 다음 병합 전에 도구에서 `plan-first`로 고쳐야 합니다.
+
+## 실행
+
+```
+KBO_ALLOW_PLAYER_MERGE=1 ./venv/bin/python -m scripts.maintenance.merge_player_identity \
+    --legacy-id 3632 --modern-id 77637 --apply --set-position 투수 --set-team KIA
+```
+
+`--apply`는 `KBO_ALLOW_PLAYER_MERGE=1` 없이는 exit 3으로 거부됩니다. 병합 전에 `TABLE_SPECS`에
+`external_season_stats`·`game_play_by_play`·`game_summary`·`player_movements`를 추가했습니다 —
+이 네 테이블이 `player_basic`에 RESTRICT FK를 가져(3632 참조 139건) 기존 도구로는 기본 행 삭제가
+불가능했습니다. JSON 컬럼(`extra_stats`) 바인딩도 함께 수정했습니다.
+
+## 백업 / 롤백 근거
+
+- 병합 전 3632 참조 원본 174행: `data/repair_backups/player_3632_premerge_references_20261217T181550Z.json`
+- 병합 트랜잭션 매니페스트: `data/repair_backups/player_identity_merge_20261217T181747Z_{basics,legacy_rows,modern_updates}.csv`
+  (삭제 legacy 행 원본, modern 변경 전/후 68행)
+- `2010 WE` 원본 행: `data/repair_backups/player_season_pitching_467687_2010WE_20261217T182748Z.json`
+- 2011 G 보정 전 행: `data/repair_backups/player_season_pitching_467734_2011G_20261217T232638Z.json`
+- RAG 청크 106건 백업(임베딩 제외): `data/repair_backups/player_3632_rag_cleanup_20261217T233101Z.{json,csv}`
+
+## 검증 (병합 후 실측, bega_prod)
+
+| 항목 | 값 |
+|---|---|
+| `player_basic` 3632 | **0행** |
+| `player_basic` 77637 | 1행, `team=KIA`, `position=투수` |
+| `player_basic` 55370 | 1행, `team=KH`, `position=3루수` — 무변경 |
+| 도메인 테이블 3632 참조 | **0** (`game_play_by_play` 129→0, `external_season_stats` 6→0, `game_summary` 2→0, `player_movements` 2→0 포함) |
+| `players` 레지스트리 | 47744(3632) 삭제 · 3633(77637) 유지 · 3632(권윤민 77632) 무관 유지 · 850(55370) 유지 |
+| `player_season_pitching` 77637 | 25행 |
+| 2010 REGULAR | **KIA 1행**(29G·498아웃·16-8) · WE 0행 |
+| RAG 3632 | 24행 전부 `DELETED` (ACTIVE 0) |
+| RAG `77637_2010_WE_REGULAR` | `DELETED` |
+| RAG 77637 | ACTIVE 79 · DELETED 3 |
+| 재인덱싱 임베딩 | **20/20** `vector_dims=1536`, `vector_norm>0` (2026 포함) |
+| 인덱스 | GIN 2개(`content_tsv`, `search_tsvector`)·ivfflat(`embedding`) 모두 `indisvalid=true` |
+
+## RAG lifecycle
+
+- **선행 재인덱싱**: `player_basic:77637` + 시즌 17행 = **18건** 임베딩·upsert. `77637_2020_KIA_REGULAR`는 내용이 같아 **생략**. `rag_chunk_terms`(sparse)와 `embedding`(dense)이 같은 upsert 경로에서 갱신됩니다.
+- **후행 폐기**: 3632의 ACTIVE 22건(`player_season_pitching` 19 = 18행 + 2026 잔재, `player_basic` 1, `player_movements` 2) + `77637_2010_WE_REGULAR` 1건 = **23건**을 `ACTIVE → DELETE_PENDING → DELETED`로 전이. 직접 DELETE 없음.
+- **스모크 검색**:
+  - `양현종 2026 성적` → 3632 **미노출**, `77637_2026_KIA_REGULAR` **2위**. 1위는 `77637_2026_KH_REGULAR`(타격)로, 77637에 붙은 KH 타격 청크가 별도 조사 대상입니다.
+  - `양현종 프로필` → `player_basic:77637` **1위**, `player_basic:55370` 2위, 3632 미노출. 55370 동명이인 때문에 모호성은 남습니다.
+
+## 골든셋
+
+| 라벨 | 변형 | Recall@5 | MRR | hit_rate | Precision@5 | 커버리지 결손 |
+|---|---|---|---|---|---|---|
+| 원본 (`3632`) | BM25 | 0.0 | 0.0 | 0.0 | 0.0 | **2** |
+| 원본 (`3632`) | ANN(vector) | 0.0 | 0.0 | 0.0 | 0.0 | **2** |
+| 정정 (`77637`) | BM25 | **1.0** | 0.6667 | **1.0** | 0.2 | 0 |
+| 정정 (`77637`) | ANN(vector) | **1.0** | **1.0** | **1.0** | 0.2 | 0 |
+
+- `rag_golden_queries.json`: `prod_pitch_006` `3632_2026_KIA_REGULAR` → `77637_2026_KIA_REGULAR`, `prod_profile_030` `player_basic:3632` → `player_basic:77637`.
+- 라우팅 100건: intent/route/entity accuracy 각 **1.0**, entity false positive **0.0**. 라벨이 규칙 파생 in-sample이므로 외부 기준 **NOT_VERIFIED** 병기.
+- 양현종 라우팅 재판정: `stat_pitch_021`(2024 KIA 양현종 방어율)은 2024 KIA 시즌 행이 77637에만 있어 **VALID**. `entity_053`(2024 양현종 선수 정보)은 77637(KIA·투수)과 55370(KH·3루수)이 공존해 **AMBIGUOUS 유지**. 라우팅 골든 파일에는 3632 참조가 없어 수정하지 않았습니다.
+
+## 남은 것 / 발견
+
+1. **2020 시즌**과 **2010 KIA 29G**는 후속 재산출 비교 대상입니다.
+2. `77637`의 legacy 청크 `id=6575`(2024 KS)는 유지했습니다.
+3. `rag_golden_benchmark_dataset.json`은 수정하지 않았습니다 — 3632 참조 5건(`kbobench_factoid_006`·`comp_034`·`comp_040`·`slang_126` 등)이 남아 있습니다.
+4. `55370`은 동명이인으로 유지합니다. 다만 `player_identities`의 양현종 행이 55370(`players.id=850`)에 붙어 있고, `player_season_pitching:55370_2026_KIA_REGULAR` 같은 잔재 청크도 검색에 노출됩니다(투구 원본 행 0). 별도 정비 대상입니다.
+5. 스모크 1위를 차지한 `77637_2026_KH_REGULAR`(타격) 청크는 투수 77637에 붙은 타격 데이터로 보여 별도 확인이 필요합니다.
+6. `merge_player_identity.py`는 현재 계획·적용을 테이블 단위로 교차 실행합니다. 다음 병합 전에 **plan-first**로 바꿔 dry-run과 apply를 구조적으로 일치시켜야 합니다.

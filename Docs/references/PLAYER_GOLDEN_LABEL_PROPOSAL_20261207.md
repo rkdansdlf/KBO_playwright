@@ -4,9 +4,12 @@
 > `player_season_pitching:1784_2026_LT_REGULAR` → `player_season_pitching:64021_2026_LT_REGULAR`.
 > 분리 평가(단일 케이스, 최신 인덱스): BM25 Recall@5/MRR/hit `0.0/0.0/0.0` → `1.0/1.0/1.0`,
 > ANN(vector) `0.0/0.0/0.0` → `1.0/1.0/1.0`. 원본 라벨은 1784 청크가 lifecycle 폐기되어
-> 더 이상 검색 가능하지 않다. `prod_pitch_006`(양현종 `3632`)은 미적용이며
-> `3632`↔`77637` 병합도 실행되지 않았다. 라벨 교체는 평가 기준선을 바꾸므로
-> §3의 "원본/정정 라벨 분리 보고" 조건은 양현종에 대해 그대로 유효하다.
+> 더 이상 검색 가능하지 않다.
+> `prod_pitch_006`(양현종)과 `prod_profile_030`도 **적용 완료** — `3632`↔`77637` 병합 후
+> `player_season_pitching:77637_2026_KIA_REGULAR`, `player_basic:77637`로 교체했다.
+> 분리 평가(2케이스, 최신 인덱스): 원본 라벨 BM25·ANN 모두 Recall@5/MRR/hit `0.0`(커버리지 결손 2)
+> → 정정 라벨 BM25 `1.0/0.6667/1.0`, ANN `1.0/1.0/1.0`(커버리지 결손 0). 상세는
+> `PLAYER_IDENTITY_MERGE_YANG_HYEONJONG_20261218.md`.
 
 상태: **제안만 문서화**. 골든셋 원본 파일은 수정하지 않았습니다. 적용은 Tier 1 페어 판정(§`PLAYER_REGISTRY_INTEGRITY_AUDIT_20261207.md` §9) 확정 후 별도 변경으로 수행합니다.
 

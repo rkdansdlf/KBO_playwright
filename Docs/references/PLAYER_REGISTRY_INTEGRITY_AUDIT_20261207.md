@@ -3,8 +3,9 @@
 > **현황 (2026-12-18 갱신)**
 > - `1784`↔`64021`은 2026-12-14에 병합 완료(64021 정본, 포지션 `포수`→`투수` 정정). 2026-12-18에 1784 RAG 청크 13건을 lifecycle 폐기(`ACTIVE/INDEXED` 0, `DELETED` 14)하고 검색 골든 `prod_pitch_007`을 64021로 교체·분리 평가했다(BM25·ANN 모두 Recall@5/MRR/hit 0.0→1.0). 백업: `data/repair_backups/player_1784_rag_cleanup_20261217T164514Z.{json,csv}`. §15의 나머지 4쌍은 여전히 미증명이다.
 > - 김현수 투수 클러스터 `2733`/`56664`/`69516`은 세 행 모두 `player_basic`에 공존한다(2026-12-17 실측) → 정비 미실행. `KIM_HYUNSOO_PITCHER_CLUSTER_20261210.md` 참조.
-> - 박세웅 라우팅 재판정: `stat_pitch_025`("2023년 롯데 박세웅 이닝")는 팀 LT 명시 + 2023 LT 시즌 행이 `64021`에만 있어 **VALID**. 골든 파일에 `1784` 참조가 없어 원본은 수정하지 않았다. 나머지 AMBIGUOUS(양현종·김광현·켈리)는 Tier 1 병합 전까지 유지. 라우팅 재평가: 100건 intent/route/entity accuracy 각 1.0, entity false positive 0.0 — 라벨이 규칙 파생 in-sample이므로 외부 기준 **NOT_VERIFIED**를 병기한다.
-> - `PLAYER_GOLDEN_LABEL_PROPOSAL_20261207.md`의 `prod_pitch_007` 교체는 적용됐고, `prod_pitch_006`(양현종)은 미적용이다.
+> - 박세웅 라우팅 재판정: `stat_pitch_025`("2023년 롯데 박세웅 이닝")는 팀 LT 명시 + 2023 LT 시즌 행이 `64021`에만 있어 **VALID**. 골든 파일에 `1784` 참조가 없어 원본은 수정하지 않았다. 라우팅 재평가: 100건 intent/route/entity accuracy 각 1.0, entity false positive 0.0 — 라벨이 규칙 파생 in-sample이므로 외부 기준 **NOT_VERIFIED**를 병기한다.
+> - 양현종 `3632`↔`77637`은 2026-12-18에 병합·기본 행 정정(`KIA`·투수)·RAG lifecycle 폐기까지 완료했다(`PLAYER_IDENTITY_MERGE_YANG_HYEONJONG_20261218.md`). 라우팅 재판정: `stat_pitch_021`은 2024 KIA 시즌 행이 77637에만 남아 **VALID**로 승격, `entity_053`은 55370(KH 3루수) 공존으로 **AMBIGUOUS 유지**. 김광현·켈리도 유지.
+> - `PLAYER_GOLDEN_LABEL_PROPOSAL_20261207.md`의 `prod_pitch_007` 교체는 적용됐고, `prod_pitch_006`(양현종)·`prod_profile_030`도 2026-12-18에 적용됐다.
 
 이전 감사(`PLAYER_REGISTRY_AUDIT_20261207.md`) 이후의 독립 재검증 + 확장 감사. 기존 수치는 복사하지 않고 읽기 전용 쿼리로 재도출했습니다. 운영 데이터는 변경하지 않았습니다.
 
@@ -99,6 +100,7 @@
 - 검색 골든 30건: VALID 28, **SOURCE_DATA_ERROR 2** (투구 양현종 3632 — 2026 원본 행 부재, 현행 행은 77637 KH 아래; 투구 박세웅 1784 — 64021 보유). 나머지 선수 케이스는 2026 REGULAR 원본 행 존재 재확인 완료.
 - 라우팅 골든 선수 케이스 49건: VALID 40, AMBIGUOUS 7 (양현종·김광현·켈리·박세웅 등 복수 후보가 같은 시즌 행 보유), SOURCE_DATA_ERROR 2 (류현진 2023 — KBO 원본 행 자체가 없음. 질의 전제부터 성립하지 않는 라벨).
 - 라우팅 라벨은 규칙 파생 in-sample이라 외부 정답으로는 **NOT_VERIFIED**로 병기합니다.
+- **(2026-12-18 갱신)** 양현종 `3632`→`77637` 병합 후 검색 골든 `prod_pitch_006`·`prod_profile_030`은 정정 라벨로 교체됐습니다(원본 라벨 커버리지 결손 2 → 정정 0; BM25 Recall@5 0.0→1.0, ANN 0.0→1.0). 라우팅 선수 49건 분류는 **VALID 41 / AMBIGUOUS 6 / SOURCE_DATA_ERROR 2**로 갱신합니다(`stat_pitch_021` VALID 승격, `entity_053` AMBIGUOUS 유지).
 
 ## 9. 데이터 정비 및 재발 방지 계획 (Task F/H)
 

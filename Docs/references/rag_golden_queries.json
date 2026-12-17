@@ -37,7 +37,7 @@
   {
     "id": "prod_pitch_006",
     "query": "2026년 양현종 투구 성적과 평균자책점은?",
-    "relevantChunkIds": ["player_season_pitching:3632_2026_KIA_REGULAR"],
+    "relevantChunkIds": ["player_season_pitching:77637_2026_KIA_REGULAR"],
     "filters": {"source_table": "player_season_pitching"},
     "tags": ["pitching"]
   },
@@ -219,7 +219,7 @@
   {
     "id": "prod_profile_030",
     "query": "양현종 선수의 프로필과 소속팀은?",
-    "relevantChunkIds": ["player_basic:3632"],
+    "relevantChunkIds": ["player_basic:77637"],
     "filters": {"source_table": "player_basic", "document_type": "player_profile"},
     "tags": ["player"]
   }
