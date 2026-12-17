@@ -10,9 +10,11 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -60,9 +62,9 @@ def diagnose_null_seasons() -> dict:
         }
 
 
-def diagnose_missing_core_types() -> dict:
+def diagnose_missing_core_types(session_factory: Callable[[], Session] = SessionLocal) -> dict:
     """Find (year, code) combos missing from kbo_seasons for core types."""
-    with SessionLocal() as session:
+    with session_factory() as session:
         result = session.execute(
             text(
                 """
@@ -100,9 +102,9 @@ def diagnose_orphan_games() -> dict:
         return {"orphan_game_count": count}
 
 
-def fix_null_seasons(dry_run: bool) -> int:
+def fix_null_seasons(dry_run: bool, session_factory: Callable[[], Session] = SessionLocal) -> int:
     """Auto-create missing kbo_seasons rows for core types."""
-    diag = diagnose_missing_core_types()
+    diag = diagnose_missing_core_types(session_factory)
     missing = diag["missing"]
     if not missing:
         logger.info("No missing core type seasons found.")
@@ -110,7 +112,7 @@ def fix_null_seasons(dry_run: bool) -> int:
 
     logger.info("Found %d missing season entries (dry_run=%s)", len(missing), dry_run)
     created = 0
-    with SessionLocal() as session:
+    with session_factory() as session:
         for entry in missing:
             sid = entry["year"] * 100 + entry["code"]
             name = CORE_TYPES.get(entry["code"], f"Type {entry['code']}")
@@ -123,7 +125,7 @@ def fix_null_seasons(dry_run: bool) -> int:
                     name,
                 )
             else:
-                session.execute(
+                inserted = session.execute(
                     text(
                         """
                         INSERT INTO kbo_seasons
@@ -132,6 +134,7 @@ def fix_null_seasons(dry_run: bool) -> int:
                         VALUES (:sid, :year, :code, :name,
                                 CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                         ON CONFLICT DO NOTHING
+                        RETURNING season_id
                         """,
                     ),
                     {
@@ -140,7 +143,16 @@ def fix_null_seasons(dry_run: bool) -> int:
                         "code": entry["code"],
                         "name": name,
                     },
-                )
+                ).first()
+                if inserted is None:
+                    # A row with this (year, code) appeared after the diagnosis:
+                    # ON CONFLICT DO NOTHING wrote nothing, so this is not a creation.
+                    logger.info(
+                        "  SKIPPED (already exists): year=%s code=%s",
+                        entry["year"],
+                        entry["code"],
+                    )
+                    continue
                 logger.info(
                     "  CREATED: season_id=%s year=%s code=%s name=%s",
                     sid,

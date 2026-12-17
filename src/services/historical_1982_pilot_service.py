@@ -12,7 +12,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from src.models.game import Game
-from src.models.season import KboSeason
+from src.repositories.season_repository import get_or_create_season
+from src.utils.season_classification import (
+    REGULAR,
+    SEASON_TYPE_TO_LEAGUE_CODE,
+    SEASON_TYPE_TO_LEAGUE_NAME,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -60,26 +65,19 @@ class Historical1982PilotService:
         self.session = session
         self.validator = validator
 
-    def ensure_1982_season_stub(self) -> KboSeason:
-        """Ensure the 1982 KboSeason record exists in database."""
-        season = (
-            self.session.query(KboSeason)
-            .filter(
-                KboSeason.season_year == _HISTORICAL_1982_YEAR,
-                KboSeason.league_type_code == 0,
-            )
-            .first()
+    def ensure_1982_season_stub(self) -> int:
+        """Ensure the 1982 regular-season row exists and return its ``season_id``.
+
+        The id is read back from the row rather than assumed: 1982 was one of the
+        years minted as ``19820`` by the historical crawler, so hardcoding the
+        ``year * 100`` convention here would split the season across two rows.
+        """
+        return get_or_create_season(
+            self.session,
+            _HISTORICAL_1982_YEAR,
+            SEASON_TYPE_TO_LEAGUE_CODE[REGULAR],
+            league_type_name=SEASON_TYPE_TO_LEAGUE_NAME[REGULAR],
         )
-        if not season:
-            season = KboSeason(
-                season_id=19820,
-                season_year=_HISTORICAL_1982_YEAR,
-                league_type_code=0,
-                league_type_name="정규시즌",
-            )
-            self.session.add(season)
-            self.session.flush()
-        return season
 
     def generate_1982_schedule_fixtures(self) -> list[dict[str, Any]]:
         """Generate balanced 1982 inaugural season schedule fixtures (240 games).
@@ -121,7 +119,7 @@ class Historical1982PilotService:
 
     def seed_1982_fixtures(self) -> int:
         """Seed 1982 schedule fixtures into database using session."""
-        self.ensure_1982_season_stub()
+        season_id = self.ensure_1982_season_stub()
         fixtures = self.generate_1982_schedule_fixtures()
         saved_count = 0
 
@@ -136,7 +134,7 @@ class Historical1982PilotService:
                     game_date=g_date,
                     home_team=fix["home_team_code"],
                     away_team=fix["away_team_code"],
-                    season_id=19820,
+                    season_id=season_id,
                     game_status=fix["game_status"],
                     stadium=fix.get("stadium"),
                 )

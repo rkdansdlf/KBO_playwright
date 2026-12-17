@@ -290,7 +290,19 @@ All six backfill types are defined in a single `backfill.yml` using a job matrix
 
 ## Anchored Summary
 
-Last updated: 2026-12-10
+Last updated: 2026-12-17
+
+### 2026-12-17: kbo_seasons 중복 병합 · 자연키 UNIQUE 제약 · 시즌 쓰기 경로 단일화
+- **원인**: `kbo_seasons`는 `(season_year, league_type_code)` 한 쌍당 한 행이어야 하는데 세 쓰기 규약이 공존했다 — `year * 100 + code`(`202500`), `year * 10`(`20250`), 레거시 카운터(`259`, 1982~1998은 `1`~`99`). 모든 writer가 **자기 id 규약으로 먼저 조회한 뒤** insert해서 서로의 행을 보지 못했다. 운영 실측: 393쌍에 736행(중복 그룹 290, 초과 행 343).
+- **피해는 행 수가 아니다**: `_query_db_season_by_code`가 `MIN(season_id)`로 시즌을 찾으므로 290그룹 중 207그룹에서 **데이터 없는 placeholder 행**이 선택됐다. 오늘 저장된 경기가 빈 시즌에 붙고 시즌이 두 id로 갈라진다.
+- **병합 도구**(`scripts/maintenance/dedupe_kbo_seasons.py`, `5fc4de18`): 생존자는 "이미 시즌을 가진 행" — game 참조 수 → 완전한 start/end span → rag_chunks 참조 수 → `year*100+code` → 최소 id. span이 서로 다른 완전한 값 2개인 그룹은 `review`로 남기고 건드리지 않는다. `--apply`는 `KBO_ALLOW_SEASON_DEDUPE=1`과 해시 고정 `--plan`을 함께 요구하고, 참조 카운트를 쓰기 전에 재검증하며, 첫 쓰기 전에 JSON 스냅샷을 남긴다.
+- **적용 결과**(digest `38c8ac1c502c819c9705281da008008c04d704a81a16e1aa82560e4c6acd2b2a`): `MERGED` 290그룹, 343행 은퇴. `game.season_id` 재배정 **0**(모든 그룹의 경기가 이미 생존자에 있었고 두 후보 규칙이 다툰 적이 없다), `rag_chunks.season_id` 재배정 3,184(검색 메타데이터라 재인덱싱 불필요), 이름 채움 0. 스냅샷: `data/repair_backups/kbo_seasons_dedupe_20261217T130042Z.json`.
+- **사후 검증**: 393행 = 393그룹, 중복 그룹 0, 고아 `game.season_id` 0, 고아 `rag_chunks.season_id` 0, dry-run 그룹 0, 새 빈 plan으로 `--apply` → `NOTHING_TO_DO`.
+- **재발 방지**: 모델 `UniqueConstraint("season_year", "league_type_code", name="uq_kbo_seasons_year_code")` + `migrations/postgresql/073`(`DROP CONSTRAINT IF EXISTS` 후 ADD — `create_all`과 공존) + `migrations/sqlite/074`(UNIQUE 인덱스). 마이그레이션은 **중복을 삭제하지 않는다**: 남아 있으면 실패하고, 그것이 "dedupe를 먼저 돌려라"는 신호다(삭제는 참조 재배정과 함께 도구의 몫이다).
+- **쓰기 경로 단일화**: `src/repositories/season_repository.py:get_or_create_season`이 **자연키로** 해석한다(기존 행이 어떤 id를 가졌든 그 id를 반환). 생성은 `ON CONFLICT DO NOTHING` 후 재조회라 두 writer가 경합해도 한 행으로 수렴하고, 관례 id(`YYYYCC`)가 다른 시즌의 PK면 `SeasonIdentityConflictError`로 멈춘다(병렬 행을 만들지 않는다). 적용: `game_helpers._ensure_season_exists`, `historical_season_crawler`(경기가 `year * 10`이 아니라 실제 행 id를 참조), `historical_1982_pilot_service`, `repair_season_classification.apply_plan`(plan 이후 자연키가 생기면 `RepairError`로 중단하고 재계획 요구), `seed_data`(PG `ON CONFLICT DO NOTHING`, CSV·ORM fallback은 자연키 확인), `diagnose_seasons`(`RETURNING`으로 실제 생성만 계수).
+- **검증**: 신규 계약 테스트 23건(저장소 7 · 모델 2 · 마이그레이션 6 · diagnose 3 · seed 2 · 크롤러 1 · 1982 파일럿 1 · repair 1), `KboSeason`/`kbo_seasons`를 쓰는 기존 테스트 전부 통과, 전체 비통합 스위트 **16,525 passed, 14 skipped**. `ruff check src/ tests/ scripts/` 0 errors, `ruff format --check` clean.
+- **롤백 순서**: `--rollback`은 제약이 적용된 뒤에는 먼저 제약을 drop해야 한다(중복 행을 복원할 수 없기 때문). `KBO_ALLOW_SEASON_DEDUPE=1 python3 -m scripts.maintenance.dedupe_kbo_seasons --rollback data/repair_backups/kbo_seasons_dedupe_20261217T130042Z.json --apply`.
+- **운영 적용**: PG 073은 `apply_postgres_migrations --check`에서 pending으로 확인됐고, 적용은 별도 승인 대상이다. 그 전까지는 코드의 `ON CONFLICT DO NOTHING`이 제약 없이도 동작한다.
 
 ### 2026-12-10: 투구 시즌 결정 불가능 행 감사 (Track A) — 게이트 신설, 재산출 dry-run까지, 운영 쓰기 0 (상세: `Docs/references/PITCHING_SEASON_DECISION_AUDIT_20261210.md`)
 - **원인 확정**: `game_pitching_stats.wins/losses/saves/holds`는 경기 결정이 아니라 **시즌 누계 스냅샷**(박스스코어 인쇄값)이다(52060/2024 경기별 W 4→10 단조 증가 실측). 레거시 집계가 이를 합산해 `player_season_pitching` 1,730행의 불가능 행(W+L+S+H>등판 등)을 만들었다. 현행 집계는 `decision` 카운트라 재생산하지 않는다. **이 컬럼들을 합산하는 소비자는 결함을 재생산한다** — `quality_gate`의 `sum(wins)`를 `decision` 카운트로 교체했다.

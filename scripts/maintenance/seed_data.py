@@ -10,7 +10,7 @@ from pathlib import Path
 # Ensure project root is on sys.path when run as a script
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-from sqlalchemy import text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -442,30 +442,39 @@ LEAGUE_TYPES = [
 ]
 
 
-def _seed_default_seasons(session: Session):
-    """Programmatically seed KBO season entries (1982-2030) idempotently."""
-    dialect_name = session.get_bind().dialect.name
+def _season_insert_sql(dialect_name: str) -> str | None:
+    """Return the dialect's idempotent kbo_seasons insert, or None when it has none.
+
+    Every variant ignores *any* conflict, not just a primary-key one: after the
+    2026-12-17 dedupe the identity that can clash is the natural key
+    ``(season_year, league_type_code)``, and targeting only ``season_id`` would
+    abort the seed on exactly the duplicate the dedupe removed.
+    """
     if dialect_name == "postgresql":
-        insert_sql = (
+        return (
             "INSERT INTO kbo_seasons "
             "(season_id, season_year, league_type_code, league_type_name, created_at, updated_at) "
             "VALUES (:sid, :year, :code, :name, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
-            "ON CONFLICT (season_id) DO NOTHING"
+            "ON CONFLICT DO NOTHING"
         )
-    elif dialect_name in {"mysql", "mariadb"}:
-        insert_sql = (
+    if dialect_name in {"mysql", "mariadb"}:
+        return (
             "INSERT IGNORE INTO kbo_seasons "
             "(season_id, season_year, league_type_code, league_type_name, created_at, updated_at) "
             "VALUES (:sid, :year, :code, :name, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
         )
-    elif dialect_name == "sqlite":
-        insert_sql = (
+    if dialect_name == "sqlite":
+        return (
             "INSERT OR IGNORE INTO kbo_seasons "
             "(season_id, season_year, league_type_code, league_type_name, created_at, updated_at) "
             "VALUES (:sid, :year, :code, :name, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
         )
-    else:
-        insert_sql = None
+    return None
+
+
+def _seed_default_seasons(session: Session):
+    """Programmatically seed KBO season entries (1982-2030) idempotently."""
+    insert_sql = _season_insert_sql(session.get_bind().dialect.name)
 
     count = 0
     for year in range(1982, 2031):
@@ -474,7 +483,7 @@ def _seed_default_seasons(session: Session):
             values = {"sid": sid, "year": year, "code": code, "name": name}
             if insert_sql is not None:
                 session.execute(text(insert_sql), values)
-            elif session.get(KboSeason, sid) is None:
+            elif _season_row_exists(session, year, code, sid) is None:
                 session.add(
                     KboSeason(
                         season_id=sid,
@@ -486,6 +495,24 @@ def _seed_default_seasons(session: Session):
             count += 1
     session.commit()
     logger.info(f"   ✅ Upserted {count} default season entries.")
+
+
+def _season_row_exists(session: Session, year: int, code: int, sid: int) -> int | None:
+    """Return the id of the row already holding the season (natural key or planned id)."""
+    return (
+        session.execute(
+            select(KboSeason.season_id)
+            .where(
+                or_(
+                    and_(KboSeason.season_year == year, KboSeason.league_type_code == code),
+                    KboSeason.season_id == sid,
+                ),
+            )
+            .order_by(KboSeason.season_id),
+        )
+        .scalars()
+        .first()
+    )
 
 
 def seed_kbo_seasons(session: Session, csv_path: str | Path):
@@ -506,10 +533,27 @@ def seed_kbo_seasons(session: Session, csv_path: str | Path):
                 if exists:
                     continue
 
+                season_year = safe_int_or_none(row.get("season_year") or row.get("시즌 연도"))
+                league_type_code = safe_int_or_none(row.get("league_type_code") or row.get("시즌 종류 코드"))
+                if season_year is not None and league_type_code is not None:
+                    # The natural key is the identity; merging by id alone would
+                    # violate uq_kbo_seasons_year_code at commit.
+                    natural = (
+                        session.query(KboSeason)
+                        .filter_by(season_year=season_year, league_type_code=league_type_code)
+                        .first()
+                    )
+                    if natural is not None:
+                        logger.info(
+                            f"   ⏭️  season ({season_year}, {league_type_code}) already exists as "
+                            f"{natural.season_id}; skipping CSV row {season_id}.",
+                        )
+                        continue
+
                 season = KboSeason(
                     season_id=season_id,
-                    season_year=safe_int_or_none(row.get("season_year") or row.get("시즌 연도")),
-                    league_type_code=safe_int_or_none(row.get("league_type_code") or row.get("시즌 종류 코드")),
+                    season_year=season_year,
+                    league_type_code=league_type_code,
                     league_type_name=row.get("league_type_name") or row.get("시즌 종류 이름"),
                     start_date=to_date_or_none(str(row.get("start_date") or row.get("시즌 시작일") or "")),
                     end_date=to_date_or_none(str(row.get("end_date") or row.get("시즌 종료일") or "")),

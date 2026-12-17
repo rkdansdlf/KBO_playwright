@@ -977,6 +977,24 @@ def apply_plan(session: Session, plan: RepairPlan) -> None:
     for change in plan.season_rows:
         values = change.new
         if change.action == "create":
+            # The plan was made in an earlier transaction. If the natural key
+            # appeared since then, adding the planned row would either fail on
+            # the primary key or create the second parallel row this repair
+            # exists to avoid -- so stop and ask for a fresh plan.
+            clash = (
+                session.query(KboSeason)
+                .filter(
+                    KboSeason.season_year == values["season_year"],
+                    KboSeason.league_type_code == values["league_type_code"],
+                )
+                .one_or_none()
+            )
+            if clash is not None:
+                msg = (
+                    f"kbo_seasons ({values['season_year']}, {values['league_type_code']}) appeared after the plan "
+                    f"was made (season_id={clash.season_id}); re-run to plan against the current rows"
+                )
+                raise RepairError(msg)
             session.add(
                 KboSeason(
                     season_id=change.season_id,

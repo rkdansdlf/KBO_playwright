@@ -6,6 +6,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.models.base import Base
+from src.models.game import Game
+from src.models.season import KboSeason
 from src.services.historical_1982_pilot_service import (
     HISTORICAL_1982_EXPECTED_TOTAL_GAMES,
     HISTORICAL_1982_TEAMS,
@@ -109,3 +111,17 @@ def test_verify_on_empty_db_reports_missing_games() -> None:
     assert report.total_games == 0
     assert report.is_count_valid is False
     assert report.missing_games_count == HISTORICAL_1982_EXPECTED_TOTAL_GAMES
+
+
+def test_a_legacy_1982_season_row_is_reused() -> None:
+    """Games must join the existing ``19820`` row, not a newly minted ``198200``."""
+    session = _get_in_memory_session()
+    session.add(KboSeason(season_id=19820, season_year=1982, league_type_code=0, league_type_name="정규시즌"))
+    session.commit()
+
+    service = Historical1982PilotService(session)
+    service.seed_1982_fixtures()
+    session.commit()
+
+    assert session.query(KboSeason).count() == 1
+    assert {game.season_id for game in session.query(Game)} == {19820}
