@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from src.constants import GAME_ID_YEAR_END, GAME_ID_YEAR_LEN
 from src.crawlers.legacy_game_detail_crawler import LegacyGameDetailCrawler
 from src.db.engine import SessionLocal
 from src.repositories.game_repository import save_game_detail
@@ -35,50 +36,247 @@ class ImportContext:
     strict: bool
 
 
-def read_boxscore_manifest_entries(manifest_path: Path) -> list[dict[str, Any]]:
-    """Read boxscore manifest entries from a CSV or JSON manifest file."""
-    entries: list[dict[str, Any]] = []
-    if manifest_path.suffix.lower() == ".json":
-        with manifest_path.open(encoding="utf-8") as f:
-            data = json.load(f)
+#: Entry fields that can name an entry's payload file, strongest first.
+#: ``locator`` is the historical archive's own field, ``payload_path`` is the
+#: R2-style manifest's, and the rest are legacy aliases.
+SOURCE_FIELDS: tuple[str, ...] = ("locator", "payload_path", "file", "path", "site_game_id")
+
+#: Payload types the HTML extractor can read. Anything else is reported as
+#: unsupported instead of being handed to the HTML parser.
+HTML_PAYLOAD_TYPES = frozenset({"", "kbo_html", "html"})
+
+
+@dataclass(frozen=True)
+class ManifestDiagnostic:
+    """One reason an entry (or the manifest itself) was not accepted."""
+
+    index: int
+    game_id: str | None
+    level: str
+    code: str
+    message: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the diagnostic as a JSON-serializable mapping."""
+        return {
+            "index": self.index,
+            "game_id": self.game_id,
+            "level": self.level,
+            "code": self.code,
+            "message": self.message,
+        }
+
+
+@dataclass
+class ManifestLoadResult:
+    """Manifest entries that survived normalization, plus what did not."""
+
+    entries: list[dict[str, Any]]
+    raw_entry_count: int
+    skipped_non_ok: int
+    rejected_entry_count: int
+    diagnostics: list[ManifestDiagnostic]
+
+    @property
+    def error_count(self) -> int:
+        """Number of error-level diagnostics."""
+        return sum(1 for diagnostic in self.diagnostics if diagnostic.level == "error")
+
+    @property
+    def warning_count(self) -> int:
+        """Number of warning-level diagnostics."""
+        return sum(1 for diagnostic in self.diagnostics if diagnostic.level == "warning")
+
+
+def _read_raw_manifest_entries(manifest_path: Path, diagnostics: list[ManifestDiagnostic]) -> list[dict[str, Any]]:
+    """Read the manifest file into a list of raw entry dicts, recording shape problems."""
+    try:
+        if manifest_path.suffix.lower() == ".json":
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
             if isinstance(data, list):
-                entries = data
+                raw: Any = data
             elif isinstance(data, dict) and "entries" in data:
-                entries = data["entries"]
-    else:
-        with manifest_path.open(encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                entries.append(dict(row))
-
-    normalized: list[dict[str, Any]] = []
-    for entry in entries:
-        game_id = str(entry.get("game_id", "")).strip()
-        status = str(entry.get("status", "")).strip()
-        if status and status != "ok":
-            continue
-        locator = str(
-            entry.get("locator") or entry.get("file") or entry.get("path") or entry.get("site_game_id") or ""
-        ).strip()
-        if not game_id or not locator:
-            continue
-
-        season_str = str(entry.get("season", "")).strip()
-        season = int(season_str) if season_str.isdigit() else (int(game_id[:4]) if game_id[:4].isdigit() else None)
-
-        locator = f"{locator}.html" if not locator.endswith(".html") else locator
-
-        normalized.append(
-            {
-                "game_id": game_id,
-                "locator": locator,
-                "season": season,
-                "captured_at": entry.get("captured_at"),
-                "sha256": entry.get("sha256"),
-                "format": entry.get("format", "kbo_html"),
-            }
+                raw = data["entries"]
+            else:
+                diagnostics.append(
+                    ManifestDiagnostic(
+                        index=-1,
+                        game_id=None,
+                        level="error",
+                        code="invalid_manifest_shape",
+                        message="JSON manifest is neither a list nor an object with an 'entries' key",
+                    )
+                )
+                return []
+        else:
+            with manifest_path.open(encoding="utf-8") as f:
+                raw = [dict(row) for row in csv.DictReader(f)]
+    except (OSError, json.JSONDecodeError, csv.Error) as exc:
+        diagnostics.append(
+            ManifestDiagnostic(
+                index=-1,
+                game_id=None,
+                level="error",
+                code="unreadable_manifest",
+                message=f"{type(exc).__name__}: {exc}",
+            )
         )
-    return normalized
+        return []
+
+    if not isinstance(raw, list):
+        diagnostics.append(
+            ManifestDiagnostic(
+                index=-1,
+                game_id=None,
+                level="error",
+                code="invalid_manifest_shape",
+                message=f"manifest entries must be a list, got {type(raw).__name__}",
+            )
+        )
+        return []
+
+    entries: list[dict[str, Any]] = []
+    for index, entry in enumerate(raw):
+        if isinstance(entry, dict):
+            entries.append(entry)
+        else:
+            diagnostics.append(
+                ManifestDiagnostic(
+                    index=index,
+                    game_id=None,
+                    level="error",
+                    code="invalid_entry",
+                    message=f"entry must be an object, got {type(entry).__name__}",
+                )
+            )
+    return entries
+
+
+def _normalize_entry(index: int, entry: dict[str, Any], diagnostics: list[ManifestDiagnostic]) -> dict[str, Any] | None:
+    """Normalize one raw manifest entry, or return None with a recorded reason."""
+    game_id = str(entry.get("game_id") or "").strip()
+
+    source_field = next((field for field in SOURCE_FIELDS if str(entry.get(field) or "").strip()), None)
+    locator_value = str(entry.get("locator") or "").strip()
+    payload_path_value = str(entry.get("payload_path") or "").strip()
+    if locator_value and payload_path_value and Path(locator_value) != Path(payload_path_value):
+        diagnostics.append(
+            ManifestDiagnostic(
+                index=index,
+                game_id=game_id or None,
+                level="warning",
+                code="locator_payload_path_conflict",
+                message=f"both locator={locator_value!r} and payload_path={payload_path_value!r}; using locator",
+            )
+        )
+
+    if not game_id:
+        diagnostics.append(
+            ManifestDiagnostic(
+                index=index,
+                game_id=None,
+                level="error",
+                code="missing_game_id",
+                message="entry has no game_id",
+            )
+        )
+        return None
+    if source_field is None:
+        diagnostics.append(
+            ManifestDiagnostic(
+                index=index,
+                game_id=game_id,
+                level="error",
+                code="missing_source_field",
+                message=f"entry has none of {', '.join(SOURCE_FIELDS)}",
+            )
+        )
+        return None
+
+    locator = str(entry[source_field]).strip()
+    payload_type = str(entry.get("payload_type") or "").strip().lower()
+    if not Path(locator).suffix:
+        locator = f"{locator}.json" if payload_type == "json_boxscore" else f"{locator}.html"
+    if not payload_type:
+        payload_type = "json_boxscore" if Path(locator).suffix.lower() == ".json" else "kbo_html"
+
+    season_str = str(entry.get("season") or "").strip()
+    year_prefix = game_id[:GAME_ID_YEAR_END]
+    season = (
+        int(season_str)
+        if season_str.isdigit()
+        else (int(year_prefix) if len(year_prefix) == GAME_ID_YEAR_LEN and year_prefix.isdigit() else None)
+    )
+
+    return {
+        "game_id": game_id,
+        "locator": locator,
+        "season": season,
+        "captured_at": entry.get("captured_at"),
+        "sha256": entry.get("sha256"),
+        "format": entry.get("format") or payload_type,
+        "payload_type": payload_type,
+        "source_field": source_field,
+    }
+
+
+def load_boxscore_manifest(manifest_path: Path) -> ManifestLoadResult:
+    """Load a CSV or JSON boxscore manifest and report everything it dropped."""
+    diagnostics: list[ManifestDiagnostic] = []
+    raw_entries = _read_raw_manifest_entries(manifest_path, diagnostics)
+
+    entries: list[dict[str, Any]] = []
+    skipped_non_ok = 0
+    rejected = 0
+    for index, entry in enumerate(raw_entries):
+        status = str(entry.get("status") or "").strip()
+        if status and status != "ok":
+            skipped_non_ok += 1
+            continue
+        normalized = _normalize_entry(index, entry, diagnostics)
+        if normalized is None:
+            rejected += 1
+        else:
+            entries.append(normalized)
+
+    if not raw_entries and not diagnostics:
+        diagnostics.append(
+            ManifestDiagnostic(
+                index=-1,
+                game_id=None,
+                level="warning",
+                code="empty_manifest",
+                message="manifest contains no entries",
+            )
+        )
+
+    return ManifestLoadResult(
+        entries=entries,
+        raw_entry_count=len(raw_entries),
+        skipped_non_ok=skipped_non_ok,
+        rejected_entry_count=rejected,
+        diagnostics=diagnostics,
+    )
+
+
+def read_boxscore_manifest_entries(manifest_path: Path) -> list[dict[str, Any]]:
+    """Read boxscore manifest entries from a CSV or JSON manifest file.
+
+    Thin compatibility wrapper around :func:`load_boxscore_manifest` that logs
+    every rejection instead of dropping entries silently.
+    """
+    result = load_boxscore_manifest(manifest_path)
+    for diagnostic in result.diagnostics:
+        log = logger.error if diagnostic.level == "error" else logger.warning
+        log(
+            "manifest %s entry %s (%s): %s - %s",
+            manifest_path,
+            diagnostic.index,
+            diagnostic.game_id or "-",
+            diagnostic.code,
+            diagnostic.message,
+        )
+    return result.entries
 
 
 def validate_boxscore_payload(data: dict[str, Any], *, strict: bool = True) -> tuple[bool, str | None]:
@@ -118,6 +316,18 @@ def _process_single_entry(entry: dict[str, Any], ctx: ImportContext) -> dict[str
             "season": season,
             "status": "error",
             "reason": f"file_not_found: {file_path}",
+        }
+
+    payload_type = str(entry.get("payload_type") or "").strip().lower()
+    if file_path.suffix.lower() == ".json" or payload_type not in HTML_PAYLOAD_TYPES:
+        return {
+            "game_id": game_id,
+            "season": season,
+            "status": "error",
+            "reason": (
+                f"unsupported_payload_type: {payload_type or file_path.suffix.lstrip('.') or 'unknown'} "
+                "(only HTML boxscores are parsed)"
+            ),
         }
 
     raw_bytes = file_path.read_bytes()
@@ -172,7 +382,8 @@ def process_historical_manifest(
     game_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Validate and optionally import historical boxscores from an archive manifest."""
-    entries = read_boxscore_manifest_entries(manifest_path)
+    load_result = load_boxscore_manifest(manifest_path)
+    entries = load_result.entries
     session = SessionLocal() if not dry_run else None
     resolver = PlayerIdResolver(session) if session else None
     crawler = LegacyGameDetailCrawler(resolver=resolver)
@@ -220,7 +431,12 @@ def process_historical_manifest(
     summary = {
         "manifest": str(manifest_path),
         "dry_run": dry_run,
+        "raw_entries": load_result.raw_entry_count,
         "total_entries": len(entries),
+        "skipped_non_ok": load_result.skipped_non_ok,
+        "rejected_entries": load_result.rejected_entry_count,
+        "load_errors": load_result.error_count,
+        "load_warnings": load_result.warning_count,
         "processed_entries": len(results),
         "valid": counts["valid"],
         "empty": counts["empty"],
@@ -228,7 +444,11 @@ def process_historical_manifest(
         "saved": counts["saved"],
     }
 
-    return {"summary": summary, "games": results}
+    return {
+        "summary": summary,
+        "load_diagnostics": [diagnostic.to_dict() for diagnostic in load_result.diagnostics],
+        "games": results,
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -273,6 +493,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(rendered)  # noqa: T201
 
     if report["summary"]["errors"] > 0 and args.strict:
+        return 1
+    if report["summary"]["load_errors"] > 0 and args.strict:
         return 1
     return 0
 
