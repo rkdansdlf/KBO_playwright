@@ -1,5 +1,9 @@
 # Notification Incident Recovery — Design Draft
 
+> **현황 (2026-12-17 갱신)**: 여전히 초안이며 아무것도 구현되지 않았다.
+> `src/cli/incidents.py`에 `STALE` 컬럼·`INCIDENT_STALE_HOURS`가 없음을 확인했다(12-17).
+> 옵션 B(incident 노후 표시)와 C(체크 미실행 감지)는 미착수다.
+
 Last updated: 2026-10-20
 
 Status: **DRAFT — nothing here is implemented.** The runbook

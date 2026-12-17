@@ -1,5 +1,8 @@
 # Historical Data Source Inquiry
 
+> **현황 (2026-12-17 갱신)**: 저장소 기록상 문의는 아직 발송되지 않았고(KBO 아카이브
+> 입수·회신 기록 없음) 초안 상태다. 아래 연락처와 초안은 그대로 유효하다.
+
 This document contains verified contacts and a draft inquiry. No message has
 been sent.
 
