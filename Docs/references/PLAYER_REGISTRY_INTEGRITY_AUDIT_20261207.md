@@ -1,9 +1,10 @@
 # Player Registry Integrity Audit & Canonical Identity Resolution (2026-12-07)
 
-> **현황 (2026-12-17 갱신)**
-> - `1784`↔`64021`은 2026-12-14에 병합 완료(64021 정본, 포지션 `포수`→`투수` 정정). §15의 나머지 4쌍은 여전히 미증명이다.
+> **현황 (2026-12-18 갱신)**
+> - `1784`↔`64021`은 2026-12-14에 병합 완료(64021 정본, 포지션 `포수`→`투수` 정정). 2026-12-18에 1784 RAG 청크 13건을 lifecycle 폐기(`ACTIVE/INDEXED` 0, `DELETED` 14)하고 검색 골든 `prod_pitch_007`을 64021로 교체·분리 평가했다(BM25·ANN 모두 Recall@5/MRR/hit 0.0→1.0). 백업: `data/repair_backups/player_1784_rag_cleanup_20261217T164514Z.{json,csv}`. §15의 나머지 4쌍은 여전히 미증명이다.
 > - 김현수 투수 클러스터 `2733`/`56664`/`69516`은 세 행 모두 `player_basic`에 공존한다(2026-12-17 실측) → 정비 미실행. `KIM_HYUNSOO_PITCHER_CLUSTER_20261210.md` 참조.
-> - `PLAYER_GOLDEN_LABEL_PROPOSAL_20261207.md`의 라벨 교체는 적용되지 않았다(골든 파일 원본 유지).
+> - 박세웅 라우팅 재판정: `stat_pitch_025`("2023년 롯데 박세웅 이닝")는 팀 LT 명시 + 2023 LT 시즌 행이 `64021`에만 있어 **VALID**. 골든 파일에 `1784` 참조가 없어 원본은 수정하지 않았다. 나머지 AMBIGUOUS(양현종·김광현·켈리)는 Tier 1 병합 전까지 유지. 라우팅 재평가: 100건 intent/route/entity accuracy 각 1.0, entity false positive 0.0 — 라벨이 규칙 파생 in-sample이므로 외부 기준 **NOT_VERIFIED**를 병기한다.
+> - `PLAYER_GOLDEN_LABEL_PROPOSAL_20261207.md`의 `prod_pitch_007` 교체는 적용됐고, `prod_pitch_006`(양현종)은 미적용이다.
 
 이전 감사(`PLAYER_REGISTRY_AUDIT_20261207.md`) 이후의 독립 재검증 + 확장 감사. 기존 수치는 복사하지 않고 읽기 전용 쿼리로 재도출했습니다. 운영 데이터는 변경하지 않았습니다.
 
