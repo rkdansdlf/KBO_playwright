@@ -1,5 +1,10 @@
 # SCH-03.1 — PostgreSQL Integration Verification Report
 
+> **현황 (2026-12-17 갱신)**: 이 보고서의 `BLOCKED` 판정은 이후 CI로 일부 해소됐다.
+> `integration-test-postgres`(run 48063013555, 격리 PG16)에서 advisory lock
+> 멀티프로세스/단절 테스트가 통과했다. 다만 reconciliation-on-PG 동시성과 운영
+> OBSERVE shadow는 여전히 미실측이라 LIMITED는 `NO-GO`다.
+
 Verdict: **BLOCKED** — no isolated PostgreSQL environment was available in
 this working environment, and production PostgreSQL was not used as a test
 target (read-only constraint). Nothing in this report claims PG verification

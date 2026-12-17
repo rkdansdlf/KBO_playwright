@@ -1,5 +1,8 @@
 # SCH-03.1 — OBSERVE 7-Day Acceptance Protocol
 
+> **현황 (2026-12-17 갱신)**: 7일 프로토콜은 아직 완료되지 않았다. OBSERVE 모드는 운영에
+> 활성화되지 않았고(코드 기본값 `disabled`), Day 1 readout 외에 Days 2–7 증거는 없다.
+
 Purpose: produce the evidence required before LIMITED_RECOVERY can be
 considered (Gate D → E). OBSERVE itself must be proven side-effect free
 first; judgement accuracy second. **A week with no missing executions found

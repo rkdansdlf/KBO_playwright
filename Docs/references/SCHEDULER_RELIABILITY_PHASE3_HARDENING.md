@@ -1,5 +1,9 @@
 # SCH-03.1 — Reconciliation Correctness Hardening
 
+> **현황 (2026-12-17 갱신)**: R1·원장·정책 하드닝은 코드에 반영됐지만 활성화는 여전히
+> `NO-GO`다. 남은 위험(host-local claim/ledger, UNKNOWN-evidence 3종)은 그대로이고,
+> 7일 OBSERVE 데이터가 없다.
+
 Baseline: `e8532aaf` (Phase 3) + `bddcf807` (SCH-03.1 verification), branch
 `release/phase1-5-production-readiness`, HEAD at work start `b30935ac`
 (= origin). This pass fixes correctness defects found by re-deriving the

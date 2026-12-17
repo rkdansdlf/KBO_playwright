@@ -1,5 +1,11 @@
 # Scheduler Phase 3 — Missed Execution Recovery & Reconciliation
 
+> **현황 (2026-12-17 갱신)**: 릴리스 게이트 표는 그대로 유효하다. 자동 복구는 여전히
+> `NO-GO`이고 기본값은 `disabled`다(`src/scheduler/reconciliation.py`). 격리 PG의
+> advisory-lock 프리미티브는 CI `integration-test-postgres`(run 48063013555)에서
+> 통과했지만, reconciliation-on-PG 동시성과 운영 OBSERVE 7일 shadow 실측은 없다.
+> Stage A/B 배포는 운영자 콘솔 전용이다.
+
 Date: 2026-12-07 · Builds on Phase 1+2 (`SCHEDULER_RELIABILITY_PHASE1.md`,
 commits `f7594452`, `6d804b28`). No schedule time was changed, no new job was
 registered, no migration was added, production data was not written. The

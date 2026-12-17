@@ -1,5 +1,9 @@
 # SCH-03.1 — Phase 3 Deployment Runbook (no deployment performed)
 
+> **현황 (2026-12-17 갱신)**: Stage A/B는 실행되지 않았다. 이 Mac에는 호스트 원격 채널이
+> 없어 배포는 운영자 콘솔에서 해야 한다(`Docs/runbooks/DEPLOYMENT_PROVENANCE.md`).
+> LIMITED 활성화 전 조건(NO-GO 해제)도 그대로다.
+
 Stages are sequential and separately approved. Nothing in this runbook was
 executed against production during SCH-03.1. Environment keys below are the
 exact names defined in `src/scheduler/reconciliation.py` — no invented keys.
