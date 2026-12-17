@@ -45,6 +45,9 @@ SOURCE_FIELDS: tuple[str, ...] = ("locator", "payload_path", "file", "path", "si
 #: unsupported instead of being handed to the HTML parser.
 HTML_PAYLOAD_TYPES = frozenset({"", "kbo_html", "html"})
 
+#: Flat lists in the JSON archive and the per-side payload list each maps onto.
+JSON_SIDE_TABLES: tuple[tuple[str, str], ...] = (("hitters", "batting"), ("pitchers", "pitching"))
+
 
 @dataclass(frozen=True)
 class ManifestDiagnostic:
@@ -301,6 +304,60 @@ def validate_boxscore_payload(data: dict[str, Any], *, strict: bool = True) -> t
     return True, None
 
 
+def normalize_json_boxscore_payload(data: dict[str, Any], *, game_id: str, game_date: str) -> dict[str, Any]:
+    """Convert an archived JSON boxscore into the canonical game-detail payload shape.
+
+    The JSON archive keeps batters and pitchers in flat lists tagged with a team
+    code, while the HTML parser produces per-side lists under ``teams``. A row
+    whose team is neither side is refused instead of guessed into a dugout.
+    """
+    if not isinstance(data, dict):
+        msg = f"payload must be an object, got {type(data).__name__}"
+        raise TypeError(msg)
+    home = str(data.get("home_team") or "").strip()
+    away = str(data.get("away_team") or "").strip()
+    if not home or not away:
+        msg = "payload is missing home_team/away_team"
+        raise ValueError(msg)
+    if home == away:
+        msg = f"home_team and away_team are both {home!r}"
+        raise ValueError(msg)
+    side_by_team = {home: "home", away: "away"}
+
+    payload: dict[str, Any] = {
+        "game_id": game_id,
+        "game_date": game_date,
+        "metadata": {key: data[key] for key in ("stadium", "note") if data.get(key)},
+        "teams": {
+            "away": {"code": away, "score": data.get("away_score")},
+            "home": {"code": home, "score": data.get("home_score")},
+        },
+        "home_team_code": home,
+        "away_team_code": away,
+        "hitters": {"away": [], "home": []},
+        "pitchers": {"away": [], "home": []},
+    }
+    if data.get("game_status"):
+        payload["game_status"] = data["game_status"]
+
+    for target, source in JSON_SIDE_TABLES:
+        rows = data.get(source) or []
+        if not isinstance(rows, list):
+            msg = f"{source} must be a list, got {type(rows).__name__}"
+            raise TypeError(msg)
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict):
+                msg = f"{source}[{index}] must be an object"
+                raise TypeError(msg)
+            team = str(row.get("team_code") or "").strip()
+            side = side_by_team.get(team)
+            if side is None:
+                msg = f"{source}[{index}] has unknown team_code {team!r} (home={home}, away={away})"
+                raise ValueError(msg)
+            payload[target][side].append(dict(row))
+    return payload
+
+
 def _process_single_entry(entry: dict[str, Any], ctx: ImportContext) -> dict[str, Any]:
     game_id = entry["game_id"]
     season = entry["season"]
@@ -319,14 +376,15 @@ def _process_single_entry(entry: dict[str, Any], ctx: ImportContext) -> dict[str
         }
 
     payload_type = str(entry.get("payload_type") or "").strip().lower()
-    if file_path.suffix.lower() == ".json" or payload_type not in HTML_PAYLOAD_TYPES:
+    is_json = payload_type == "json_boxscore" or file_path.suffix.lower() == ".json"
+    if not is_json and payload_type not in HTML_PAYLOAD_TYPES:
         return {
             "game_id": game_id,
             "season": season,
             "status": "error",
             "reason": (
                 f"unsupported_payload_type: {payload_type or file_path.suffix.lstrip('.') or 'unknown'} "
-                "(only HTML boxscores are parsed)"
+                "(only HTML and JSON boxscores are parsed)"
             ),
         }
 
@@ -341,11 +399,23 @@ def _process_single_entry(entry: dict[str, Any], ctx: ImportContext) -> dict[str
                 "reason": f"sha256_mismatch (expected {entry['sha256']}, got {actual_sha})",
             }
 
-    html = raw_bytes.decode("utf-8", errors="replace")
     game_date = game_id[:8]
+    if is_json:
+        try:
+            raw_payload = json.loads(raw_bytes.decode("utf-8"))
+            payload = normalize_json_boxscore_payload(raw_payload, game_id=game_id, game_date=game_date)
+        except (UnicodeDecodeError, TypeError, ValueError) as exc:
+            return {
+                "game_id": game_id,
+                "season": season,
+                "status": "error",
+                "reason": f"invalid_json_payload: {exc}",
+            }
+    else:
+        html = raw_bytes.decode("utf-8", errors="replace")
+        payload = ctx.crawler.extract_from_html(html, game_id=game_id, game_date=game_date, db_session=ctx.session)
 
-    data = ctx.crawler.extract_from_html(html, game_id=game_id, game_date=game_date, db_session=ctx.session)
-    is_valid, err_reason = validate_boxscore_payload(data, strict=ctx.strict)
+    is_valid, err_reason = validate_boxscore_payload(payload, strict=ctx.strict)
 
     if not is_valid:
         status = "empty" if "incomplete" in (err_reason or "") else "error"
@@ -357,7 +427,7 @@ def _process_single_entry(entry: dict[str, Any], ctx: ImportContext) -> dict[str
         }
 
     if not ctx.dry_run and ctx.session:
-        saved = save_game_detail(data)
+        saved = save_game_detail(payload)
         status = "saved" if saved else "save_failed"
     else:
         status = "valid"
@@ -366,10 +436,10 @@ def _process_single_entry(entry: dict[str, Any], ctx: ImportContext) -> dict[str
         "game_id": game_id,
         "season": season,
         "status": status,
-        "away_hitters": len(data.get("hitters", {}).get("away", [])),
-        "home_hitters": len(data.get("hitters", {}).get("home", [])),
-        "away_pitchers": len(data.get("pitchers", {}).get("away", [])),
-        "home_pitchers": len(data.get("pitchers", {}).get("home", [])),
+        "away_hitters": len(payload.get("hitters", {}).get("away", [])),
+        "home_hitters": len(payload.get("hitters", {}).get("home", [])),
+        "away_pitchers": len(payload.get("pitchers", {}).get("away", [])),
+        "home_pitchers": len(payload.get("pitchers", {}).get("home", [])),
     }
 
 
