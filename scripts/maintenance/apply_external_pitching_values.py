@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import os
 import re
 import sys
@@ -47,8 +48,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.constants import KST
+from src.services.repair_ledger import CommitUncertainError, RepairChange, RepairLedger, RepairManifest, ROW_MISSING
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -153,6 +156,123 @@ def _unchanged(current: Any, planned: Any) -> bool:
     if isinstance(planned, int):
         return int(current) == planned
     return abs(float(current) - float(planned)) <= 1e-6
+
+
+def _probe_current(conn: Connection, keys: list[tuple[int, str]]) -> dict[str, object]:
+    """Read the current value of every planned key (ROW_MISSING when the row is gone)."""
+    by_row: dict[int, list[str]] = {}
+    for row_id, column in keys:
+        by_row.setdefault(row_id, []).append(column)
+    current: dict[str, object] = {}
+    for row_id, row_columns in by_row.items():
+        row = (
+            conn.execute(text("SELECT * FROM player_season_pitching WHERE id = :row_id"), {"row_id": row_id})
+            .mappings()
+            .first()
+        )
+        for column in row_columns:
+            current[f"{row_id}:{column}"] = ROW_MISSING if row is None else row[column]
+    return current
+
+
+def _repair_id(csv_path: Path, columns: tuple[str, ...]) -> str:
+    """Return the stable ledger id for this CSV and column selection."""
+    digest = hashlib.sha256(csv_path.read_bytes()).hexdigest()[:12]
+    return f"external_pitching_values:{digest}:{'-'.join(columns)}"
+
+
+def _record_pending_followup(name: str) -> str:
+    """Record a follow-up this tool does not perform as pending, not done."""
+    sys.stdout.write(f"follow-up {name}: pending -- run the team aggregate / RAG refresh separately\n")
+    return "pending"
+
+
+def _reconcile_without_changes(conn: Connection, repair_id: str, ledger_root: Path) -> int:
+    """Settle a ledger record when the diff is already empty (crash after commit)."""
+    ledger = RepairLedger(ledger_root)
+    record = ledger.load(repair_id)
+    if record is None or not record.manifest:
+        return 0
+    stored = RepairManifest.from_dict(record.manifest)
+    keys = [(int(change.key.split(":", 1)[0]), change.key.split(":", 1)[1]) for change in stored.changes]
+
+    def verify() -> bool:
+        with conn.engine.connect() as fresh:
+            current = _probe_current(fresh, keys)
+        return all(
+            current[change.key] is not ROW_MISSING and _unchanged(current[change.key], change.after)
+            for change in stored.changes
+        )
+
+    outcome = ledger.reconcile(
+        repair_id,
+        probe=lambda: _probe_current(conn, keys),
+        verify=verify,
+        followup=_record_pending_followup,
+    )
+    sys.stdout.write(f"repair ledger: {outcome.status} -- {outcome.message}\n")
+    return outcome.exit_code
+
+
+def _apply_with_ledger(
+    conn: Connection,
+    changes: list[PlannedChange],
+    *,
+    csv_path: Path,
+    columns: tuple[str, ...],
+    backup_dir: Path,
+    ledger_root: Path,
+) -> int:
+    """Apply the planned changes under the repair ledger contract."""
+    ledger = RepairLedger(ledger_root)
+    manifest = RepairManifest(
+        repair_id=_repair_id(csv_path, columns),
+        target="player_season_pitching",
+        scope=f"{len({change.row_id for change in changes})} row(s) from {csv_path.name}",
+        changes=tuple(
+            RepairChange(f"{change.row_id}:{change.column}", change.stored, change.official) for change in changes
+        ),
+        followups=("team_pitching_reaggregate", "rag_reindex"),
+    )
+    keys = [(change.row_id, change.column) for change in changes]
+
+    def backup() -> Path:
+        path = write_backup(changes, backup_dir)
+        sys.stdout.write(f"backup written: {path}\n")
+        return path
+
+    def apply_rows() -> int:
+        written_rows = apply_changes(conn, changes)
+        try:
+            conn.commit()
+        except SQLAlchemyError as exc:
+            msg = f"commit outcome unknown: {type(exc).__name__}"
+            raise CommitUncertainError(msg) from exc
+        return written_rows
+
+    def verify() -> bool:
+        with conn.engine.connect() as fresh:
+            current = _probe_current(fresh, keys)
+        for change in changes:
+            value = current[f"{change.row_id}:{change.column}"]
+            if value is ROW_MISSING or not _unchanged(value, change.official):
+                return False
+        return True
+
+    outcome = ledger.execute(
+        manifest,
+        probe=lambda: _probe_current(conn, keys),
+        backup=backup,
+        apply=apply_rows,
+        verify=verify,
+        followup=_record_pending_followup,
+        apply_requested=True,
+        guard_env=GUARD_ENV,
+    )
+    sys.stdout.write(f"repair ledger: {outcome.status} -- {outcome.message}\n")
+    if outcome.state is not None:
+        sys.stdout.write(f"ledger state: {outcome.state} at {ledger.path_for(manifest.repair_id)}\n")
+    return outcome.exit_code
 
 
 def plan_changes(conn: Connection, csv_path: Path, columns: tuple[str, ...]) -> list[PlannedChange]:
@@ -266,6 +386,7 @@ def _run(
     apply: bool,
     backup_dir: Path,
     output: Path | None,
+    ledger_root: Path,
 ) -> int:
     if not apply and conn.dialect.name == "postgresql":
         conn.execute(text("SET TRANSACTION READ ONLY"))
@@ -290,17 +411,21 @@ def _run(
 
     if not changes:
         sys.stdout.write("nothing to change -- the official record agrees with the stored values\n")
+        if apply:
+            return _reconcile_without_changes(conn, _repair_id(csv_path, columns), ledger_root)
         return 0
     if not apply:
         sys.stdout.write("dry run: no rows written (pass --apply with the guard to write)\n")
         return 0
 
-    backup = write_backup(changes, backup_dir)
-    sys.stdout.write(f"backup written: {backup}\n")
-    written = apply_changes(conn, changes)
-    conn.commit()
-    sys.stdout.write(f"applied {written} row(s)\n")
-    return 0
+    return _apply_with_ledger(
+        conn,
+        changes,
+        csv_path=csv_path,
+        columns=columns,
+        backup_dir=backup_dir,
+        ledger_root=ledger_root,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -315,6 +440,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--apply", action="store_true", help=f"Write the update. Requires {GUARD_ENV}=1.")
     parser.add_argument("--backup-dir", type=Path, default=DEFAULT_BACKUP_DIR)
+    parser.add_argument("--ledger-root", type=Path, default=Path("data/repair_ledger"))
     parser.add_argument("--output", type=Path, default=None, help="Write the planned diff as CSV.")
     args = parser.parse_args(argv)
 
@@ -341,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
             apply=args.apply,
             backup_dir=args.backup_dir,
             output=args.output,
+            ledger_root=args.ledger_root,
         )
 
 

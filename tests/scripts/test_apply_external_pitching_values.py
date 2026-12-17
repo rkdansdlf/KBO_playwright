@@ -166,6 +166,8 @@ class TestApply:
                 "--apply",
                 "--backup-dir",
                 str(backup_dir),
+                "--ledger-root",
+                str(tmp_path / "ledger"),
             ],
         )
 
@@ -193,6 +195,8 @@ class TestApply:
                 "wins,walks_allowed,innings_outs",
                 "--backup-dir",
                 str(tmp_path),
+                "--ledger-root",
+                str(tmp_path / "ledger"),
             ],
         )
 
@@ -229,6 +233,7 @@ class TestApply:
                 apply=False,
                 backup_dir=tmp_path,
                 output=None,
+                ledger_root=tmp_path / "ledger",
             )
 
         assert exit_code == 0
