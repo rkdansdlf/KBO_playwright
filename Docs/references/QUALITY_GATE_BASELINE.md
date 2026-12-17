@@ -1,14 +1,11 @@
 # Quality Gate Baseline
 
-## Oracle Operational Baseline
+## Operational Baseline
 
 The daily workflow runs `src.cli.quality_gate_check` against the configured
-`DATABASE_URL`, which targets Oracle Autonomous Database in production. A new
-Oracle baseline must be captured after the SQLite→Oracle initial load passes all
-integrity checks.
-
-The values below are the previous PostgreSQL snapshot and are retained only as
-historical comparison data until the new Oracle baseline is approved.
+`DATABASE_URL`, which targets the operational PostgreSQL database (`bega_prod`).
+Oracle is a legacy target and is not the production data store. The values below
+are the recorded PostgreSQL baseline; recapture them after a major data repair.
 
 | Metric | Value | Baseline | Policy |
 |---|---:|---:|---|
