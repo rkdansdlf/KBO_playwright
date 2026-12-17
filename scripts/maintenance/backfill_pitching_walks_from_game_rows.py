@@ -174,7 +174,12 @@ def load_candidates(
     return candidates
 
 
-def plan_fills(candidates: list[Candidate], *, coverage: float = DEFAULT_COVERAGE) -> list[PlannedFill]:
+def plan_fills(
+    candidates: list[Candidate],
+    *,
+    coverage: float = DEFAULT_COVERAGE,
+    max_coverage: float | None = None,
+) -> list[PlannedFill]:
     """Keep only the fills whose game evidence covers the season for that key."""
     planned: list[PlannedFill] = []
     for candidate in candidates:
@@ -182,6 +187,8 @@ def plan_fills(candidates: list[Candidate], *, coverage: float = DEFAULT_COVERAG
             continue
         innings_coverage = candidate.coverage()
         if innings_coverage < coverage:
+            continue
+        if max_coverage is not None and innings_coverage > max_coverage:
             continue
         for column in EXTRA_KEY_TO_COLUMN.values():
             if candidate.stored[column] not in (None, 0):
@@ -291,6 +298,7 @@ def _run(
     *,
     min_innings_outs: int,
     coverage: float,
+    max_coverage: float | None,
     apply: bool,
     backup_dir: Path,
     output: Path | None,
@@ -300,13 +308,14 @@ def _run(
         conn.execute(text("SET LOCAL statement_timeout = '1800s'"))
 
     candidates = load_candidates(conn, min_innings_outs=min_innings_outs)
-    fills = plan_fills(candidates, coverage=coverage)
+    fills = plan_fills(candidates, coverage=coverage, max_coverage=max_coverage)
     by_column: dict[str, int] = {}
     for fill in fills:
         by_column[fill.column] = by_column.get(fill.column, 0) + 1
+    upper = f"{max_coverage:.0%}" if max_coverage is not None else "inf"
     sys.stdout.write(
         f"{len(candidates)} candidate row(s); {len({fill.row_id for fill in fills})} row(s), "
-        f"{len(fills)} fill(s) at coverage >= {coverage:.0%}\n",
+        f"{len(fills)} fill(s) at coverage in [{coverage:.0%}, {upper}]\n",
     )
     for column in sorted(by_column):
         sys.stdout.write(f"  {column}: {by_column[column]}\n")
@@ -347,6 +356,12 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_COVERAGE,
         help="Minimum share of the season innings the game rows must account for.",
     )
+    parser.add_argument(
+        "--max-coverage",
+        type=float,
+        default=None,
+        help="Maximum share of the season innings the game rows may account for (excludes over-count).",
+    )
     parser.add_argument("--apply", action="store_true", help=f"Write the fills. Requires {GUARD_ENV}=1.")
     parser.add_argument("--backup-dir", type=Path, default=DEFAULT_BACKUP_DIR)
     parser.add_argument("--output", type=Path, default=None, help="Write the planned fills as CSV.")
@@ -357,6 +372,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("database URL is required via --database-url or DATABASE_URL")
     if not 0.0 < args.coverage <= 1.0:
         parser.error("--coverage must be in (0, 1]")
+    if args.max_coverage is not None and args.max_coverage < args.coverage:
+        parser.error("--max-coverage must not be below --coverage")
     if args.apply and os.getenv(GUARD_ENV) != "1":
         sys.stdout.write(
             f"refusing to write: --apply requires {GUARD_ENV}=1\n"
@@ -370,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
             conn,
             min_innings_outs=args.min_innings_outs,
             coverage=args.coverage,
+            max_coverage=args.max_coverage,
             apply=args.apply,
             backup_dir=args.backup_dir,
             output=args.output,
