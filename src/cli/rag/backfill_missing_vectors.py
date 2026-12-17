@@ -39,6 +39,20 @@ EXIT_GUARD_DENIED = 3
 EXIT_GAP_TOO_LARGE = 2
 DEFAULT_MAX_GAP = 5000
 
+#: ``rag_chunks.source_table`` values written by older index builds and no longer produced
+#: by the current generator. Their chunks remain in the sparse store, so an operator must
+#: still be able to select them even though the tables they came from are not in a registry.
+_LEGACY_SOURCE_TABLES: frozenset[str] = frozenset({"game_flow_summary", "game_metadata", "game_summary", "kbo_seasons"})
+
+
+def source_table_choices() -> tuple[str, ...]:
+    """Return every accepted ``--source`` table, derived from the registries that write chunks."""
+    from src.cli.rag.build_rag_index import _SOURCE_TABLE_BY_SOURCE
+    from src.services.rag_identity_census import R2_SOURCE_TABLES
+
+    generated = frozenset(_SOURCE_TABLE_BY_SOURCE.values()) | frozenset(R2_SOURCE_TABLES)
+    return tuple(sorted(generated | _LEGACY_SOURCE_TABLES))
+
 
 def _write(payload: dict[str, object]) -> None:
     """Print one JSON line to stdout."""
@@ -80,6 +94,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--source",
         action="append",
         default=None,
+        choices=source_table_choices(),
+        metavar="SOURCE_TABLE",
         help="Limit the gap to this source_table; repeat for several. Default: every table.",
     )
     return parser
