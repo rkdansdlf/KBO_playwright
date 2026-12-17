@@ -1,0 +1,461 @@
+# Production Reliability Phase 2 — 2026-12-18 실행 기록
+
+이 문서는 2026-12-18 세션의 읽기 전용 운영 감사, 복원 감지·수리 원장 구현, 격리 복원
+리허설 결과를 기록한다. 검증되지 않은 항목은 완료로 쓰지 않는다.
+
+- 기준 시각(감사 시작): 2026-12-17T18:07Z (KST 2026-12-18 03:07)
+- 시작 HEAD: `6b2fccae` (`feat/backfill-source-filter`)
+- origin/main: `4346357c`
+- 작업 트리: 다른 세션의 수정 4파일 + `.worktrees/` (보존, 수정·커밋하지 않음)
+- 운영 DB: `bega_prod` (PostgreSQL 16.15), 운영 쓰기 0건
+
+---
+
+## 1. Executive Summary
+
+운영을 **읽기 전용**으로 감사하고, 2026-12-13 복원 사고(11-02 스냅샷으로 되돌아가 12월 수리가 사라짐)를
+다시 감지할 수 있는 기반을 만들었다. 운영 쓰기·DDL·배포·재시작은 **0건**이다.
+
+- **복원 감지 (`kbo state`, OBSERVE 전용)**: DB 밖 원장에 observed/trusted/repair_history를 분리
+  저장하고, 신원·스키마·ANN 계약·승인 수리 지문·MAX(id)를 계층 판정한다. 실제 PostgreSQL
+  리허설에서 **MAX id가 23,626→23,627로 증가한 상태에서도 사라진 수리 지문을 ROLLBACK_SUSPECTED로
+  감지**했고, 승인 없는 `observe`는 trusted 상태를 승격하지 않았다. 리허설 DB를 운영 원장과
+  대조하면 `IDENTITY_MISMATCH`(exit 3)로 혼동하지 않는다.
+- **수리 원장**: 상태 기계 + 커밋/원장 비원자성을 전제로 한 조정 규칙. 장애 주입 30건,
+  대표 경로(`apply_external_pitching_values`) 4건, PostgreSQL 2건 통과. 과거 복원 시 재적용을
+  거부한다.
+- **복원 리허설(격리)**: 운영 DB 17GB를 읽기 전용 덤프(18.4분, 3.05GB), 복원 127초,
+  IVFFlat 재생성 21초. 마커 10종·ANN 계약·불변식·API 스모크가 전부 운영과 일치했다.
+- **운영 감사 결과**: 마이그레이션 73 `--check` 0, RAG damage 0·coverage 0, DLQ 0,
+  `kbo_seasons` 자연키 중복 0. 반면 **12-13 복원 이후 유지되지 않은 수리**가 실측됐다
+  (올스타 시즌 13→1, 올스타 RAG code6 190→26, 2026 팀 게이트 PASS→FAIL, walks/hbp NULL 0→2).
+- **배포**: API `/status`의 build SHA는 `dab9bce9`로 origin/main보다 **58커밋 뒤**이고,
+  ANN 질의 형태 수정(`ad951eed`)이 빠져 있다. 스케줄러·이미지 SHA는 호스트 접근 불가로
+  **BLOCKED**다. `kbo_readonly`는 104개 테이블 중 **0개**만 읽을 수 있다.
+
+**판정**: 복원 감지(OBSERVE)와 수리 원장 계약은 **GO**, 운영 자동 복구·운영 배포는 **NO-GO**.
+
+---
+
+## 2. 시작 HEAD 및 Working Tree
+
+| 항목 | 값 |
+|---|---|
+| HEAD | `6b2fccae86825ad6fa86f76f8c4215b4c3a7a6cd` |
+| 브랜치 | `feat/backfill-source-filter` |
+| origin/main | `4346357c3b76a941e563f0c102f1da07a78b0132` |
+| Working tree | `M Docs/references/RAG_IDENTITY_PHASE_B_PLAN.md` · `M opencode.json` · `M scripts/maintenance/merge_player_identity.py` · `M tests/maintenance/test_merge_player_identity.py` · `?? .worktrees/` |
+
+위 4개 수정 파일과 `.worktrees/`는 **다른 세션의 작업**으로 판단해 보존했다. 이 세션은
+그 파일들을 읽지도 쓰지도 않았다(최종 확인은 §11).
+
+---
+
+## 3. 기존 구현 독립 검증 결과
+
+요청서가 지목한 문서의 주장을 그대로 신뢰하지 않고 코드·실측과 대조했다.
+
+| 문서 주장 | 독립 검증 | 결과 |
+|---|---|---|
+| `apply_postgres_migrations --check` 무결 | 실행 exit **0** | 일치 |
+| `kbo_seasons` 자연키 중복 0 (2026-12-17 정리) | 393행 / 자연키 중복 그룹 **0** | 일치 |
+| RAG 인덱스 감사 `damage 0` | `audit_rag_index`: damage **0**, incomplete 140, consistent true | 일치 |
+| RAG 커버리지 `missing 0` | `audit_rag_coverage`: missing **0** (45시즌) | 일치 |
+| DLQ exhausted 0 | exhausted **0**, pending **0**, ignored 881, resolved 44 | 일치 |
+| `remediation_records` 7행 (lineage 문서) | **테이블이 운영 DB에 없다** | 불일치 — 문서가 실물보다 앞선다 |
+| 12-07 이후 2026 품질 게이트 전 항목 PASS | 현재 2026 `team_batting` 9 · `team_pitching` 2 mismatch | 불일치 (§5) |
+| 올스타 시즌 13행·RAG 190청크 = code 6 (12-07/12-10 수리) | code 6 시즌 행 **1**, EA/WE 경기 RAG 청크 134 중 code 6 **26** | 불일치 (§5, 12-13 복원의 흔적) |
+
+---
+
+## 4. 운영 배포 및 SHA 검증 결과
+
+| 검증 대상 | 실측 | 판정 |
+|---|---|---|
+| Git HEAD (이 Mac) | `6b2fccae` | 기준값 |
+| origin/main | `4346357c` | 기준값 |
+| API build SHA (`/status`, `source=env`) | `dab9bce9c4625d3bc09112185ad297877447694a` (2026-12-13 22:22 KST) | **MISMATCHED vs origin/main** — main의 조상이지만 58커밋 뒤 |
+| API `/status` 도달 | `http://100.108.105.65:8000/status` 인증 후 200 | 검증됨 |
+| Docker 이미지 revision 레이블 | 조회 불가 | **BLOCKED** |
+| 실행 중 컨테이너 이미지 | 조회 불가 | **BLOCKED** |
+| 스케줄러 실행 SHA | 조회 불가 | **BLOCKED** |
+| 스케줄러 활동 증거 | `crawl_execution_runs` 최신 2026-12-17 16:29 UTC | 살아 있음(단 SHA 아님) |
+| Migration revision | 27행, max 73, `--check` exit 0 | **MATCHED** |
+| PostgreSQL identity | `bega_prod`, 16.15, system_identifier `7717714110732886053`, postmaster 2026-12-17 10:26 UTC | 기록됨 |
+| ANN 계약 | pgvector **0.8.6**, `idx_rag_chunks_embedding_ivfflat` (`lists=100`, `vector_cosine_ops`) | **MATCHED (문서 §6 정정본과)** |
+
+### 4.1 58커밋 차이의 성질
+
+`dab9bce9`는 origin/main의 조상임을 `merge-base --is-ancestor`로 확인했다. 차이의 구성:
+deps 10 · docs 다수 · RAG 수정·기능 다수 · maintenance 도구 3 · season writer 2 · data-quality 3.
+
+가려진 것 중 배포에 민감한 항목:
+
+- **`ad951eed` (12-14)**: dense 질의 형태를 복원된 IVFFlat에 맞춘다. API `dab9bce9`의
+  `vector_search_repository`는 양변을 `halfvec`으로 캐스팅하는 형태이고, 현재 운영 인덱스는
+  plain `vector` IVFFlat이다. 따라서 구 API의 dense 검색은 인덱스를 쓰지 못한다(정확도는
+  유지, 지연만 악화). **런타임 실측은 하지 않았다** — 임베딩 API 호출이 필요하다.
+- **`067011eb`·`e22d9c0a`**: 시즌 쓰기 경로가 관례 id 대신 실제 행을 읽는다(재발 방지).
+- **`0a4df242`**: RAG 청크 준비 단계의 중복 신원 제거(재발 방지).
+- **`125d4c56`·`59905c51`**: 투구 결정 재산출 데이터 품질 수정.
+- **`b14c8df3`**: exhausted DLQ 재확인 주기.
+- 마이그레이션 3건(`023acf2f`, `ad951eed`, `89005af4`)이 API SHA 이후에 적용됐다. 구 API 코드
+  + 새 스키마는 대체로 전방 호환(추가 컬럼)이지만, 이를 게이트로 검증한 기록은 없다.
+
+**API와 스케줄러는 독립 판정이다.** API SHA는 확정(`dab9bce9`), 스케줄러 SHA는 UNKNOWN이다.
+12-13 문서의 호스트 실측(당시 release 브랜치 HEAD와 일치)은 과거 측정이므로 현재값으로
+재사용하지 않는다.
+
+### 4.2 호스트 접근이 불가능한 항목의 검증 명령
+
+`Docs/runbooks/DEPLOYMENT_PROVENANCE.md` §운영자 체크리스트가 정본이다. 필요한 증거:
+
+```powershell
+# Docker 호스트에서 (이 Mac에는 docker/SSH가 없다)
+docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' <image>
+docker exec kbo_scheduler cat /app/BUILD_INFO.json
+docker logs kbo_scheduler --since <배포 시각> | Select-String "Build provenance"
+curl -s localhost:8000/status  # build.git_sha
+```
+
+판정 기준: 네 값이 같은 SHA를 가리키고, 스케줄러 프로세스 기동 시각이 배포 시각 이후여야 한다.
+
+---
+
+## 5. 운영 DB 감사 결과
+
+감사 시각: 2026-12-18 03:07~04:30 KST. 모든 연결은 SELECT만 수행했다.
+
+### 5.1 요약
+
+| 범주 | 측정 | 상태 |
+|---|---|---|
+| 회귀 팩 (전역, `--require-schema`) | 23 checks, **fail 2** (`game_pitching_null_player_id` 8, `player_season_pitching_impossible_decisions` 34) | FAIL (기존 백로그) |
+| 회귀 팩 warn | pre-2001 unaccounted 2,119 · team pitching 결정 67 · result without body 8,278 | warn |
+| 품질 게이트 45시즌 | **깨끗한 시즌 10/45**. 2026은 `team_batting` 9 · `team_pitching` 2 mismatch | FAIL |
+| 선수 ID NULL | batting 0 · pitching **8** · lineups 0 | 기존 보류분 |
+| 신원 중복 (선수·시즌·리그·레벨 기준) | batting **38그룹/76행** · pitching **55그룹/113행** | 미해결 |
+| `kbo_seasons` 자연키 중복 | 0 | 정상 |
+| 올스타 분류 | `league_type_code=6` 시즌 행 **1** (202606), EA/WE 경기 **13** | 수리 유실 의심 |
+| 올스타 RAG metadata | EA/WE 경기 청크 134: code 0 **108**, code 6 **26** | 수리 유실 의심 |
+| 투구 불가능 결정 행 | `wins+losses+saves+holds > games` **32** (회귀 팩 술어 34) | 백로그 |
+| PA 수리 | 2026 naive formula 위반 0. 잔여는 pre-2001 warn 2,119 | 부분 |
+| 2026 `walks/hbp` NULL | **2행** (12-07 기록은 0) | 재발 의심 |
+| BB/HBP 지문 | 2024 볼넷 **5,262** (문서와 일치), 2026 사구 **841** (문서 838과 +3) | 부분 일치 |
+| 투구 볼넷 0 경기 | 2021 **1** · 2024 **1** · 2026 **0** | 대체로 복구 유지 |
+| DLQ | pending 0 · exhausted 0 · ignored 881 · resolved 44 | 정상 |
+| 인시던트 | 70건: OPEN 26 (ERROR 1, WARNING 25), RECOVERED 43, ACK 1 | 열린 항목 존재 |
+| RAG 인덱스 | 380,766 / damage 0 / incomplete 140 (embedding missing 119, stale 21) | 미완성 |
+| RAG postings 게이트 | `--require-postings` exit **0** | 정상 |
+| RAG census | orphan 0 · collision 10키/21행 · unsafe 8,959 (판정 아님) | 정보 |
+| 공백 보고 | STALE 소스 약 20개 | 기존 |
+| 신선도 게이트 | exit **1** — `missing_start_time` (다수), 다른 범주 0 | FAIL |
+| 마이그레이션 | max 73, `--check` 0 | 정상 |
+| 데이터 규모 | DB 17 GB, `rag_chunks` 380,766 (10 GB), `game` 26,525 | 기록 |
+
+### 5.2 12-13 복원 이후 수리 유지 여부
+
+2026-12-13 운영 DB가 **2026-11-02 스냅샷으로 복원**된 뒤 여러 수리를 재적용했다는 기록이
+있다. 현재 실측은 그 재적용이 **전부 유지되지는 않았음**을 보여준다.
+
+| 수리 항목 | 문서상 기대 | 현재 실측 | 판정 |
+|---|---|---|---|
+| 올스타 시즌 행 (`YYYY006`, code 6) | 13행 | **1행** (202606) | 유실 |
+| 올스타 RAG 청크 metadata | 190청크 전부 code 6 | 134청크 중 code 6 **26** (code 0 **108**) | 유실 |
+| 2024 볼넷 재수집 | 5,262 | **5,262** | 유지 |
+| 2026 사구 bbhp | 838 | **841** | 부분(-3 차이) |
+| 2026 walks/hbp NULL | 0 | **2** | 재발 |
+| 2026 팀 타격/투구 게이트 | PASSED | FAILED (9/2) | 역행 |
+
+정규시즌/포스트시즌 분류 자체는 `kbo_seasons` 자연키가 중복 0이고 2026 시즌 행이 정본 이름
+(정규/준PO/PO/KS/와일드카드/올스타)을 쓰므로 유지되고 있다. 반면 **올스타**는 별도 코드(6)
+행이 2026만 남아 2010~2023 경기가 정규시즌 시즌에 다시 섞여 있다(EA/WE 경기 13개).
+
+**이 표가 `state` 원장(Track C)의 존재 이유다**: 게이트는 내부 일관성만 보므로 "오래된
+정상 상태"를 통과시킨다. 값 스폿체크가 먼저이고, 그것을 자동화한 것이 원장이다.
+
+### 5.3 스케줄러·백업 상태
+
+- 스케줄러 런: `preview`·`roster_transactions`·`player_movement`·`schedule`·`game_detail`은
+  2026-12-17 활동. `awards`(11-03), `relay`(10-26), `team_history`(10-24)는 오래됐다.
+- 백업: 호스트 `D:/kbo_backup`은 이 Mac에서 접근 불가 → **BLOCKED**. 로컬 `data/backups`는
+  비어 있고 `data/repair_backups`에 CSV 65개가 남아 있다.
+
+### 5.4 `kbo_readonly` 권한 결함 후보
+
+`READONLY_DB_URL`로 접속하면 `kbo_readonly`로 붙지만, **104개 테이블 중 SELECT 가능한 것이
+0개**다. 읽기 전용 감사·덤프에 필요한 최소 권한이 없어, 모든 읽기를 쓰기 가능한
+`DATABASE_URL`로 SELECT만 수행해야 했다. 보안·감사 안전성 결함 후보로 등록하며, GRANT는
+운영 DDL이므로 적용하지 않는다(별도 승인 필요).
+
+### 5.5 읽기 세션 안전 조치
+
+- 모든 감사 연결은 `DATABASE_URL`이지만 실행 문장은 SELECT/카탈로그 조회뿐이다.
+- 감사 도구(회귀 팩·품질 게이트·RAG 감사)는 소스에서 읽기 전용 경로만 쓰는지 확인했다
+  (기존 read-only CLI 계약). `apply_postgres_migrations --check`는 쓰기 없는 모드다.
+- 개별 무거운 쿼리는 순차 실행했다. `pg_dump` 실행 중에는 다른 DB 감사를 동시에 돌리지
+  않았다.
+- 감사별 측정 시각이 다르므로(03:07~04:30 KST), 서로 다른 시점의 값을 하나의 스냅샷처럼
+  비교하지 않는다. 특히 품질 게이트는 시즌별로 순차 측정됐다.
+
+---
+
+## 8. 복원 감지와 수리 원장 설계
+
+### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
+
+**문제**: 12-13 복원은 아무것도 실패하지 않았다. DB는 내부적으로 일관됐고 단지 더 오래됐다.
+게이트(`quality_gate`, `audit_rag_index`)는 자기 자신에 대해 말하므로 "오래된 정상"을
+통과시킨다. 필요한 질문은 "이 DB는 운영자가 마지막으로 신뢰한 상태와 같은가"이다.
+
+**저장 위치**: DB 밖 `data/state_ledger/<db>.json` (`KBO_STATE_LEDGER_PATH`로 재정의).
+원장을 DB 안에 두면 복원과 함께 되돌아가 증인이 될 수 없다.
+
+**문서 분리** (요청서 §5):
+- `observed_state` — 마지막 관측. 항상 갱신.
+- `trusted_state` — 운영자가 승인한 기준. `observe`만 승격하며, 의심 판정에서는
+  `--approve --reason` 없이는 절대 승격하지 않는다.
+- `repair_history` — 개별 수리 승인 이력(+ 증거 파일 SHA-256).
+- `explanations` — 특정 역행 signature에 대한 명시적 승인 기록. `EXPLAINED`는 이 기록이
+  있을 때만 쓰인다.
+
+**신호 계층**:
+1. 신원: `system_identifier`(`pg_control_system`) + database 이름. 다르면 비교 중단
+   (`IDENTITY_MISMATCH`). 리허설 클러스터는 `initdb`로 새 system_identifier를 가지므로
+   운영과 혼동될 수 없다(실측: 운영 `7717714110732886053` vs 리허설 `7720349260098640470`).
+2. 스키마·인덱스 계약: `schema_migrations.max_version`, pgvector 버전, ANN 인덱스
+   이름/방식/opclass/옵션.
+3. 승인된 수리 지문: 값이 사라지면 MAX(id)가 증가해도 역행으로 판정.
+4. 불변식/데이터 마커: append-only 테이블의 MAX(id).
+5. row count: **보조 신호**. 감소만으로는 `ROLLBACK_SUSPECTED`가 되지 않고 경고가 된다.
+
+**판정**: `MATCH` / `ROLLBACK_SUSPECTED` / `EXPLAINED` / `UNKNOWN` / `IDENTITY_MISMATCH`.
+exit code 0/1/0/2/3. 근거가 없는 상태는 `UNKNOWN`으로 남는다(권한 없는 마커 포함).
+
+**원장 파일 안전성**: atomic replace(temp → fsync → rename → dir fsync), thread 재진입
+가능한 cross-process 파일 락, generation 증가 + 충돌 검사, checksum 내장.
+손상/유실 시 **현재 DB로 자동 초기화하지 않는다** (`read_json_strict`가 예외).
+
+**자동 조치 금지**: `state`는 DB에 아무것도 쓰지 않는다. `observe`가 쓰는 것은 외부 원장뿐이다.
+
+### 8.2 수리 원장 (`src/services/repair_ledger.py`)
+
+**상태 기계**: `PLANNED → BACKED_UP → APPLYING → COMMITTED_UNVERIFIED → VERIFIED → COMPLETED`
+(측면: `UNKNOWN`, `FAILED`, `FOLLOWUP_FAILED`). 허용 전이는 코드(`ALLOWED_TRANSITIONS`)로
+고정했고, 불법 전이는 예외다.
+
+**원자성 가정 없음**: DB 커밋과 원장 기록은 원자적이지 않다. 그래서 각 상태는 다음 실행이
+**DB를 읽어** 결정할 수 있게 설계했다.
+- 커밋 전 종료 → `APPLYING` + DB before → 1회 재시도.
+- 커밋 후 종료 → `APPLYING` + DB after → 재적용 없이 검증·완료.
+- 커밋 응답 유실 → `COMMITTED_UNVERIFIED`; DB가 after면 완료, 아니면 `UNKNOWN`으로 거부.
+- 혼재(before/after 섞임) → `UNKNOWN`, 자동 재적용 금지.
+
+**Fail-closed 조건** (전부 장애 주입 테스트로 고정): 백업 실패, 체크섬 불일치, 전값 불일치,
+트랜잭션 rollback, 커밋 직전/직후 종료, 커밋 응답 실패, 외부 원장 기록 실패, 동시 executor,
+독립 검증 실패, 후속 집계/RAG 실패, 과거 DB 복원.
+
+**멱등성**: 같은 manifest 재실행은 `ALREADY_APPLIED`로 끝나고 SQL을 다시 실행하지 않는다.
+manifest digest가 승인 단위이며, 같은 repair id에 다른 manifest를 쓰면 거부한다.
+
+**적용 경로**: `scripts/maintenance/apply_external_pitching_values.py`에 적용했다(§7).
+`historical boxscore import`는 계약 검토 결과: dry-run 기본·payload sha256은 있으나 쓰기
+가드·선행 백업·rowcount 단정·독립 검증·원장이 없다 → **별도 migration plan**으로 남긴다.
+
+---
+
+## 6. 재현된 결함과 근본 원인
+
+### 6.1 이번 구현에서 테스트가 재현한 결함 (전부 수정)
+
+| # | 결함 | 근본 원인 | 상태 |
+|---|---|---|---|
+| C-1 | 수리 원장이 자기 자신과 교착(항상 `REFUSED_CONCURRENT`) | 실행 락을 잡은 채 각 상태 전이가 같은 파일 락을 다시 잡았다. `flock`은 재진입이 아니다 | **FIXED** — thread 단위 재진입 깊이 추적 |
+| C-2 | 빈 테이블(`MAX(id)=NULL`)이 "측정 불가"로 분류 | `None`(측정된 빈 값)과 "측정하지 못함"(키 부재)을 구분하지 않았다 | **FIXED** — 키 부재만 unavailable, `None`은 값으로 비교 |
+| C-3 | 사용자 정의 marker spec이 비교에서 무시됨 | 신뢰 상태에 spec 종류를 저장하지 않아 기본 목록으로 폴백했다 | **FIXED** — `marker_specs`를 원장에 저장 |
+| D-1 | `APPLYING`+DB after가 `APPLYING → VERIFIED` 불법 전이로 예외 | 중간 상태 `COMMITTED_UNVERIFIED`를 거치지 않았다 | **FIXED** |
+| D-2 | 혼재 probe에서 `UNKNOWN` 전이 불가 | 상태 기계에 `BACKED_UP/APPLYING → UNKNOWN`이 없었다 | **FIXED** |
+| D-3 | `FOLLOWUP_FAILED` 재시도가 `VERIFIED` 전이를 반복 | 이미 검증된 상태에서 검증 단계를 다시 실행했다 | **FIXED** |
+| D-4 | 커밋 응답 유실 후 즉시 완료로 오판 가능 | `CommitUncertainError` 경로가 독립 검증 없이 끝났다 | **FIXED** — 검증 실패면 `UNKNOWN` |
+
+### 6.2 운영에서 관측된 결함·역행 (이번 세션에서 수정하지 않음)
+
+| # | 관측 | 근본 원인 후보 | 상태 |
+|---|---|---|---|
+| P-1 | 12-13 복원 후 올스타 시즌 분류 13행이 1행으로, RAG 청크 190 → 26(code 6)만 남음 | 11-02 스냅샷 복원으로 12-07/12-10 수리가 사라졌고, 재적용 목록에 올스타 항목이 빠졌다 | **REPRODUCED** (읽기 전용). 수리는 운영 쓰기라 별도 승인 |
+| P-2 | 2026 팀 타격 9·팀 투구 2 mismatch (12-07 문서는 PASSED) | 재계산 이후 다시 낡은 스냅샷과 분할 행이 생겼다. 원인 미확정 | **REPRODUCED**, 원인 미확정 |
+| P-3 | 2026 `walks/hbp` NULL 2행 재발 | 저장 경로 정규화가 호스트에 배포되지 않았거나 새 크롤이 재생성 | **REPRODUCED**, 원인 미확정 |
+| P-4 | `kbo_readonly`가 104개 테이블 중 0개만 SELECT 가능 | GRANT 미적용 | **REPRODUCED** (보안·감사 안전성 후보) |
+| P-5 | API `dab9bce9`가 origin/main보다 58커밋 뒤이고 ANN 질의 형태 수정(`ad951eed`) 누락 | API 미재배포 | **REPRODUCED** (코드 대조), 런타임 영향 **NOT MEASURED** |
+| P-6 | 스케줄러 실행 SHA 확인 불가 | 이 Mac에 docker/SSH 없음 | **BLOCKED** |
+| P-7 | 호스트 백업 상태 확인 불가 | `D:/kbo_backup` 접근 불가 | **BLOCKED** |
+
+---
+
+## 7. 수정 파일 및 커밋
+
+| 커밋 | 내용 | 파일 |
+|---|---|---|
+| `515bbe92` | `feat(state)`: OBSERVE 전용 상태 원장 | `src/services/state_ledger.py` · `src/cli/state.py` · `src/utils/durable_json.py` · `src/cli/kbo.py` · 테스트 3종 |
+| `802b1e2d` | `feat(repair)`: 수리 원장 계약 + 대표 경로 | `src/services/repair_ledger.py` · `scripts/maintenance/apply_external_pitching_values.py` · 테스트 4종 |
+| (문서 커밋) | 이 보고서 + `CURRENT_STATE.md` | `Docs/references/*` |
+
+커밋하지 않은 것: 다른 세션의 수정 4파일, `.worktrees/`, `data/audit_20261218/`의 원시 증거(로컬).
+
+---
+
+## 9. 테스트 및 장애 주입 결과
+
+| 계층 | 명령 | 결과 |
+|---|---|---|
+| 상태 원장·수리 원장·내구성 (SQLite) | `pytest tests/services/test_state_ledger.py tests/cli/test_state_cli.py tests/utils/test_durable_json.py tests/services/test_repair_ledger.py tests/scripts/test_apply_external_pitching_values*.py` | **104 passed** |
+| PostgreSQL 통합 | `KBO_E2E_DATABASE_URL=<격리 PG> pytest tests/integration/test_ledger_postgres.py -m integration` | **2 passed** (리허설 클러스터에서 실행) |
+| 전체 비통합 | `pytest tests/ -m "not integration and not slow and not oci" -n 2` | §10 참조 |
+
+장애 주입 (수리 원장, 30건 중 핵심): 백업 실패 · 백업 체크섬 불일치 · 전값 혼재 ·
+apply 예외(재시도 금지) · 독립 검증 실패 · 커밋 직전 종료 후 1회 재시도 · 커밋 직후 종료 시
+재적용 없이 검증 · 커밋 응답 유실 시 DB로 판정 · 원장 기록 실패 후 다음 실행 조정 ·
+동시 executor 거부 · 후속 작업 실패 후 재시도 · 과거 복원 거부 · manifest 충돌 ·
+손상 원장 보존 · 멱등 재실행.
+
+상태 원장 장애 주입: MAX(id) 역행 · 수리 지문 소실(MAX id 증가 상태) · row count 감소(보조
+경고) · 측정 불가 마커(UNKNOWN) · 신원 불일치 · 의심 상태에서 승격 거부 · 명시 승인 승격 ·
+손상 원장 거부·보존 · generation 충돌 · 원자적 쓰기(임시 파일 없음) · 다중 스레드 락 배제 ·
+재진입 락.
+
+---
+
+## 10. 변경 전후 측정값
+
+### 10.1 코드
+
+| 항목 | 변경 전 | 변경 후 |
+|---|---|---|
+| 비통합 전체 스위트 | 16,578 passed, 14 skipped, exit 0 | **16,668 passed, 14 skipped, exit 0** (+90 신규) |
+| 신규 원장 테스트 | 0 | 104 (SQLite) + 2 (PostgreSQL) |
+| `ruff check src/ tests/ scripts/` | 0 errors | 0 errors |
+| `ruff format --check` | clean | clean |
+
+### 10.2 운영 (읽기 전용, 변경 없음)
+
+운영에는 아무것도 쓰지 않았으므로 "변경 후" 값이 존재하지 않는다. 감사 시점 값은 §5에
+기록했고, 같은 명령으로 언제든 재측정할 수 있다.
+
+---
+
+## 11. 운영 반영 여부
+
+- **코드 배포: 없음.** 운영 API·스케줄러·컨테이너를 재시작하거나 재배포하지 않았다.
+- **운영 DB 쓰기: 없음.** SELECT·카탈로그 조회·`pg_dump`(읽기 전용)만 수행했다.
+- **운영 DDL: 없음.** `kbo_readonly` GRANT, 마이그레이션 적용, 인덱스 재생성 모두 하지 않았다.
+- **자동 교정·LIMITED reconciliation: 비활성 유지.**
+- 새 코드는 로컬 브랜치 커밋(`515bbe92`, `802b1e2d`)과 문서 커밋으로만 존재한다.
+
+---
+
+### 10.3 Track E 복원 리허설 (격리 PostgreSQL)
+
+| 항목 | 값 |
+|---|---|
+| 격리 클러스터 | 로컬 PG **16.16**, port 55432, socket 전용, `system_identifier=7720349260098640470`, DB `kbo_restore_rehearsal` |
+| 운영과의 분리 | 다른 클러스터·다른 DB 이름·외부 크롤링/스케줄러/API 미연결. 운영 알림 경로 없음 |
+| 덤프 | 운영 `bega_prod`에서 **읽기 전용** `pg_dump` (custom, `-Z1`, `--no-owner --no-privileges`, `--lock-wait-timeout=30s`) |
+| 덤프 산출물 | **3,052,827,368 bytes**, sha256 `76581eddde2ab8eb692ca515a78f348373b841756cb38f18806b68c7faf815d1`, TOC 1,447항목 |
+| 소요 | 덤프(전송·압축 포함) **1,105.7s** · 복원 **127s** · IVFFlat 재생성 **21s** · 기계 검증 **1.5s** |
+| 총 Rehearsal Recovery Time | 백업 파일이 있으면 복원+인덱스+검증 ≈ **150s**; 덤프부터 계산하면 ≈ **21분** |
+
+복원 검증(읽기 전용):
+
+- **마커 10종 전부 운영 스냅샷과 일치**: `correction_audit_trail` 23,626 · `crawl_execution_runs` 16,131 ·
+  `rag_chunks` 1,637,822/380,766 · `game` 598,446/26,525 · DLQ 925 · incident 70 · delivery 1,255 ·
+  `schema_migrations` **73**.
+- **ANN 계약 동일**: pgvector **0.8.6**, `idx_rag_chunks_embedding_ivfflat` (`lists=100`,
+  `vector_cosine_ops`), 인덱스 유효, 2,961 MB. `probes=5`에서 `Index Scan` 사용,
+  `probes=100`에서 자기 청크가 top1(거리 0.0).
+- **불변식이 운영과 동일**: NULL 투수 8 · 불가능 결정 32 · 올스타 시즌 행 1 · code6 청크 27 ·
+  2026 사구 841 · PA 불일치 2,119 · `kbo_seasons` 자연키 중복 0.
+- **API/저장소 스모크**: `/health` 200, `/status` 200 (games 26,525 · players 8,064 · latest 2026-11-11).
+- **역행 감지 시뮬레이션**: 수리 지문(code6 청크 27→26)을 없애고 `correction_audit_trail` max id를
+  23,626→23,627로 **증가**시킨 뒤 `state check` → **ROLLBACK_SUSPECTED**,
+  unexplained=`fingerprint:allstar_rag_chunks_code6:regression`. 승인 없는 `observe` →
+  **promoted=false**, trusted 보존. 되돌린 뒤 **MATCH**. `schema_migrations` 73 삭제 →
+  ROLLBACK, 복구 → MATCH. 운영 원장을 리허설 DB에 대조 → **IDENTITY_MISMATCH (exit 3)**.
+
+**RPO**: 명목상 24시간(04:00 KST 일일 백업이 성공한 경우). 연속 실패 시 손실 가능 구간이
+늘어난다. 최근 성공 백업 시각과 실제 복원 가능성은 호스트 `D:/kbo_backup` 접근 불가로
+**BLOCKED**다. **PITR은 검증된 적이 없어 지원된다고 주장하지 않는다.**
+
+**RTO**: 위 값은 "백업 파일 → 검증된 DB"의 **Rehearsal Recovery Time**이다. 운영 서비스
+재개(API·스케줄러를 복원 DB로 전환) 시간은 **실측하지 않았다**. 12-13 실제 복원의 소요 시간도
+기록이 없어 **UNKNOWN**이다.
+
+**한계**: 로컬 pgvector는 0.8.6을 PG16용으로 직접 빌드했다(운영과 동일 버전). 복원본의 물리
+크기는 10GB + 인덱스 2.96GB로 운영 17GB보다 작다 — 블로트/dead tuple은 덤프되지 않지만
+논리 행 수는 일치한다. IVFFlat 기본 `maintenance_work_mem`(64MB)에서는 인덱스 생성이
+실패했고 512MB에서 성공했다(운영 인덱스 재생성 시 같은 조건이 필요하다는 증거).
+
+## 13. 롤백 및 복구 절차
+
+- 코드: `git revert 515bbe92 802b1e2d` (원장·CLI·대표 경로만 제거; DB 스키마 변경 없음).
+- 원장 파일: 손상/오판 시 `data/state_ledger/*.json`·`data/repair_ledger/*.json`을 **삭제하지
+  말고** 백업 후 조사한다. `state observe`가 임의로 초기화하지 않는다.
+- 수리 원장이 `UNKNOWN`이면 자동 재적용하지 않는다. 운영자가 DB 값을 확인하고 새 repair id로
+  다시 계획한다.
+- 12-13 복원 이후 수리 유실(올스타 등)은 각 원 문서의 백업 근거로 재적용해야 하며, 이는
+  운영 쓰기이므로 별도 승인 절차를 따른다.
+
+---
+
+## 12. 미해결 및 BLOCKED 항목
+
+### BLOCKED (환경)
+
+1. **운영 스케줄러·컨테이너·이미지 SHA** — 이 Mac에 docker/SSH가 없다. 호스트 콘솔에서
+   `Docs/runbooks/DEPLOYMENT_PROVENANCE.md`의 4종 검증이 필요하다.
+2. **호스트 백업 상태** (`D:/kbo_backup`) 및 최근 성공 백업 시각 — 접근 불가.
+   RPO의 실제 하한은 이 값이 있어야 판정할 수 있다.
+
+### 미해결 (별도 승인 또는 후속 작업)
+
+3. API가 origin/main보다 58커밋 뒤 — 특히 `ad951eed`(ANN 질의 형태) 미배포.
+4. 12-13 복원 이후 유지되지 않은 수리(올스타 시즌 분류 13→1, 올스타 RAG 청크 190→26,
+   2026 팀 게이트 PASS→FAIL, 2026 walks/hbp NULL 0→2). 수리는 운영 쓰기다.
+5. `kbo_readonly`가 104개 테이블 중 0개 SELECT 가능.
+6. 선수 신원 중복(시즌 행 batting 38그룹/76행, pitching 55그룹/113행)과 NULL 투수 8행,
+   투구 불가능 결정 34행.
+7. 신선도 게이트 `missing_start_time` (exit 1).
+8. `historical_boxscore_import`에 수리 원장 계약 미적용(마이그레이션 계획만).
+9. 선수 동명 다중 id(1,837그룹)와 동명+동팀(761그룹) — 정보성, 판정 아님.
+
+### SOURCE_LIMITED
+
+10. 2015–2019 부분 코퍼스, 2001–2009 일부 시즌(원천 미제공/차단). `DATA_REPAIR_2026_12.md`
+    §3.16에 근거가 있다.
+
+---
+
+## 14. GO / NO-GO 판정
+
+| 항목 | 판정 | 근거 |
+|---|---|---|
+| 복원 감지(OBSERVE) 구현 | **GO** | 서비스·CLI·SQLite 39건·PostgreSQL 2건·리허설 실DB 시나리오 전부 통과 |
+| 수리 원장 공통 계약 | **GO (로컬/격리))** | 장애 주입 30건 + 대표 경로 4건 + PG 2건 통과 |
+| 운영 자동 복구/재적용 활성화 | **NO-GO** | 원장은 조사·거부만 한다. 운영 배포·관측 기간이 없다 |
+| 운영 배포(API·스케줄러·컨테이너) | **NO-GO** | 이번 작업은 배포하지 않았다. 호스트 SHA도 미확인 |
+| 12-13 역행 수리 재적용 | **NO-GO (별도 승인 필요)** | 운영 쓰기다. 근거·백업은 원 문서에 있다 |
+
+성공 기준은 "운영 자동 복구 활성화"가 아니라 "데이터 역행을 탐지하고 안전하게 검증할 수 있는
+기반"이며, 그 기준은 충족했다(OBSERVE 전용).
+
+---
+
+## 15. 다음 작업 우선순위
+
+1. **호스트 provenance 4종 실행** → API·스케줄러 SHA 확정. 특히 API를 `ad951eed` 이상으로 재배포.
+2. **`kbo_readonly` GRANT 승인** → 읽기 감사가 실제로 읽기 전용 역할로 돌게 한다.
+3. **올스타 분류·RAG 메타·2026 팀 재계산 재적용** (승인 + 백업 + 별도 연결 검증).
+4. 배포 후 **`kbo state observe`를 스케줄러 주간 잡으로 등록**하고 7일 관측.
+5. `historical_boxscore_import`에 수리 원장 적용(마이그레이션 계획).
+6. 신원 중복·불가능 결정·NULL 투수 정리(검증기 선택 규칙과 함께).
+7. 호스트 백업으로 실제 복원 훈련(RPO/RTO 확정).
+8. 신선도 게이트 `missing_start_time` 조사.
