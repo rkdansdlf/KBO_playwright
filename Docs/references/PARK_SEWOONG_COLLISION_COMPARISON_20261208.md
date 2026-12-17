@@ -1,5 +1,10 @@
 # Park Se-woong LT Collision Value Comparison (2026-12-08)
 
+> **현황 (2026-12-17 갱신)**
+> - §4의 2(정본 ID = 64021 확정)는 2026-12-14 병합으로 실행됐다(`PLAYER_IDENTITY_MERGE_20261214.md`).
+> - 1(누적 원인 추적)과 3·4(재산출 대조·RAG 재생성)는 미완료다. 12-14 투구 결정 재산출(`DATA_REPAIR_2026_12.md` §3.14)은 일반 `player_season_pitching` 행을 다뤘지만 이 페어의 시즌 값 대조는 기록이 없다.
+> - 따라서 문서 끝의 "REVIEW_ONLY 유지"는 정본 ID 확정 이후 더 이상 유효하지 않고, 남은 것은 값 재산출이다.
+
 범위: `player_season_pitching`에서 1784(legacy) vs 64021(modern) LT KBO1 충돌
 11쌍의 행 값 대조. 운영 DB 읽기 전용 SELECT만 사용했습니다(운영 데이터 무변경).
 

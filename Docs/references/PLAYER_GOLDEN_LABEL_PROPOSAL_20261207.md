@@ -1,5 +1,12 @@
 # Golden Label Proposal — Player Identity (2026-12-07)
 
+> **현황 (2026-12-17 갱신)**: 제안은 아직 적용 전이다. `rag_golden_queries.json`은
+> `player_season_pitching:1784_2026_LT_REGULAR`(prod_pitch_007)와
+> `player_season_pitching:3632_2026_KIA_REGULAR`(prod_pitch_006)를 그대로 담고 있고,
+> `1784`는 12-14 병합으로 이미 `player_basic`에서 사라져 존재하지 않는 행을 가리킨다.
+> 양현종 `3632`↔`77637` 병합은 실행되지 않았다. 라벨 교체는 평가 기준선을 바꾸므로
+> §3의 "원본/정정 라벨 분리 보고" 조건이 그대로 유효하다.
+
 상태: **제안만 문서화**. 골든셋 원본 파일은 수정하지 않았습니다. 적용은 Tier 1 페어 판정(§`PLAYER_REGISTRY_INTEGRITY_AUDIT_20261207.md` §9) 확정 후 별도 변경으로 수행합니다.
 
 근거 데이터: `data/repair_backups/player_tier1_collision_comparison_20261207.csv` (분할 클러스터 277개 이름의 충돌 키별 값 비교).

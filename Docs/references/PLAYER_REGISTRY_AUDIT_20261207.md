@@ -1,5 +1,11 @@
 # Player Registry Integrity Audit (2026-12-07)
 
+> **현황 (2026-12-17 갱신)**
+> - 완료: §14 Tier 1 충돌 28쌍 판정, §15 동시 출전 실측, 박세웅 LT `1784` → `64021` 병합(2026-12-14, `PLAYER_IDENTITY_MERGE_20261214.md`).
+> - 미완료: §9의 2(격리 PG 병합 리허설은 테스트만 추가된 상태), 3(`NOT_FOUND` 1,615행 프로필 재수집), 4(RC-D 자기강화), 5(골든 라벨 정정).
+> - 골든 라벨은 아직 원본 그대로다: `rag_golden_queries.json`이 여전히 `player_season_pitching:1784_2026_LT_REGULAR`를 가리킨다(2026-12-17 확인).
+> - RAG 청크도 아직 `player_season_pitching`의 `1784_*` 12건이 `ACTIVE`다(2026-12-17 읽기 전용 실측). lifecycle 전이는 write guard가 필요한 별도 작업이다.
+
 범위: `player_basic` 8,066행 전수 + 시즌/경기 기록 연결 + RAG 청크 신원. 운영 DB는 읽기 전용으로만 조회했고, 운영 데이터는 변경하지 않았습니다. 병합·정비의 운영 적용은 본 감사 범위 외(별도 승인)입니다.
 
 계약 문서: `PLAYER_IDENTITY_CONTRACT.md`. 정비 manifest: `data/repair_backups/player_registry_manifest_20261207.csv` (1,837행).

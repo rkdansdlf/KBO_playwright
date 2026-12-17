@@ -1,5 +1,10 @@
 # Player Registry Integrity Audit & Canonical Identity Resolution (2026-12-07)
 
+> **현황 (2026-12-17 갱신)**
+> - `1784`↔`64021`은 2026-12-14에 병합 완료(64021 정본, 포지션 `포수`→`투수` 정정). §15의 나머지 4쌍은 여전히 미증명이다.
+> - 김현수 투수 클러스터 `2733`/`56664`/`69516`은 세 행 모두 `player_basic`에 공존한다(2026-12-17 실측) → 정비 미실행. `KIM_HYUNSOO_PITCHER_CLUSTER_20261210.md` 참조.
+> - `PLAYER_GOLDEN_LABEL_PROPOSAL_20261207.md`의 라벨 교체는 적용되지 않았다(골든 파일 원본 유지).
+
 이전 감사(`PLAYER_REGISTRY_AUDIT_20261207.md`) 이후의 독립 재검증 + 확장 감사. 기존 수치는 복사하지 않고 읽기 전용 쿼리로 재도출했습니다. 운영 데이터는 변경하지 않았습니다.
 
 ## 1. Executive Summary
