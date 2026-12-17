@@ -20,6 +20,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.db.engine import SessionLocal
+from src.repositories.season_repository import get_or_create_season
+from src.utils.season_classification import REGULAR, SEASON_TYPE_TO_LEAGUE_CODE
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -167,14 +169,21 @@ def fix_null_seasons(dry_run: bool, session_factory: Callable[[], Session] = Ses
     return created
 
 
-def fix_orphan_games(dry_run: bool) -> int:
-    """Re-point orphan games to the correct season_id based on game_date."""
-    with SessionLocal() as session:
+def fix_orphan_games(dry_run: bool, session_factory: Callable[[], Session] = SessionLocal) -> int:
+    """Re-point orphan games at their year's regular-season row.
+
+    The row is resolved by ``(season_year, league_type_code)``. After the
+    2026-12-17 dedupe a season keeps whatever id it already had (2001 regular
+    is ``115``), so ``year * 100`` would point at a row that does not exist and
+    leave the game orphaned. Dry-run never persists: the session is not
+    committed.
+    """
+    with session_factory() as session:
         result = session.execute(
             text(
                 """
                 SELECT g.game_id, g.game_date, g.season_id
-                FROM games g
+                FROM game g
                 LEFT JOIN kbo_seasons s ON g.season_id = s.season_id
                 WHERE s.season_id IS NULL
                 LIMIT 1000
@@ -190,7 +199,7 @@ def fix_orphan_games(dry_run: bool) -> int:
         fixed = 0
         for game_id, game_date, old_sid in orphans:
             year = game_date.year if hasattr(game_date, "year") else int(str(game_date)[:4])
-            sid = year * 100
+            sid = get_or_create_season(session, year, SEASON_TYPE_TO_LEAGUE_CODE[REGULAR])
             if dry_run:
                 logger.info(
                     "  DRY-RUN: game_id=%s date=%s old_sid=%s -> new_sid=%s",
@@ -201,7 +210,7 @@ def fix_orphan_games(dry_run: bool) -> int:
                 )
             else:
                 session.execute(
-                    text("UPDATE games SET season_id = :sid WHERE game_id = :gid"),
+                    text("UPDATE game SET season_id = :sid WHERE game_id = :gid"),
                     {"sid": sid, "gid": game_id},
                 )
             fixed += 1

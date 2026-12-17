@@ -92,7 +92,7 @@ class TestPlanRows:
         return {"OB": 4, "MBC": 3, "SM": 6}
 
     def test_fields_populated(self) -> None:
-        rows = ap.plan_rows(SAMPLE, 1983, self._fid())
+        rows = ap.plan_rows(SAMPLE, 198300, self._fid())
         assert len(rows) == len(SAMPLE)
         r = rows[0]
         assert r["game_id"] == "19830402MBOB0"
@@ -102,18 +102,18 @@ class TestPlanRows:
         assert r["game_date"].isoformat() == "1983-04-02"
 
     def test_franchise_ids(self) -> None:
-        rows = ap.plan_rows(SAMPLE, 1983, self._fid())
+        rows = ap.plan_rows(SAMPLE, 198300, self._fid())
         assert rows[0]["home_franchise_id"] == 4
         assert rows[0]["away_franchise_id"] == 3
         assert rows[2]["winning_franchise_id"] == 6  # SM 승
 
     def test_draw_franchise_none(self) -> None:
-        rows = ap.plan_rows(SAMPLE, 1983, self._fid())
+        rows = ap.plan_rows(SAMPLE, 198300, self._fid())
         assert rows[3]["winning_team"] is None
         assert rows[3]["winning_franchise_id"] is None
 
     def test_unique_game_ids(self) -> None:
-        rows = ap.plan_rows(SAMPLE, 1983, self._fid())
+        rows = ap.plan_rows(SAMPLE, 198300, self._fid())
         ids = [r["game_id"] for r in rows]
         assert len(ids) == len(set(ids))
 
@@ -125,6 +125,7 @@ class TestApplyYearFlow:
         calls: list[str] = []
         monkeypatch.setattr(ap, "load_answer_set", lambda year: SAMPLE)
         monkeypatch.setattr(ap, "franchise_map", lambda s, y: {"OB": 4, "MBC": 3, "SM": 6})
+        monkeypatch.setattr(ap, "regular_season_id", lambda s, y: 198300)
         monkeypatch.setattr(ap, "existing_count", lambda s, y: 0)
         monkeypatch.setattr(ap, "anchor_checks", lambda rows, y: True)
         for fn in ("backup_existing", "delete_existing", "insert_rows"):
@@ -139,6 +140,7 @@ class TestApplyYearFlow:
         order: list[str] = []
         monkeypatch.setattr(ap, "load_answer_set", lambda year: SAMPLE)
         monkeypatch.setattr(ap, "franchise_map", lambda s, y: {"OB": 4, "MBC": 3, "SM": 6})
+        monkeypatch.setattr(ap, "regular_season_id", lambda s, y: 198300)
         monkeypatch.setattr(ap, "existing_count", lambda s, y: 4)
         monkeypatch.setattr(ap, "anchor_checks", lambda rows, y: True)
         monkeypatch.setattr(
@@ -156,6 +158,7 @@ class TestApplyYearFlow:
     def test_anchor_fail_aborts(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(ap, "load_answer_set", lambda year: SAMPLE)
         monkeypatch.setattr(ap, "franchise_map", lambda s, y: {})
+        monkeypatch.setattr(ap, "regular_season_id", lambda s, y: 198300)
         monkeypatch.setattr(ap, "existing_count", lambda s, y: 4)
         monkeypatch.setattr(ap, "anchor_checks", lambda rows, y: False)
         monkeypatch.setattr(ap, "backup_existing", lambda s, y, out: 0)
@@ -194,3 +197,39 @@ class TestBackupSerialization:
         assert n == 1
         payload = json.loads(out.read_text(encoding="utf-8"))
         assert payload == [{"id": 1, "game_date": "1983-04-02", "created_at": "2026-08-20T12:00:00", "is_primary": 1}]
+
+
+class TestSeasonRowResolution:
+    """시즌 id는 행에서 읽는다 — 관례(`year * 100`)를 가정하지 않는다."""
+
+    def test_a_legacy_season_id_is_passed_through(self) -> None:
+        # 2001 정규시즌의 실제 행은 115다. 계획이 200100을 다시 만들면 안 된다.
+        rows = ap.plan_rows(SAMPLE, 115, {"OB": 4, "MBC": 3, "SM": 6})
+        assert {r["season_id"] for r in rows} == {115}
+
+    def test_existing_row_is_returned(self) -> None:
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+
+        from src.models.season import KboSeason
+
+        engine = create_engine("sqlite:///:memory:")
+        KboSeason.__table__.create(engine)
+        with Session(engine) as session:
+            session.add(KboSeason(season_id=115, season_year=2001, league_type_code=0, league_type_name="정규시즌"))
+            session.flush()
+
+            assert ap.regular_season_id(session, 2001) == 115
+            assert session.query(KboSeason).count() == 1
+
+    def test_missing_row_is_created(self) -> None:
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+
+        from src.models.season import KboSeason
+
+        engine = create_engine("sqlite:///:memory:")
+        KboSeason.__table__.create(engine)
+        with Session(engine) as session:
+            assert ap.regular_season_id(session, 2031) == 203100
+            assert session.get(KboSeason, 203100).league_type_name == "정규시즌"

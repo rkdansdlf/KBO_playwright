@@ -405,12 +405,15 @@ def _resolve_season_id_fallback(
         return existing_season_id
     if create_missing:
         return _ensure_season_exists(session, season_year, league_type_code)
+    # Do not invent ``year * 100 + code``: after the 2026-12-17 dedupe the row for
+    # a season keeps whatever id it has (2025 regular is 259), so the
+    # conventional id is usually not a row at all and would orphan the game.
     logger.warning(
-        "No kbo_seasons match for year=%s type=%s; falling back to year*100",
+        "No kbo_seasons match for year=%s type=%s; not creating it (create_missing=False)",
         season_year,
         league_type_code,
     )
-    return season_year * 100 + league_type_code
+    return None
 
 
 def _ensure_season_exists(

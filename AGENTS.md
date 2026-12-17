@@ -290,7 +290,16 @@ All six backfill types are defined in a single `backfill.yml` using a job matrix
 
 ## Anchored Summary
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
+
+### 2026-12-18: 시즌 id 관례(`year*100`) 잔여 writer 3곳 제거
+- **배경**: 2026-12-17 병합 후에도 393행 중 **104행이 `YYYYCC`가 아니다**(2001 정규시즌 `115` … 2026 정규시즌 `2026`, 2026 KS `314`). 이는 생존자 규칙(경기를 가진 행 우선)의 정상 결과이고, 문제는 그 id를 모르는 코드가 남아 있던 것이다.
+- **`scripts/historical/apply_season_to_db.py`**: `plan_rows`가 `season_id = year * 100`을 하드코딩해, 2001+ 시즌에 `--apply`를 돌리면 그 시즌 game 행을 지우고 전부 존재하지 않는 시즌에 다시 붙였다. `regular_season_id(session, year)`가 실제 행 id를 해석하고 `plan_rows(games, season_id, fid)`가 그것을 쓴다. `scripts/maintenance/restore_deleted_game_rows.py`도 같은 함수를 쓰므로 `_planned_row(row, season_id)`로 바꿔 복원 경로에서도 같은 결함을 막았다.
+- **`game_helpers._resolve_season_id_fallback`**: `create_missing=False`에서 행이 없으면 `year*100+code`를 지어냈다(대개 존재하지 않는 id). 이제 `None`을 반환한다 — 없는 시즌 id를 만들지 않는 것이 계약이다.
+- **`diagnose_seasons.fix_orphan_games`**: `FROM games`/`UPDATE games`(실제 테이블은 `game`)를 고치고, `year*100` 대신 `get_or_create_season`으로 정규시즌 행을 해석한다. `dry_run`은 생성한 행을 commit하지 않는다.
+- **남은 관례 사용은 의도적**: `repair_season_classification`의 3곳은 행이 없을 때 **새로 만들 id**를 예측/생성하는 용도다.
+- **검증**: 신규 테스트 5건(계획이 레거시 id를 그대로 전달 · 실제 세션에서 2001→115 반환 · 없으면 생성 · 고아 경기 재지정 · dry-run 무기록) + 관련 218 passed, 전체 비통합 스위트 **16,552 passed, 14 skipped**. `ruff check`/`format --check` 통과.
+- **미완(환경)**: 운영 read-only 확인 2건은 실행하지 못했다 — `data/archives` answer set 부재, DB 연결 타임아웃(호스트 링크 불안정).
 
 ### 2026-12-17: kbo_seasons 중복 병합 · 자연키 UNIQUE 제약 · 시즌 쓰기 경로 단일화
 - **원인**: `kbo_seasons`는 `(season_year, league_type_code)` 한 쌍당 한 행이어야 하는데 세 쓰기 규약이 공존했다 — `year * 100 + code`(`202500`), `year * 10`(`20250`), 레거시 카운터(`259`, 1982~1998은 `1`~`99`). 모든 writer가 **자기 id 규약으로 먼저 조회한 뒤** insert해서 서로의 행을 보지 못했다. 운영 실측: 393쌍에 736행(중복 그룹 290, 초과 행 343).

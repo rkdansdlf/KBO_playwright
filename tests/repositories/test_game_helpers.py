@@ -852,7 +852,8 @@ class TestResolveGameSeasonId:
         season = session.query(KboSeason).filter_by(season_id=202500).one()
         assert season.league_type_name == "정규시즌"
 
-    def test_resolve_fallback_no_create_returns_year_code(self, session):
+    def test_resolve_fallback_no_create_returns_none(self, session):
+        # kbo_seasons may hold 2025 regular as 259; inventing 202500 would orphan the game.
         from src.repositories.game_helpers import _resolve_season_id_fallback
 
         result = _resolve_season_id_fallback(
@@ -862,7 +863,7 @@ class TestResolveGameSeasonId:
             2025,
             create_missing=False,
         )
-        assert result == 202500
+        assert result is None
 
 
 class TestConstants:
