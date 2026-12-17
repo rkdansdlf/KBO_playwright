@@ -85,6 +85,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql import Select
 
     from src.models.game import Game
+    from src.models.player import PlayerBasic
 
 from src.config.env_loader import load_project_env
 
@@ -677,59 +678,70 @@ def _iter_player_chunks(session: Session, _season: int | None, limit: int | None
         query = query.limit(limit)
 
     for player in query.yield_per(200):
-        team_label = team_labels.get(player.team or "") or _real_text(player.team)
+        chunk = _build_player_chunk(player, team_labels, colliding_labels)
+        if chunk is not None:
+            yield chunk
 
-        label = _player_label(player, player.player_id)
-        if (player.name, team_label or "") in colliding_labels:
-            # Two players sharing a name *and* a club would otherwise produce the
-            # same title; the id is the only thing that separates them.
-            label = f"{label} #{player.player_id}"
-        status = _real_text(player.status)
-        if status is not None and status.lower() in _SENTINEL_STATUS_VALUES:
-            status = None
 
-        parts = [f"선수: {label}"]
-        details = [
-            ("팀", team_label),
-            ("포지션", _real_text(player.position)),
-            ("생년월일", _real_text(player.birth_date)),
-            ("신장", f"{player.height_cm}cm" if player.height_cm else None),
-            ("체중", f"{player.weight_kg}kg" if player.weight_kg else None),
-            ("타석", _BATS_LABELS.get(player.bats or "") or _real_text(player.bats)),
-            ("투구", _THROWS_LABELS.get(player.throws or "") or _real_text(player.throws)),
-            ("데뷔", f"{player.debut_year}년" if player.debut_year else None),
-            ("출신교", _real_text(player.career)),
-            ("상태", status),
-            ("드래프트", _real_text(player.draft_info)),
-            ("연봉", _real_text(player.salary_original)),
-        ]
-        parts.extend(f"{field_name}: {value}" for field_name, value in details if value)
-        if len(parts) == 1:
-            # 1,062 players carry no attribute at all -- not team, position, birth
-            # date, physicals, career, draft or salary. The chunk would say nothing
-            # but a name: a weak match for every player question and a poor answer
-            # to any of them. The row stays in player_basic.
-            continue
+def _build_player_chunk(
+    player: PlayerBasic,
+    team_labels: Mapping[str, str],
+    colliding_labels: set[tuple[str, str]],
+) -> dict[str, Any] | None:
+    """Build one player profile chunk, or ``None`` when the row carries no attribute."""
+    team_label = team_labels.get(player.team or "") or _real_text(player.team)
 
-        content = ", ".join(parts)
-        yield {
-            "source_table": "player_basic",
-            "source_row_id": str(player.player_id),
-            # ``무소속`` used to be rendered for the 2,119 players whose team is
-            # unknown, which states a fact the row does not support.
-            "title": f"{label} ({team_label})" if team_label else label,
-            "content": content,
-            "team_id": player.team,
-            "player_id": str(player.player_id),
-            "season_year": None,
-            "document_type": "player_profile",
-            "game_date": None,
-            "published_at": None,
-            "source_url": None,
-            "language": "ko",
-            "league_type_code": _REGULAR_SEASON_CODE,
-            "meta": {"player_id": player.player_id, "position": player.position, "status": player.status},
-        }
+    label = _player_label(player, player.player_id)
+    if (player.name, team_label or "") in colliding_labels:
+        # Two players sharing a name *and* a club would otherwise produce the
+        # same title; the id is the only thing that separates them.
+        label = f"{label} #{player.player_id}"
+    status = _real_text(player.status)
+    if status is not None and status.lower() in _SENTINEL_STATUS_VALUES:
+        status = None
+
+    parts = [f"선수: {label}"]
+    details = [
+        ("팀", team_label),
+        ("포지션", _real_text(player.position)),
+        ("생년월일", _real_text(player.birth_date)),
+        ("신장", f"{player.height_cm}cm" if player.height_cm else None),
+        ("체중", f"{player.weight_kg}kg" if player.weight_kg else None),
+        ("타석", _BATS_LABELS.get(player.bats or "") or _real_text(player.bats)),
+        ("투구", _THROWS_LABELS.get(player.throws or "") or _real_text(player.throws)),
+        ("데뷔", f"{player.debut_year}년" if player.debut_year else None),
+        ("출신교", _real_text(player.career)),
+        ("상태", status),
+        ("드래프트", _real_text(player.draft_info)),
+        ("연봉", _real_text(player.salary_original)),
+    ]
+    parts.extend(f"{field_name}: {value}" for field_name, value in details if value)
+    if len(parts) == 1:
+        # 1,062 players carry no attribute at all -- not team, position, birth
+        # date, physicals, career, draft or salary. The chunk would say nothing
+        # but a name: a weak match for every player question and a poor answer
+        # to any of them. The row stays in player_basic.
+        return None
+
+    content = ", ".join(parts)
+    return {
+        "source_table": "player_basic",
+        "source_row_id": str(player.player_id),
+        # ``무소속`` used to be rendered for the 2,119 players whose team is
+        # unknown, which states a fact the row does not support.
+        "title": f"{label} ({team_label})" if team_label else label,
+        "content": content,
+        "team_id": player.team,
+        "player_id": str(player.player_id),
+        "season_year": None,
+        "document_type": "player_profile",
+        "game_date": None,
+        "published_at": None,
+        "source_url": None,
+        "language": "ko",
+        "league_type_code": _REGULAR_SEASON_CODE,
+        "meta": {"player_id": player.player_id, "position": player.position, "status": player.status},
+    }
 
 
 _SEASON_LEAGUE_METADATA: dict[str, tuple[str, int]] = {

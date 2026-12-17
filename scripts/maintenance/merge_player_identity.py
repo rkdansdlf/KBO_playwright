@@ -20,6 +20,9 @@ Semantics:
     and otherwise preserve the legacy (official profile) value.
 - ``players.player_basic_id`` registry rows are merged the same way and the
   legacy registry row is deleted.
+- ``--set-position`` / ``--set-team`` correct the surviving ``player_basic``
+  row in the same transaction; every change is recorded before/after in the
+  rollback manifest.
 - ``rag_chunks`` is deliberately out of scope: chunk identity has its own
   lifecycle contract (``PLAYER_IDENTITY_CONTRACT.md`` §6).
 - ``--apply`` requires ``KBO_ALLOW_PLAYER_MERGE=1`` and writes a rollback
@@ -42,7 +45,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Connection, create_engine, text
+from sqlalchemy import JSON, Connection, bindparam, create_engine, text
 
 
 @dataclass(frozen=True)
@@ -65,8 +68,12 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
     TableSpec("game_pitching_stats", "player_id", ("game_id", "appearance_seq")),
     TableSpec("player_game_batting", "player_id", ("game_id",)),
     TableSpec("player_game_pitching", "player_id", ("game_id",)),
-    TableSpec("player_season_batting", "player_id", ("season", "league", "level")),
-    TableSpec("player_season_pitching", "player_id", ("season", "league", "level")),
+    # ``team_code`` is part of the table's real unique key (see the ORM
+    # ``uq_player_season_pitching``): without it a legacy KIA row collides with
+    # the same season's all-star ``WE`` row and copies regular-season values
+    # into it.
+    TableSpec("player_season_batting", "player_id", ("season", "league", "level", "team_code")),
+    TableSpec("player_season_pitching", "player_id", ("season", "league", "level", "team_code")),
     TableSpec("game_lineups", "player_id", (), unique=False),
     # ``player_identities.player_id`` references ``players.id``, not
     # ``player_basic.player_id`` (FK-verified) -- it is out of scope here, and
@@ -76,11 +83,33 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
         "player_id",
         ("season_year", "league_type_code", "team_code", "opponent_team_code"),
     ),
+    # Four more tables carry a RESTRICT foreign key to ``player_basic``; without
+    # them the legacy row cannot be deleted at all. The first two have no
+    # player-scoped unique key, so their rows are re-pointed one by one.
+    TableSpec("external_season_stats", "player_id", (), unique=False),
+    TableSpec("game_play_by_play", "player_id", (), unique=False),
+    TableSpec("game_summary", "player_id", ("game_id", "summary_type")),
+    TableSpec("player_movements", "player_basic_id", ("movement_date", "team_code", "player_name", "section")),
     TableSpec("players", "player_basic_id", ()),
 )
 
 #: Columns whose per-game values are season-cumulative snapshots, not decisions.
 DECISION_COLUMNS = frozenset({"wins", "losses", "saves", "holds"})
+
+#: A single-season row above any of these is a career snapshot, not a season.
+IMPOSSIBLE_SEASON_WINS = 30
+IMPOSSIBLE_SEASON_LOSSES = 30
+#: 1,200 outs = 400 innings; the KBO single-season record is far below it.
+IMPOSSIBLE_SEASON_INNINGS_OUTS = 1200
+
+#: A game row can hold at most one win/loss/save/hold.
+MAX_DECISION_PER_GAME = 1
+
+#: Tables whose rows are one appearance, not a season aggregate.
+GAME_LEVEL_TABLES = frozenset({"game_pitching_stats", "player_game_pitching"})
+
+#: A modern decision line at or below this total is treated as incomplete.
+INCOMPLETE_DECISION_TOTAL = 3
 
 #: Season pitching columns compared against the game-level sum before choosing a side.
 SEASON_COUNTING_COLUMNS = frozenset(
@@ -98,12 +127,36 @@ SEASON_COUNTING_COLUMNS = frozenset(
     }
 )
 
-_GAME_SUM_SQL = """
+#: The two game-level stores that can answer "what did the season actually hold?".
+GAME_SUM_TABLES = ("player_game_pitching", "game_pitching_stats")
+
+_GAME_SUM_COLUMNS = (
+    "innings_outs",
+    "hits_allowed",
+    "runs_allowed",
+    "earned_runs",
+    "home_runs_allowed",
+    "walks_allowed",
+    "strikeouts",
+    "hit_batters",
+    "tbf",
+    # ``count(*)`` from the SELECT above: a season's game count is evidence too.
+    "games",
+)
+
+
+def _game_sum_sql(table: str) -> str:
+    """Sum one game-level store for a modern player and season."""
+    if table not in GAME_SUM_TABLES:
+        message = f"unsupported game-sum table: {table}"
+        raise ValueError(message)
+    return f"""
 SELECT sum(innings_outs), sum(hits_allowed), sum(runs_allowed), sum(earned_runs),
        sum(home_runs_allowed), sum(walks_allowed), sum(strikeouts), sum(hit_batters),
        sum(batters_faced), count(*)
-FROM player_game_pitching WHERE player_id = :modern AND substr(game_id, 1, 4) = :season
+FROM {table} WHERE player_id = :modern AND substr(game_id, 1, 4) = :season
 """
+
 
 #: legacy innings must be at least this share of modern to count as a full snapshot.
 _PARTIAL_RATIO = 0.8
@@ -123,23 +176,14 @@ def _row_payload(row: dict[str, Any]) -> str:
     return json.dumps({key: _jsonable(value) for key, value in row.items()}, ensure_ascii=False, default=str)
 
 
-def _season_sums(conn: Connection, modern_id: int, season: int) -> dict[str, int]:
+def _season_sums(
+    conn: Connection, modern_id: int, season: int, *, table: str = "player_game_pitching"
+) -> dict[str, int]:
     """Game-level totals under the modern id for one season (only meaningful columns)."""
-    row = conn.execute(text(_GAME_SUM_SQL), {"modern": modern_id, "season": str(season)}).fetchone()
+    row = conn.execute(text(_game_sum_sql(table)), {"modern": modern_id, "season": str(season)}).fetchone()
     if row is None:
         return {}
-    columns = (
-        "innings_outs",
-        "hits_allowed",
-        "runs_allowed",
-        "earned_runs",
-        "home_runs_allowed",
-        "walks_allowed",
-        "strikeouts",
-        "hit_batters",
-        "tbf",
-    )
-    return {column: value for column, value in zip(columns, row, strict=False) if value is not None}
+    return {column: value for column, value in zip(_GAME_SUM_COLUMNS, row, strict=False) if value is not None}
 
 
 def _legacy_is_partial(legacy: dict[str, Any], modern: dict[str, Any]) -> bool:
@@ -150,6 +194,48 @@ def _legacy_is_partial(legacy: dict[str, Any], modern: dict[str, Any]) -> bool:
     return legacy_outs < _PARTIAL_RATIO * modern_outs
 
 
+def _looks_cumulative(row: dict[str, Any]) -> bool:
+    """Detect a season row that is really a career snapshot (impossible for one season)."""
+    wins = row.get("wins")
+    losses = row.get("losses")
+    innings = row.get("innings_outs")
+    if isinstance(wins, int) and wins > IMPOSSIBLE_SEASON_WINS:
+        return True
+    if isinstance(losses, int) and losses > IMPOSSIBLE_SEASON_LOSSES:
+        return True
+    return isinstance(innings, int) and innings > IMPOSSIBLE_SEASON_INNINGS_OUTS
+
+
+def _plausible_decision(wins: int, losses: int) -> bool:
+    """Check that a single KBO season can actually hold this decision line."""
+    return wins + losses > 0 and wins <= IMPOSSIBLE_SEASON_WINS and losses <= IMPOSSIBLE_SEASON_LOSSES
+
+
+def choose_decision_pair(
+    legacy_wins: int | None,
+    legacy_losses: int | None,
+    modern_wins: int | None,
+    modern_losses: int | None,
+    *,
+    modern_suspect: bool = False,
+    legacy_suspect: bool = False,
+    legacy_partial: bool = False,
+) -> tuple[int | None, int | None]:
+    """Pick wins/losses together; the official season profile beats a partial modern line."""
+    if legacy_wins is None or legacy_losses is None:
+        return modern_wins, modern_losses
+    if legacy_suspect and not modern_suspect:
+        return modern_wins, modern_losses
+    if modern_suspect:
+        return legacy_wins, legacy_losses
+    # Only a partial snapshot or an empty legacy line leaves the modern values in place.
+    if legacy_partial or (legacy_wins == 0 and legacy_losses == 0):
+        return modern_wins, modern_losses
+    if _plausible_decision(legacy_wins, legacy_losses):
+        return legacy_wins, legacy_losses
+    return modern_wins, modern_losses
+
+
 def choose_collision_value(
     table: str,
     column: str,
@@ -158,25 +244,67 @@ def choose_collision_value(
     *,
     sums: dict[str, int],
     legacy_partial: bool,
+    sums_alt: dict[str, int] | None = None,
+    modern_suspect: bool = False,
+    legacy_innings: int | None = None,
 ) -> Any:
     """Pick the value for one colliding column; returns ``modern_value`` to keep it."""
     if legacy_value is None:
         return modern_value
     if modern_value is None:
         return legacy_value
-    if column in DECISION_COLUMNS and modern_value == 0 and legacy_value != 0:
+    if modern_suspect and (
+        column in DECISION_COLUMNS or (table == "player_season_pitching" and column in SEASON_COUNTING_COLUMNS)
+    ):
+        # A career snapshot must not survive just because the legacy side is partial.
         return legacy_value
-    if table == "player_season_pitching" and column in SEASON_COUNTING_COLUMNS:
-        game_sum = sums.get(column)
-        if game_sum not in (None, 0):
-            if modern_value == game_sum and legacy_value != game_sum:
-                return modern_value
-            if legacy_value == game_sum and modern_value != game_sum:
-                return legacy_value
-        if legacy_partial:
+    if column in DECISION_COLUMNS:
+        if table in GAME_LEVEL_TABLES and legacy_value > MAX_DECISION_PER_GAME:
+            # One appearance cannot hold nine wins; that value is a season snapshot.
             return modern_value
-        return legacy_value
+        if modern_value == 0 and legacy_value != 0:
+            return legacy_value
+        return modern_value
+    if table == "player_season_pitching" and column in SEASON_COUNTING_COLUMNS:
+        return _choose_counting_value(
+            column,
+            legacy_value,
+            modern_value,
+            sums=sums,
+            sums_alt=sums_alt,
+            legacy_partial=legacy_partial,
+            legacy_innings=legacy_innings,
+        )
     return modern_value
+
+
+def _choose_counting_value(
+    column: str,
+    legacy_value: Any,
+    modern_value: Any,
+    *,
+    sums: dict[str, int],
+    sums_alt: dict[str, int] | None,
+    legacy_partial: bool,
+    legacy_innings: int | None,
+) -> Any:
+    """Choose a season counting value from the official row or the game sums."""
+    # The second store is only evidence when the legacy row has no innings at
+    # all -- otherwise it would override a full official profile (2012).
+    game_sums = [sums.get(column)]
+    if legacy_innings is None and sums_alt:
+        game_sums.append(sums_alt.get(column))
+    usable = [value for value in game_sums if value not in (None, 0)]
+    if usable:
+        modern_matches = modern_value in usable
+        legacy_matches = legacy_value in usable
+        if modern_matches and not legacy_matches:
+            return modern_value
+        if legacy_matches and not modern_matches:
+            return legacy_value
+    if legacy_partial:
+        return modern_value
+    return legacy_value
 
 
 def _fetch_row(conn: Connection, table: str, row_id: int) -> dict[str, Any]:
@@ -191,7 +319,10 @@ def _collision_pairs(conn: Connection, spec: TableSpec, legacy_id: int, modern_i
     """Return ``(legacy_row_id, modern_row_id)`` for rows sharing a unique key."""
     if not spec.unique:
         return []
-    join = " AND ".join(f"M.{column} = L.{column}" for column in spec.key_columns)
+    # NULL-safe: a NULL team code on both sides is the same key, not a miss.
+    join = " AND ".join(
+        f"(M.{column} = L.{column} OR (M.{column} IS NULL AND L.{column} IS NULL))" for column in spec.key_columns
+    )
     on = f"M.{spec.player_column} = :modern" + (f" AND {join}" if join else "")
     rows = conn.execute(
         text(
@@ -228,19 +359,44 @@ def _plan_collision(
     legacy = _fetch_row(conn, spec.table, legacy_row_id)
     modern = _fetch_row(conn, spec.table, modern_row_id)
     sums: dict[str, int] = {}
+    sums_alt: dict[str, int] = {}
     if spec.table == "player_season_pitching":
         season = modern.get("season")
         if season is not None and modern.get("player_id") is not None:
             sums = _season_sums(conn, int(modern["player_id"]), int(season))
-    legacy_partial = _legacy_is_partial(legacy, modern)
+            sums_alt = _season_sums(conn, int(modern["player_id"]), int(season), table="game_pitching_stats")
+    modern_suspect = _looks_cumulative(modern)
+    legacy_partial = False if modern_suspect else _legacy_is_partial(legacy, modern)
+    decision_pair = None
+    if spec.table == "player_season_pitching":
+        decision_pair = choose_decision_pair(
+            legacy.get("wins"),
+            legacy.get("losses"),
+            modern.get("wins"),
+            modern.get("losses"),
+            modern_suspect=modern_suspect,
+            legacy_suspect=_looks_cumulative(legacy),
+            legacy_partial=legacy_partial,
+        )
     updates: list[tuple[str, Any, Any]] = []
     for column in legacy:
         if column in _ROW_METADATA_COLUMNS or column == spec.player_column or column in spec.key_columns:
             continue
         before = modern.get(column)
-        after = choose_collision_value(
-            spec.table, column, legacy.get(column), before, sums=sums, legacy_partial=legacy_partial
-        )
+        if decision_pair is not None and column in {"wins", "losses"}:
+            after = decision_pair[0] if column == "wins" else decision_pair[1]
+        else:
+            after = choose_collision_value(
+                spec.table,
+                column,
+                legacy.get(column),
+                before,
+                sums=sums,
+                legacy_partial=legacy_partial,
+                sums_alt=sums_alt,
+                modern_suspect=modern_suspect,
+                legacy_innings=legacy.get("innings_outs"),
+            )
         if after != before:
             updates.append((column, before, after))
     return updates
@@ -253,10 +409,13 @@ def _apply_collision(
         return
     values = {column: after for column, _before, after in updates}
     assignments = ", ".join(f"{column} = :{column}" for column in values)
-    conn.execute(
-        text(f"UPDATE {spec.table} SET {assignments} WHERE id = :id"),
-        {**values, "id": modern_row_id},
-    )
+    statement = text(f"UPDATE {spec.table} SET {assignments} WHERE id = :id")
+    # A JSON column comes back from PostgreSQL as a dict; the raw text() path
+    # cannot adapt that, so bind those values with their JSON type.
+    for column, value in values.items():
+        if isinstance(value, dict | list):
+            statement = statement.bindparams(bindparam(column, type_=JSON))
+    conn.execute(statement, {**values, "id": modern_row_id})
 
 
 def _write_backup(
@@ -330,8 +489,15 @@ def _execute(
     *,
     apply: bool,
     set_position: str | None,
+    set_team: str | None,
 ) -> dict[str, Any]:
-    report: dict[str, Any] = {"tables": {}, "modern_updates": [], "legacy_rows": [], "position": None}
+    report: dict[str, Any] = {
+        "tables": {},
+        "modern_updates": [],
+        "legacy_rows": [],
+        "position": None,
+        "team": None,
+    }
     for spec in specs:
         _process_table(conn, spec, legacy_id, modern_id, apply=apply, report=report)
 
@@ -357,18 +523,30 @@ def _execute(
     report["legacy_basic"] = dict(legacy_basic) if legacy_basic is not None else None
     report["modern_basic"] = dict(modern_basic)
     report["already_merged"] = legacy_basic is None and not any(c["legacy"] for c in report["tables"].values())
+    # Planned corrections are reported in dry-run too, so the operator sees them
+    # before approving --apply.
+    position_change = (
+        (modern_basic["position"], set_position) if set_position and modern_basic["position"] != set_position else None
+    )
+    team_change = (modern_basic["team"], set_team) if set_team and modern_basic["team"] != set_team else None
+    report["position"] = position_change
+    report["team"] = team_change
     if apply:
         if legacy_basic is not None:
             report["legacy_rows"].append(("player_basic", dict(legacy_basic)))
             conn.execute(text("DELETE FROM player_basic WHERE player_id = :id"), {"id": legacy_id})
-        if set_position:
-            before = modern_basic["position"]
-            if before != set_position:
-                conn.execute(
-                    text("UPDATE player_basic SET position = :position WHERE player_id = :id"),
-                    {"position": set_position, "id": modern_id},
-                )
-                report["position"] = (before, set_position)
+        if position_change is not None:
+            conn.execute(
+                text("UPDATE player_basic SET position = :position WHERE player_id = :id"),
+                {"position": set_position, "id": modern_id},
+            )
+            report["modern_updates"].append(("player_basic", modern_id, "position", *position_change))
+        if team_change is not None:
+            conn.execute(
+                text("UPDATE player_basic SET team = :team WHERE player_id = :id"),
+                {"team": set_team, "id": modern_id},
+            )
+            report["modern_updates"].append(("player_basic", modern_id, "team", *team_change))
     return report
 
 
@@ -407,6 +585,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--apply", action="store_true", help="Write the merge (default is a dry run)")
     parser.add_argument("--output-dir", default="data/repair_backups")
     parser.add_argument("--set-position", default=None, help="Correct the modern position in the same transaction")
+    parser.add_argument("--set-team", default=None, help="Correct the modern team code in the same transaction")
     args = parser.parse_args(argv)
 
     if args.legacy_id == args.modern_id:
@@ -422,7 +601,13 @@ def main(argv: list[str] | None = None) -> int:
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     with engine.begin() as conn:
         report = _execute(
-            conn, TABLE_SPECS, args.legacy_id, args.modern_id, apply=args.apply, set_position=args.set_position
+            conn,
+            TABLE_SPECS,
+            args.legacy_id,
+            args.modern_id,
+            apply=args.apply,
+            set_position=args.set_position,
+            set_team=args.set_team,
         )
         if not args.apply:
             print(json.dumps({"dry_run": True, **report, "tables": dict(report["tables"])}, indent=2, default=str))
@@ -442,6 +627,7 @@ def main(argv: list[str] | None = None) -> int:
                     "modern_counts_after": counts,
                     "columns_preserved": len(report["modern_updates"]),
                     "position": report["position"],
+                    "team": report["team"],
                 },
                 indent=2,
                 default=str,
