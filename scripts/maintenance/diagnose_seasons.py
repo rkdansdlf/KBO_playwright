@@ -20,7 +20,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.db.engine import SessionLocal
-from src.repositories.season_repository import get_or_create_season
+from src.repositories.season_repository import (
+    SeasonIdentityConflictError,
+    get_or_create_season,
+    query_season_id,
+)
 from src.utils.season_classification import REGULAR, SEASON_TYPE_TO_LEAGUE_CODE
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
@@ -127,30 +131,28 @@ def fix_null_seasons(dry_run: bool, session_factory: Callable[[], Session] = Ses
                     name,
                 )
             else:
-                inserted = session.execute(
-                    text(
-                        """
-                        INSERT INTO kbo_seasons
-                            (season_id, season_year, league_type_code, league_type_name,
-                             created_at, updated_at)
-                        VALUES (:sid, :year, :code, :name,
-                                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                        ON CONFLICT DO NOTHING
-                        RETURNING season_id
-                        """,
-                    ),
-                    {
-                        "sid": sid,
-                        "year": entry["year"],
-                        "code": entry["code"],
-                        "name": name,
-                    },
-                ).first()
-                if inserted is None:
-                    # A row with this (year, code) appeared after the diagnosis:
-                    # ON CONFLICT DO NOTHING wrote nothing, so this is not a creation.
+                # Resolve by the natural key through the single season entry point.
+                # A direct INSERT ... ON CONFLICT DO NOTHING could not tell "the pair
+                # appeared meanwhile" from "the conventional id belongs to another
+                # season", and logged both as "already exists".
+                if query_season_id(session, entry["year"], entry["code"]) is not None:
+                    # The row appeared after the diagnosis, so this is not a creation.
                     logger.info(
                         "  SKIPPED (already exists): year=%s code=%s",
+                        entry["year"],
+                        entry["code"],
+                    )
+                    continue
+                try:
+                    sid = get_or_create_season(
+                        session,
+                        entry["year"],
+                        entry["code"],
+                        league_type_name=name,
+                    )
+                except SeasonIdentityConflictError:
+                    logger.exception(
+                        "  CONFLICT: year=%s code=%s not created",
                         entry["year"],
                         entry["code"],
                     )
@@ -175,8 +177,8 @@ def fix_orphan_games(dry_run: bool, session_factory: Callable[[], Session] = Ses
     The row is resolved by ``(season_year, league_type_code)``. After the
     2026-12-17 dedupe a season keeps whatever id it already had (2001 regular
     is ``115``), so ``year * 100`` would point at a row that does not exist and
-    leave the game orphaned. Dry-run never persists: the session is not
-    committed.
+    leave the game orphaned. Dry-run is read-only: it looks the row up with
+    ``query_season_id`` and never creates a missing season row.
     """
     with session_factory() as session:
         result = session.execute(
@@ -199,7 +201,11 @@ def fix_orphan_games(dry_run: bool, session_factory: Callable[[], Session] = Ses
         fixed = 0
         for game_id, game_date, old_sid in orphans:
             year = game_date.year if hasattr(game_date, "year") else int(str(game_date)[:4])
-            sid = get_or_create_season(session, year, SEASON_TYPE_TO_LEAGUE_CODE[REGULAR])
+            if dry_run:
+                # Read-only: never INSERT/flush a missing season row during a dry run.
+                sid = query_season_id(session, year, SEASON_TYPE_TO_LEAGUE_CODE[REGULAR])
+            else:
+                sid = get_or_create_season(session, year, SEASON_TYPE_TO_LEAGUE_CODE[REGULAR])
             if dry_run:
                 logger.info(
                     "  DRY-RUN: game_id=%s date=%s old_sid=%s -> new_sid=%s",
