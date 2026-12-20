@@ -965,16 +965,16 @@ def run_service_contracts(config: StagingConfig) -> StageResult:
     a_base = config.ai_url.rstrip("/")
     f_base = config.frontend_url.rstrip("/")
     checks = [
-        ("backend_health", f"{b_base}/actuator/health"),
-        ("backend_home_games", f"{b_base}/api/home/games?date={iso_date}"),
-        ("backend_rankings", f"{b_base}/api/kbo/rankings?seasonYear={config.target_year}"),
+        ("backend_health", f"{b_base}/actuator/health/readiness"),
+        ("backend_home_games", f"{b_base}/api/kbo/schedule?date={iso_date}"),
+        ("backend_rankings", f"{b_base}/api/kbo/rankings/{config.target_year}"),
         ("ai_health", f"{a_base}/health"),
         ("ai_ready", f"{a_base}/ready"),
         ("frontend_health", f"{f_base}/health"),
     ]
     if config.unresolved_date:
         checks.append(
-            ("backend_unresolved", f"{b_base}/api/home/games?date={_format_iso_date(config.unresolved_date)}")
+            ("backend_unresolved", f"{b_base}/api/kbo/schedule?date={_format_iso_date(config.unresolved_date)}")
         )
 
     cmds.extend([f"GET {url}" for _, url in checks])

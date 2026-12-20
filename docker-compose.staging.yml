@@ -53,7 +53,9 @@ services:
     volumes:
       - staging-rag-pg-data:/var/lib/postgresql/data
     networks:
-      - bega-staging-net
+      bega-staging-net:
+        aliases:
+          - pgvector-db
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
@@ -154,7 +156,7 @@ services:
           "CMD",
           "bash",
           "-c",
-          "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3",
+          "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3",
         ]
       interval: 15s
       timeout: 5s
@@ -172,7 +174,7 @@ services:
       TZ: Asia/Seoul
       RAG_PROFILE: local-postgres
       RAG_BACKEND: postgres
-      POSTGRES_DB_URL: postgresql://${STAGING_DB_USER:-bega_staging_user}:${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}@staging-rag-db:5432/${STAGING_RAG_DB:-kbo_rag_staging}
+      POSTGRES_DB_URL: postgresql://${STAGING_DB_USER:-bega_staging_user}:${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}@pgvector-db:5432/${STAGING_RAG_DB:-kbo_rag_staging}
       AI_BASEBALL_DB_URL: postgresql://${STAGING_DB_USER:-bega_staging_user}:${STAGING_DB_PASSWORD:?STAGING_DB_PASSWORD must be set in staging env}@staging-main-db:5432/${STAGING_MAIN_DB:-bega_staging}
       AI_INGEST_WORKER_ENABLED: "false"
       AI_DB_SCHEMA_MODE: ${STAGING_AI_DB_SCHEMA_MODE:-managed}
@@ -193,7 +195,7 @@ services:
     networks:
       - bega-staging-net
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8001/ready >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8001/health >/dev/null || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 10
