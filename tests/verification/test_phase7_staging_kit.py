@@ -312,10 +312,13 @@ class TestPhase7StagingVerify:
     ) -> None:
         cfg = _make_valid_config(tmp_path, unresolved_date="20260416")
 
+        seen_urls: list[str] = []
+
         def _ok_fetch(url: str, *, timeout: float = 10.0, expect_json: bool = True) -> tuple[int, object]:
-            if url.endswith("/actuator/health"):
+            seen_urls.append(url)
+            if url.endswith("/actuator/health/readiness"):
                 return 200, {"status": "UP"}
-            if "date=2026-04-16" in url:
+            if "/api/kbo/schedule?date=2026-04-16" in url:
                 return 200, [
                     {
                         "gameId": "20260416LGOB0",
@@ -330,6 +333,11 @@ class TestPhase7StagingVerify:
         monkeypatch.setattr(p7, "fetch_json", _ok_fetch)
         ok_res = p7.run_service_contracts(cfg)
         assert ok_res.status == "PASS", ok_res.summary
+        assert any(u.endswith("/actuator/health/readiness") for u in seen_urls)
+        assert any(u.endswith("/api/kbo/schedule?date=2026-04-15") for u in seen_urls)
+        assert any(u.endswith("/api/kbo/rankings/2026") for u in seen_urls)
+        assert any(u.endswith("/api/kbo/schedule?date=2026-04-16") for u in seen_urls)
+        assert not any("/api/home/games" in u or "seasonYear=" in u for u in seen_urls)
 
         def _leaked_score_fetch(url: str, *, timeout: float = 10.0, expect_json: bool = True) -> tuple[int, object]:
             if "date=2026-04-16" in url:
@@ -432,7 +440,7 @@ class TestPhase7StagingVerify:
                     )
                 return _FakeHTTPResponse(200, b"healthy")
             assert req.get_header("Accept") == "application/json"
-            if url.endswith("/actuator/health"):
+            if url.endswith("/actuator/health/readiness"):
                 return _FakeHTTPResponse(200, json.dumps({"status": "UP"}).encode("utf-8"))
             return _FakeHTTPResponse(200, json.dumps({"status": "ok"}).encode("utf-8"))
 
