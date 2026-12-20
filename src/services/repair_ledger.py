@@ -454,6 +454,13 @@ class RepairLedger:
             self._transition(record, RepairState.COMMITTED_UNVERIFIED, f"commit outcome unknown: {exc}")
             return RepairOutcome("COMMITTED_UNVERIFIED", str(exc), record.state, record)
         except Exception as exc:  # noqa: BLE001 - recorded as FAILED, never retried automatically
+            logger.warning(
+                "Repair apply failed for %s (%s): %s: %s",
+                manifest.repair_id,
+                manifest.target,
+                type(exc).__name__,
+                exc,
+            )
             self._transition(record, RepairState.FAILED, f"apply failed: {type(exc).__name__}: {exc}")
             return RepairOutcome("FAILED_PREIMAGE", f"apply failed and was not retried: {exc}", record.state, record)
         record.applied_rows = rows
@@ -742,6 +749,13 @@ class RepairLedger:
             try:
                 backup_path = backup()
             except Exception as exc:  # noqa: BLE001 - recorded as FAILED, never written
+                logger.warning(
+                    "Repair backup failed for %s (%s): %s: %s",
+                    manifest.repair_id,
+                    manifest.target,
+                    type(exc).__name__,
+                    exc,
+                )
                 self._transition(record, RepairState.FAILED, f"backup failed: {type(exc).__name__}: {exc}")
                 return RepairOutcome("FAILED_BACKUP", f"backup failed: {exc}", record.state, record)
             record.backup = {"path": str(backup_path), "sha256": _file_sha256(backup_path)}

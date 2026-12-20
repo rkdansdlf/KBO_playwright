@@ -6,7 +6,7 @@ on:
       bega_ai_ref:
         description: "bega_AI commit SHA (40 hex). Keep equal to the KBO_platform bega_AI submodule pointer that will be deployed."
         required: true
-        default: "64b049851b66abe44c2e297a909de179dc2b3440"
+        default: "c4d75aac6c87981ac15d26e5910ac2858dac5eed"
         type: string
 
 permissions:
