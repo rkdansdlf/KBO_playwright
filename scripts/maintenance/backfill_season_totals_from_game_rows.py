@@ -44,6 +44,10 @@ Safety
 ------
 Dry run is the default. ``--apply`` requires
 ``KBO_ALLOW_SEASON_TOTALS_BACKFILL=1`` and exits with code 3 otherwise.
+``--create-missing --apply`` additionally requires
+``KBO_ALLOW_SEASON_ROW_CREATE=1``: a missing row is created only when its game
+rows name exactly one team (an ambiguous split is reported instead), with
+``source = 'ROLLUP'`` and only the totals the game rows prove.
 
 Usage
 -----
@@ -73,6 +77,7 @@ if TYPE_CHECKING:
 Domain = Literal["pitching", "batting"]
 
 GUARD_ENV = "KBO_ALLOW_SEASON_TOTALS_BACKFILL"
+CREATE_GUARD_ENV = "KBO_ALLOW_SEASON_ROW_CREATE"
 DEFAULT_BACKUP_DIR = Path("data/repair_backups")
 REGULAR_LEAGUE = "REGULAR"
 KBO1_LEVEL = "KBO1"
@@ -80,6 +85,10 @@ REGULAR_LEAGUE_TYPE_NAME = "정규시즌"
 EXCLUDED_GAME_STATUSES = ("CANCELLED", "NO_GAME")
 FLOAT_TOLERANCE = 1e-6
 OUTS_PER_INNING = 3
+
+#: Source recorded on a season row created from game-row evidence. It is a
+#: known value in the quality gate's source priority, not a new vocabulary.
+CREATED_SOURCE = "ROLLUP"
 
 #: Batting columns a PA update must move together with, in report order.
 BATTING_COMPONENT_COLUMNS: tuple[str, ...] = (
@@ -207,11 +216,24 @@ class SkippedItem:
 
 
 @dataclass(frozen=True)
+class PlannedCreation:
+    """One missing season row to create from game-row evidence."""
+
+    domain: Domain
+    table: str
+    player_id: int
+    season: int
+    team_code: str
+    values: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class BackfillPlan:
     """Complete dry-run plan separating writable updates from skipped reports."""
 
     updates: list[PlannedUpdate]
     skipped: list[SkippedItem]
+    creations: list[PlannedCreation] = field(default_factory=list)
 
 
 def outs_to_innings_pitched(outs: int) -> float:
@@ -668,6 +690,162 @@ def plan_domain_updates(
     return BackfillPlan(updates=updates, skipped=skipped)
 
 
+def load_game_team_codes(
+    conn: Connection,
+    domain: Domain,
+    *,
+    seasons: tuple[int, ...] | None = None,
+) -> dict[tuple[int, int], dict[str, int]]:
+    """Load the team codes the regular-season game rows carry per player-season."""
+    game_table = "game_pitching_stats" if domain == "pitching" else "game_batting_stats"
+    season_clause, season_params = _season_filter_clause(seasons, "ks.season_year")
+    query = f"""
+        SELECT s.player_id, ks.season_year AS season,
+               COALESCE(s.canonical_team_code, s.team_code) AS team_code,
+               COUNT(*) AS rows
+        FROM {game_table} s
+        JOIN game gm ON gm.game_id = s.game_id
+        JOIN kbo_seasons ks ON ks.season_id = gm.season_id
+        WHERE s.player_id IS NOT NULL
+          AND ks.league_type_name = :regular_league_type_name
+          AND (gm.game_status IS NULL OR UPPER(gm.game_status) NOT IN ('CANCELLED', 'NO_GAME'))
+          {season_clause}
+        GROUP BY 1, 2, 3
+    """
+    params: dict[str, Any] = {"regular_league_type_name": REGULAR_LEAGUE_TYPE_NAME, **season_params}
+    teams: dict[tuple[int, int], dict[str, int]] = {}
+    for row in conn.execute(text(query), params).mappings():
+        if not row["team_code"]:
+            continue
+        key = (int(row["player_id"]), int(row["season"]))
+        teams.setdefault(key, {})[str(row["team_code"])] = int(row["rows"] or 0)
+    return teams
+
+
+def _creation_values(domain: Domain, ev: GameEvidence) -> dict[str, Any]:
+    if domain == "pitching":
+        return {"innings_outs": ev.game_sum, "innings_pitched": outs_to_innings_pitched(ev.game_sum)}
+    values: dict[str, Any] = {"plate_appearances": ev.game_sum}
+    for column in BATTING_COMPONENT_COLUMNS:
+        if ev.component_sums.get(column):
+            values[column] = ev.component_sums[column]
+    return values
+
+
+def plan_creations(
+    domain: Domain,
+    evidence_by_key: dict[tuple[int, int], GameEvidence],
+    season_rows_by_key: dict[tuple[int, int], list[SeasonRowSnapshot]],
+    team_codes_by_key: dict[tuple[int, int], dict[str, int]],
+) -> tuple[list[PlannedCreation], list[SkippedItem]]:
+    """Plan one row per missing player-season whose game rows name a single team."""
+    table = "player_season_pitching" if domain == "pitching" else "player_season_batting"
+    creations: list[PlannedCreation] = []
+    skipped: list[SkippedItem] = []
+    for key in sorted(evidence_by_key, key=lambda item: (item[1], item[0])):
+        if season_rows_by_key.get(key):
+            continue
+        ev = evidence_by_key[key]
+        teams = team_codes_by_key.get(key, {})
+        if len(teams) != 1:
+            skipped.append(
+                SkippedItem(
+                    domain=domain,
+                    reason="multi_team_game_rows" if teams else "no_team_evidence",
+                    player_id=ev.player_id,
+                    season=ev.season,
+                    row_ids=(),
+                    sources=tuple(sorted(teams)),
+                    stored_value=None,
+                    game_sum=ev.game_sum,
+                    game_rows=ev.game_rows,
+                    duplicate_game_rows=ev.duplicate_game_rows,
+                    detail=(
+                        f"game rows name {len(teams)} team(s): "
+                        f"{', '.join(f'{team}={count}' for team, count in sorted(teams.items())) or 'none'}"
+                    ),
+                ),
+            )
+            continue
+        creations.append(
+            PlannedCreation(
+                domain=domain,
+                table=table,
+                player_id=ev.player_id,
+                season=ev.season,
+                team_code=next(iter(teams)),
+                values=_creation_values(domain, ev),
+            ),
+        )
+    return creations, skipped
+
+
+def write_creation_backup(creations: list[PlannedCreation], backup_dir: Path) -> Path:
+    """Write the key and values of every row that is about to be created."""
+    stamp = datetime.now(KST).strftime("%Y%m%dT%H%M%S")
+    path = backup_dir / f"season_row_create_{stamp}.csv"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["domain", "table", "player_id", "season", "team_code", "column", "value"])
+        for creation in creations:
+            for column, value in creation.values.items():
+                writer.writerow(
+                    [
+                        creation.domain,
+                        creation.table,
+                        creation.player_id,
+                        creation.season,
+                        creation.team_code,
+                        column,
+                        value,
+                    ],
+                )
+    return path
+
+
+def apply_creations(conn: Connection, creations: list[PlannedCreation]) -> int:
+    """Insert the planned rows after confirming none of them appeared meanwhile."""
+    for creation in creations:
+        row_count = conn.execute(
+            text(
+                f"SELECT COUNT(*) FROM {creation.table} "
+                "WHERE player_id = :player_id AND season = :season "
+                "AND league = :league AND level = :level",
+            ),
+            {
+                "player_id": creation.player_id,
+                "season": creation.season,
+                "league": REGULAR_LEAGUE,
+                "level": KBO1_LEVEL,
+            },
+        ).scalar_one()
+        if int(row_count) != 0:
+            msg = (
+                f"{creation.table} player={creation.player_id} season={creation.season} gained a "
+                "REGULAR/KBO1 row after planning -- re-run the dry run"
+            )
+            raise RuntimeError(msg)
+
+    for creation in creations:
+        columns = ["player_id", "season", "league", "level", "team_code", "source", *creation.values]
+        params: dict[str, Any] = {
+            "player_id": creation.player_id,
+            "season": creation.season,
+            "league": REGULAR_LEAGUE,
+            "level": KBO1_LEVEL,
+            "team_code": creation.team_code,
+            "source": CREATED_SOURCE,
+            **creation.values,
+        }
+        placeholders = ", ".join(f":{column}" for column in columns)
+        conn.execute(
+            text(f"INSERT INTO {creation.table} ({', '.join(columns)}) VALUES ({placeholders})"),
+            params,
+        )
+    return len(creations)
+
+
 def build_plan(
     conn: Connection,
     *,
@@ -675,10 +853,12 @@ def build_plan(
     seasons: tuple[int, ...] | None = None,
     sync_innings_pitched: bool = True,
     allow_pa_regression: bool = False,
+    create_missing: bool = False,
 ) -> BackfillPlan:
     """Load database state and build the combined backfill plan across domains."""
     all_updates: list[PlannedUpdate] = []
     all_skipped: list[SkippedItem] = []
+    all_creations: list[PlannedCreation] = []
     for domain in domains:
         evidence = load_game_evidence(conn, domain, seasons=seasons)
         season_rows = load_season_rows(conn, domain, seasons=seasons)
@@ -690,8 +870,22 @@ def build_plan(
             allow_pa_regression=allow_pa_regression,
         )
         all_updates.extend(plan.updates)
-        all_skipped.extend(plan.skipped)
-    return BackfillPlan(updates=all_updates, skipped=all_skipped)
+        domain_skips = plan.skipped
+        if create_missing:
+            # A missing row is either created or reported by the creation planner;
+            # repeating it from the update path would count it twice.
+            domain_skips = [skip for skip in domain_skips if skip.reason != "missing_season_row"]
+        all_skipped.extend(domain_skips)
+        if create_missing:
+            creations, creation_skips = plan_creations(
+                domain,
+                evidence,
+                season_rows,
+                load_game_team_codes(conn, domain, seasons=seasons),
+            )
+            all_creations.extend(creations)
+            all_skipped.extend(creation_skips)
+    return BackfillPlan(updates=all_updates, skipped=all_skipped, creations=all_creations)
 
 
 def write_backup(updates: list[PlannedUpdate], backup_dir: Path) -> Path:
@@ -754,6 +948,7 @@ def write_plan_csv(plan: BackfillPlan, output: Path) -> None:
                 "row_ids",
                 "player_id",
                 "season",
+                "team_code",
                 "sources",
                 "column",
                 "stored_value",
@@ -777,6 +972,7 @@ def write_plan_csv(plan: BackfillPlan, output: Path) -> None:
                     str(upd.row_id),
                     upd.player_id,
                     upd.season,
+                    upd.team_code or "",
                     upd.source or "",
                     upd.column,
                     upd.stored_value,
@@ -801,6 +997,7 @@ def write_plan_csv(plan: BackfillPlan, output: Path) -> None:
                     ";".join(str(rid) for rid in skip.row_ids),
                     skip.player_id,
                     skip.season,
+                    "",
                     ";".join(skip.sources),
                     col,
                     skip.stored_value,
@@ -813,6 +1010,29 @@ def write_plan_csv(plan: BackfillPlan, output: Path) -> None:
                     skip.game_rows,
                     skip.duplicate_game_rows,
                     skip.detail,
+                ],
+            )
+        for creation in plan.creations:
+            writer.writerow(
+                [
+                    "create",
+                    "game_row_rollup",
+                    creation.domain,
+                    "",
+                    creation.player_id,
+                    creation.season,
+                    creation.team_code,
+                    "",
+                    "",
+                    "",
+                    creation.values.get("innings_outs", creation.values.get("plate_appearances")),
+                    creation.values.get("innings_pitched", ""),
+                    "",
+                    "",
+                    ";".join(f"{column}={value}" for column, value in creation.values.items()),
+                    "",
+                    0,
+                    f"source={CREATED_SOURCE}",
                 ],
             )
 
@@ -944,12 +1164,20 @@ def _format_summary(plan: BackfillPlan) -> str:
     lines.append(
         f"planned updates: {len(plan.updates)} row(s) "
         f"(pitching={by_domain['pitching']}, batting={by_domain['batting']}); "
+        f"planned creations: {len(plan.creations)} row(s); "
         f"skipped: {len(plan.skipped)}",
     )
     if source_counts:
         lines.append("update source breakdown (domain/season/source):")
         for (domain, season, source), count in sorted(source_counts.items()):
             lines.append(f"  {domain} {season} [{source}]: {count}")
+
+    for creation in plan.creations:
+        values = ", ".join(f"{column}={value}" for column, value in creation.values.items())
+        lines.append(
+            f"  [create {creation.domain}] player={creation.player_id} season={creation.season} "
+            f"team={creation.team_code} source={CREATED_SOURCE} {values}",
+        )
 
     for upd in plan.updates:
         if upd.domain == "pitching":
@@ -999,6 +1227,19 @@ def _parse_seasons(raw: list[str] | None) -> tuple[int, ...] | None:
     return tuple(sorted(set(years))) if years else None
 
 
+def _execute(conn: Connection, plan: BackfillPlan, backup_dir: Path) -> None:
+    if plan.updates:
+        backup = write_backup(plan.updates, backup_dir)
+        sys.stdout.write(f"backup written: {backup}\n")
+    if plan.creations:
+        creation_backup = write_creation_backup(plan.creations, backup_dir)
+        sys.stdout.write(f"creation backup written: {creation_backup}\n")
+    written = apply_updates(conn, plan.updates) if plan.updates else 0
+    created = apply_creations(conn, plan.creations) if plan.creations else 0
+    conn.commit()
+    sys.stdout.write(f"applied {written} update(s), created {created} row(s)\n")
+
+
 def _run(
     conn: Connection,
     *,
@@ -1006,6 +1247,7 @@ def _run(
     seasons: tuple[int, ...] | None,
     sync_innings_pitched: bool,
     allow_pa_regression: bool,
+    create_missing: bool,
     apply: bool,
     backup_dir: Path,
     output: Path | None,
@@ -1020,6 +1262,7 @@ def _run(
         seasons=seasons,
         sync_innings_pitched=sync_innings_pitched,
         allow_pa_regression=allow_pa_regression,
+        create_missing=create_missing,
     )
     sys.stdout.write(_format_summary(plan))
 
@@ -1027,18 +1270,14 @@ def _run(
         write_plan_csv(plan, output)
         sys.stdout.write(f"wrote {output}\n")
 
-    if not plan.updates:
+    if not plan.updates and not plan.creations:
         sys.stdout.write("nothing to update\n")
         return 0
     if not apply:
         sys.stdout.write(f"dry run: no rows written (pass --apply with {GUARD_ENV}=1 to write)\n")
         return 0
 
-    backup = write_backup(plan.updates, backup_dir)
-    sys.stdout.write(f"backup written: {backup}\n")
-    written = apply_updates(conn, plan.updates)
-    conn.commit()
-    sys.stdout.write(f"applied {written} row(s)\n")
+    _execute(conn, plan, backup_dir)
     return 0
 
 
@@ -1068,6 +1307,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Allow plate_appearances updates even when they would newly trigger unreconciled_pa/unaccounted_pa.",
     )
+    parser.add_argument(
+        "--create-missing",
+        action="store_true",
+        help=f"Also plan season rows that are missing entirely. Requires {CREATE_GUARD_ENV}=1 to apply.",
+    )
     parser.add_argument("--apply", action="store_true", help=f"Write updates. Requires {GUARD_ENV}=1.")
     parser.add_argument("--backup-dir", type=Path, default=DEFAULT_BACKUP_DIR)
     parser.add_argument("--output", type=Path, default=None, help="Write the planned updates and skip report as CSV.")
@@ -1083,6 +1327,12 @@ def main(argv: list[str] | None = None) -> int:
             "the dry run is available without it (re-run without --apply)\n",
         )
         return 3
+    if args.apply and args.create_missing and os.getenv(CREATE_GUARD_ENV) != "1":
+        sys.stdout.write(
+            f"refusing to create rows: --create-missing --apply requires {CREATE_GUARD_ENV}=1\n"
+            "the dry run is available without it (re-run without --apply)\n",
+        )
+        return 3
 
     domains: tuple[Domain, ...] = ("pitching", "batting") if args.domain == "all" else (args.domain,)
     seasons = _parse_seasons(args.seasons)
@@ -1095,6 +1345,7 @@ def main(argv: list[str] | None = None) -> int:
             seasons=seasons,
             sync_innings_pitched=not args.no_sync_innings_pitched,
             allow_pa_regression=args.allow_pa_regression,
+            create_missing=args.create_missing,
             apply=args.apply,
             backup_dir=args.backup_dir,
             output=args.output,
