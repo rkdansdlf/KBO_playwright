@@ -14,6 +14,12 @@ from src.api.auth import get_api_key
 from src.db.engine import get_db_session
 from src.models.game import Game
 from src.models.player import PlayerBasic, PlayerMovement
+from src.services.auto_healer_queries import (
+    find_inconsistent_games,
+    find_pa_formula_inconsistent_games,
+    find_season_stat_discrepancies,
+    find_stuck_games,
+)
 from src.utils.build_info import get_build_info
 from src.utils.lock import ProcessLock
 from src.utils.metrics import record_api_cache
@@ -70,17 +76,10 @@ def _build_status_payload() -> dict[str, Any]:
 
 def _build_healing_payload() -> dict[str, Any]:
     """Query DB integrity status, then update the healing cache."""
-    from src.cli.backfill.auto_healer import (
-        _find_inconsistent_games,
-        _find_pa_formula_inconsistent_games,
-        _find_season_stat_discrepancies,
-        _find_stuck_games,
-    )
-
-    stuck_games = _find_stuck_games()
-    inconsistent = _find_inconsistent_games()
-    pa_inconsistent = _find_pa_formula_inconsistent_games()
-    discrepant_seasons = _find_season_stat_discrepancies()
+    stuck_games = find_stuck_games()
+    inconsistent = find_inconsistent_games()
+    pa_inconsistent = find_pa_formula_inconsistent_games()
+    discrepant_seasons = find_season_stat_discrepancies()
 
     payload = {
         "status": (

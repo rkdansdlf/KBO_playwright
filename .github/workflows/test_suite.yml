@@ -40,6 +40,8 @@ jobs:
         run: python scripts/lint_alert_transport_bypass.py 2>&1
       - name: Notification layering check
         run: python scripts/lint_notification_layering.py 2>&1
+      - name: CLI layer boundary check
+        run: python scripts/lint_cli_layer_boundary.py 2>&1
       - name: Unreachable code lint check
         run: python scripts/lint_unreachable_code.py 2>&1
       - name: Unreferenced public symbol lint check

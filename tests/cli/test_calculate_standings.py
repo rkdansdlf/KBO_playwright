@@ -411,7 +411,7 @@ class TestBuildSnapshot:
         state.runs_scored = 50
         state.runs_allowed = 30
 
-        with patch("src.cli.calculate_standings.TeamStandingsDaily") as mock_model:
+        with patch("src.services.standings_calculator.TeamStandingsDaily") as mock_model:
             _build_snapshot(date(2026, 6, 15), state, 1, 10, 5)
             mock_model.assert_called_once()
             call_kwargs = mock_model.call_args[1]
@@ -426,7 +426,7 @@ class TestBuildSnapshot:
         state.runs_scored = 40
         state.runs_allowed = 35
 
-        with patch("src.cli.calculate_standings.TeamStandingsDaily") as mock_model:
+        with patch("src.services.standings_calculator.TeamStandingsDaily") as mock_model:
             _build_snapshot(date(2026, 6, 15), state, 6, 10, 5)
             call_kwargs = mock_model.call_args[1]
             assert call_kwargs["top_5"] == 0
@@ -438,7 +438,7 @@ class TestBuildSnapshot:
         state.runs_scored = 60
         state.runs_allowed = 20
 
-        with patch("src.cli.calculate_standings.TeamStandingsDaily") as mock_model:
+        with patch("src.services.standings_calculator.TeamStandingsDaily") as mock_model:
             _build_snapshot(date(2026, 6, 15), state, 1, 10, 5)
             call_kwargs = mock_model.call_args[1]
             assert call_kwargs["games_behind"] == 0.0
@@ -453,7 +453,7 @@ class TestBuildDailySnapshots:
         game.home_score = 5
         game.away_score = 3
 
-        with patch("src.cli.calculate_standings.TeamStandingsDaily") as mock_model:
+        with patch("src.services.standings_calculator.TeamStandingsDaily") as mock_model:
             _build_daily_snapshots([game])
             assert mock_model.call_count == 2
 
@@ -472,7 +472,7 @@ class TestBuildDailySnapshots:
         game2.home_score = 2
         game2.away_score = 4
 
-        with patch("src.cli.calculate_standings.TeamStandingsDaily") as mock_model:
+        with patch("src.services.standings_calculator.TeamStandingsDaily") as mock_model:
             _build_daily_snapshots([game1, game2])
             assert mock_model.call_count == 5
 

@@ -60,6 +60,9 @@ def _check_lock_status(lock_name: str) -> bool:
 
 
 def _async_run_daily_update(job_id: str) -> None:
+    # cli-layer-bypass: the API triggers the same pipeline an operator runs from the
+    # command line, and the exit-code contract (partial vs failed) is defined by that
+    # entrypoint. Giving the API its own copy of either would let them disagree.
     from src.cli.pipelines.daily_update.models import EXIT_CODE_PARTIAL
     from src.cli.pipelines.run_daily_update import main as run_daily_update_main
 

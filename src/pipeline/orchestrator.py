@@ -8,7 +8,6 @@ import uuid
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from src.cli.calc.calculate_standings import StandingsCalculator
 from src.constants import KST
 from src.pipeline.auto_healer_service import AutoHealerService
 from src.pipeline.defect_detector import PipelineDefectDetector
@@ -20,6 +19,7 @@ from src.pipeline.dto import (
 from src.rag.indexer.knowledge_indexer import KnowledgeIndexer
 from src.repositories.game_status import refresh_game_status_for_date
 from src.services.quality_hub import QualityHub
+from src.services.standings_calculator import StandingsCalculator
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session

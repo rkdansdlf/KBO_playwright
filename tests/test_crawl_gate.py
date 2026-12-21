@@ -22,7 +22,7 @@ class TestCheckFreshness:
     def test_returns_true_when_no_issues(self):
         session = _make_session()
         gate = CrawlGate(session)
-        with patch("src.cli.freshness_gate.collect_freshness_issues", return_value={}):
+        with patch("src.services.freshness_gate.collect_freshness_issues", return_value={}):
             assert gate.check_freshness("20251001") is True
         assert gate.issues == []
 
@@ -30,7 +30,7 @@ class TestCheckFreshness:
         session = _make_session()
         gate = CrawlGate(session)
         fake_issues = {"G1": ["missing metadata"], "G2": ["no lineup"]}
-        with patch("src.cli.freshness_gate.collect_freshness_issues", return_value=fake_issues):
+        with patch("src.services.freshness_gate.collect_freshness_issues", return_value=fake_issues):
             assert gate.check_freshness("20251001") is False
         assert len(gate.issues) == 2
         assert "[G1] missing metadata" in gate.issues

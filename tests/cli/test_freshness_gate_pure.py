@@ -94,17 +94,17 @@ class TestReviewMomentsHaveNoise:
 
     def test_no_noise(self) -> None:
         text = '{"crucial_moments": [{"description": "home run"}]}'
-        with patch("src.cli.freshness_gate.is_relay_noise_text", return_value=False):
+        with patch("src.services.freshness_gate.is_relay_noise_text", return_value=False):
             assert _review_moments_have_noise(text) is False
 
     def test_has_noise(self) -> None:
         text = '{"crucial_moments": [{"description": "noise text"}]}'
-        with patch("src.cli.freshness_gate.is_relay_noise_text", return_value=True):
+        with patch("src.services.freshness_gate.is_relay_noise_text", return_value=True):
             assert _review_moments_have_noise(text) is True
 
     def test_mixed_moments(self) -> None:
         text = '{"crucial_moments": [{"description": "a"}, {"description": "b"}]}'
-        with patch("src.cli.freshness_gate.is_relay_noise_text", side_effect=[False, True]):
+        with patch("src.services.freshness_gate.is_relay_noise_text", side_effect=[False, True]):
             assert _review_moments_have_noise(text) is True
 
     def test_moments_not_list(self) -> None:
@@ -386,7 +386,7 @@ class TestCheckReviewSummary:
             "missing_review_moments": [],
             "review_moment_noise": [],
         }
-        with patch("src.cli.freshness_gate.is_relay_noise_text", return_value=True):
+        with patch("src.services.freshness_gate.is_relay_noise_text", return_value=True):
             _check_review_summary(session, game, issues)
         assert issues["review_moment_noise"] == ["G1"]
 
@@ -401,7 +401,7 @@ class TestCheckReviewSummary:
             "missing_review_moments": [],
             "review_moment_noise": [],
         }
-        with patch("src.cli.freshness_gate.is_relay_noise_text", return_value=False):
+        with patch("src.services.freshness_gate.is_relay_noise_text", return_value=False):
             _check_review_summary(session, game, issues)
         assert issues["missing_review_wpa"] == []
         assert issues["missing_review_moments"] == []
@@ -438,7 +438,7 @@ class TestCheckFreshnessGame:
         session.query().filter().first.return_value = MagicMock(
             detail_text='{"crucial_moments": [{"description": "play"}]}'
         )
-        with patch("src.cli.freshness_gate.is_relay_noise_text", return_value=False):
+        with patch("src.services.freshness_gate.is_relay_noise_text", return_value=False):
             _check_freshness_game(session, game, issues)
         assert issues["missing_start_time"] == []
         assert issues["missing_scores"] == []

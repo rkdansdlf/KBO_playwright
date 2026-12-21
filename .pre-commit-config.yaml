@@ -58,6 +58,13 @@ repos:
         language_version: python3.14
         files: ^src/(notifications/.*|utils/alerting|services/notification_service)\.py$
         pass_filenames: false
+      - id: cli-layer-boundary
+        name: CLI layer boundary check
+        entry: python scripts/lint_cli_layer_boundary.py
+        language: python
+        language_version: python3.14
+        files: ^src/.*\.py$
+        pass_filenames: false
       - id: forbid-env-files
         name: block .env files
         entry: "bash -c 'echo \"ERROR: .env files must not be committed\" && exit 1'"

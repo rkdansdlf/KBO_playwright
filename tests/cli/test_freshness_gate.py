@@ -132,7 +132,7 @@ class TestEvaluateIssues:
 
     def test_with_issues_returns_list(self):
         mock_session = MagicMock()
-        with patch("src.cli.freshness_gate.collect_freshness_issues") as mock_collect:
+        with patch("src.services.freshness_gate.collect_freshness_issues") as mock_collect:
             mock_collect.return_value = {"past_scheduled_games": ["G1"]}
             result = evaluate_freshness_gate(mock_session)
             assert len(result) > 0

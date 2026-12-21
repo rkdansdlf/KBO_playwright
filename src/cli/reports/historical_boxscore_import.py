@@ -16,6 +16,7 @@ from src.crawlers.legacy_game_detail_crawler import LegacyGameDetailCrawler
 from src.db.engine import SessionLocal
 from src.repositories.game_repository import save_game_detail
 from src.services.player_id_resolver import PlayerIdResolver
+from src.validators.boxscore_payload import validate_boxscore_payload
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -280,28 +281,6 @@ def read_boxscore_manifest_entries(manifest_path: Path) -> list[dict[str, Any]]:
             diagnostic.message,
         )
     return result.entries
-
-
-def validate_boxscore_payload(data: dict[str, Any], *, strict: bool = True) -> tuple[bool, str | None]:
-    """Validate extracted boxscore data structure and completeness."""
-    if not data or "teams" not in data:
-        return False, "missing_teams_metadata"
-
-    hitters = data.get("hitters", {})
-    pitchers = data.get("pitchers", {})
-
-    away_hitters = hitters.get("away", [])
-    home_hitters = hitters.get("home", [])
-    away_pitchers = pitchers.get("away", [])
-    home_pitchers = pitchers.get("home", [])
-
-    if strict:
-        if not away_hitters or not home_hitters:
-            return False, f"incomplete_hitters (away={len(away_hitters)}, home={len(home_hitters)})"
-        if not away_pitchers or not home_pitchers:
-            return False, f"incomplete_pitchers (away={len(away_pitchers)}, home={len(home_pitchers)})"
-
-    return True, None
 
 
 def normalize_json_boxscore_payload(data: dict[str, Any], *, game_id: str, game_date: str) -> dict[str, Any]:

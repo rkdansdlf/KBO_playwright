@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from src.validators.boxscore_payload import validate_boxscore_payload
 from src.validators.data_quality_regression_pack import (
     QualityRegressionReport,
     QualityRegressionResult,
@@ -29,6 +30,7 @@ __all__ = [
     "create_default_stat_validator",
     "reconcile_pbp_with_boxscore",
     "run_regression_pack",
+    "validate_boxscore_payload",
     "validate_game_data",
     "validate_pbp_state_machine",
     "validate_standings_integrity",

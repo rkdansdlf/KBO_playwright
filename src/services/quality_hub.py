@@ -329,7 +329,7 @@ class QualityHub:
             FreshnessSummary.
 
         """
-        from src.cli.reports.freshness_gate import evaluate_freshness_gate
+        from src.services.freshness_gate import evaluate_freshness_gate
 
         issues = evaluate_freshness_gate(self.session, target_date=target_date, days=days)
         return FreshnessSummary(

@@ -87,7 +87,7 @@ class TestCrawlGate:
         session = MagicMock()
         gate = CrawlGate(session, enforce=False)
 
-        with patch("src.cli.freshness_gate.collect_freshness_issues", return_value={}):
+        with patch("src.services.freshness_gate.collect_freshness_issues", return_value={}):
             result = gate.check_freshness("20260624")
 
         assert result is True
@@ -101,7 +101,7 @@ class TestCrawlGate:
             "20260624LGSS0": ["missing_pbp", "missing_detail"],
         }
 
-        with patch("src.cli.freshness_gate.collect_freshness_issues", return_value=issues):
+        with patch("src.services.freshness_gate.collect_freshness_issues", return_value=issues):
             result = gate.check_freshness("20260624")
 
         assert result is False

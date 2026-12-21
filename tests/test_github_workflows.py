@@ -552,6 +552,7 @@ def test_test_suite_runs_lint_and_test_matrix():
     assert "scripts/lint_bare_except.py" in workflow
     assert "scripts/lint_unreachable_code.py" in workflow
     assert "scripts/lint_notification_layering.py" in workflow
+    assert "scripts/lint_cli_layer_boundary.py" in workflow
     assert "pytest --tb=short -v --durations=10" in workflow
     assert "if line_rate < 75:" in workflow
     assert "migration-apply" in workflow

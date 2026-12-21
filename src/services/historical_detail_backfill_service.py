@@ -11,12 +11,12 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 from sqlalchemy import select
 
-from src.cli.reports.historical_boxscore_import import validate_boxscore_payload
 from src.crawlers.legacy_game_detail_crawler import LegacyGameDetailCrawler
 from src.models.game import Game, GameBattingStat, GamePitchingStat
 from src.models.season import KboSeason
 from src.repositories.game_repository import save_game_detail
 from src.services.player_id_resolver import PlayerIdResolver
+from src.validators.boxscore_payload import validate_boxscore_payload
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page, Route
