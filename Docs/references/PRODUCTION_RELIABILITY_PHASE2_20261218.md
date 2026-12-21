@@ -251,6 +251,22 @@ curl -s localhost:8000/status  # build.git_sha
 빠진 source-limited 구간이다. 즉 신선도 게이트의 큰 수는 **역사·구조적 결손**이고,
 최근 시즌의 실제 조치 가능분은 위 표의 42경기다.
 
+### 5.7 Phase 4 진단 (2026-12-22, 읽기 전용)
+
+| 항목 | 실측 | 상태 |
+|---|---|---|
+| ④ 선발투수 백필 PG 호환 | `is_starting = 1`·`date('now')`·None 바인드 3곳 재현 → TDD 수정 `8c94f678` (9 passed). 운영 드라이런 5경기/5+5 | 코드 FIXED · 데이터 적용은 승인 대기 |
+| ② NULL 투수 8행 | 6그룹 전부 미해소: 2011 올스타(EA/WE) 3 · 2012 SK 허준혁 2 · 2022 고우석 1·이승현 2(override가 기존 그룹 id와 충돌) | BLOCKED (근거 부족) |
+| ③ 2001 | 공식 기반 진단 0건. 품질 게이트: 타격 19(transactional>cumulative)+1(missing), 투구 6(missing), 팀 투구 7 | 분류 완료 |
+| ③ 2015 | 타격 19, 투구 8(6 outs 초과·2 missing), 팀 타격/투구 각 1. `20151016NXOB0` 복구 드라이런은 점수 판독 불가로 NULL 유지 | 부분 |
+| 28경기 재검증 | `seed_relay_validation_metrics --season 2026 --dry-run`: 795경기 → verified 786 · unverified 9(정확히 PBP 없는 포스트시즌 9경기) | 승인 시 28경기 해소 가능 |
+| `missing_review_wpa` 687 | `daily_review_batch`는 `src/scheduler`·워크플로에 직접 참조가 없지만 daily update 파이프라인(`stats_steps` Step 5)이 호출한다. `리뷰_WPA` 계열 행은 전체 294건(2012~2026) | "구조적 미연결" 주장 기각 |
+
+가설 검증:
+- "2001 잔여는 팀코드 정규화 누락" → **지지되지 않음**. 불일치 선수 20명 전부 시즌행 1개이고 코드도 이미 KIA/SS/SSG다.
+- 2015는 19명 중 11명이 두 시즌행(MANUAL_RECALC + PROFILE)을 가져 행 선택·중복 문제가 실제로 섞여 있다.
+- 동시 수리 때문에 게이트의 cumulative 값이 현재 저장값과 다르다(예: 70608 266 vs 272) — 수치는 이동 스냅샷이다.
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
