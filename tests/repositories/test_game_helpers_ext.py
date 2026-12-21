@@ -137,6 +137,48 @@ class TestDeriveGameStatus:
         result = _derive_game_status(status_input)
         assert result == "SCHEDULED"
 
+    def test_todays_game_without_detail_is_not_cancelled(self):
+        """Absence of detail on the day of the game is not evidence of cancellation.
+
+        20261027HTSS0 was set to CANCELLED at 18:02 on its game day, before any
+        detail existed. The cancelled status then excluded it from detail
+        collection, so the game could never become collectable again.
+        """
+        today = date.today()
+        status_input = DerivedGameStatusInput(
+            game_date=today,
+            home_score=None,
+            away_score=None,
+            current_status="SCHEDULED",
+            has_metadata=True,
+            has_inning_scores=False,
+            has_lineups=False,
+            has_batting=False,
+            has_pitching=False,
+            today=today,
+        )
+        result = _derive_game_status(status_input)
+        assert result == "SCHEDULED"
+
+    def test_past_game_without_detail_still_cancelled(self):
+        """After the day is over, metadata without detail is the rain-out case."""
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        status_input = DerivedGameStatusInput(
+            game_date=yesterday,
+            home_score=None,
+            away_score=None,
+            current_status="SCHEDULED",
+            has_metadata=True,
+            has_inning_scores=False,
+            has_lineups=False,
+            has_batting=False,
+            has_pitching=False,
+            today=today,
+        )
+        result = _derive_game_status(status_input)
+        assert result == "CANCELLED"
+
     def test_cancelled_no_details(self):
         today = date.today()
         status_input = DerivedGameStatusInput(

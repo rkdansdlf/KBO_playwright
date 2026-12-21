@@ -869,6 +869,14 @@ def _derive_in_progress_status(status_input: DerivedGameStatusInput) -> str:
     if status_input.game_date == status_input.today and has_any_detail:
         return GAME_STATUS_LIVE
     if status_input.has_metadata and not has_any_detail:
+        # On the day of the game there is no detail yet either, so this
+        # heuristic would cancel the game before it is played -- and a
+        # CANCELLED row is then excluded from detail collection, making the
+        # cancellation permanent (20261027HTSS0 was cancelled at 18:02 on
+        # its game day). Only a finished day can tell a rain-out from a game
+        # whose detail has not arrived.
+        if status_input.game_date is not None and status_input.game_date >= status_input.today:
+            return status_input.current_status or GAME_STATUS_SCHEDULED
         return GAME_STATUS_CANCELLED
     return GAME_STATUS_UNRESOLVED
 
