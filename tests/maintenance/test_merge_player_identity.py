@@ -98,6 +98,36 @@ def _merge_db(tmp_path: Path, extra_sql: tuple[str, ...] = ()) -> str:
                 "movement_date TEXT, team_code TEXT, player_name TEXT, section TEXT)"
             )
         )
+        conn.execute(text("CREATE TABLE game_events (id INTEGER PRIMARY KEY, pitcher_id INTEGER)"))
+        conn.execute(
+            text(
+                "CREATE TABLE matchup_batter_stadium_split (id INTEGER PRIMARY KEY, player_id INTEGER, "
+                "season_year INTEGER, league_type_code INTEGER, team_code TEXT, stadium_name TEXT)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE matchup_batter_team_split (id INTEGER PRIMARY KEY, player_id INTEGER, "
+                "season_year INTEGER, league_type_code INTEGER, team_code TEXT, opponent_team_code TEXT)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE matchup_batter_vs_starter (id INTEGER PRIMARY KEY, player_id INTEGER, "
+                "season_year INTEGER, league_type_code INTEGER, pitcher_name TEXT)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE player_season_baserunning (id INTEGER PRIMARY KEY, player_id INTEGER, team_id TEXT, year INTEGER)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE player_season_fielding (id INTEGER PRIMARY KEY, player_id INTEGER, "
+                "team_id TEXT, year INTEGER, position_id TEXT)"
+            )
+        )
 
         conn.execute(
             text(
@@ -116,6 +146,12 @@ def _merge_db(tmp_path: Path, extra_sql: tuple[str, ...] = ()) -> str:
         conn.execute(text("INSERT INTO game_play_by_play VALUES (1, 1784, '20240101LTHH0')"))
         conn.execute(text("INSERT INTO game_summary VALUES (1, 1784, '20240101LTHH0', '실책', 'x')"))
         conn.execute(text("INSERT INTO player_movements VALUES (1, 1784, '2024-01-01', 'LT', '박세웅', 'FA')"))
+        conn.execute(text("INSERT INTO game_events VALUES (1, 1784)"))
+        conn.execute(text("INSERT INTO matchup_batter_stadium_split VALUES (1, 1784, 2024, 0, 'LT', '사직')"))
+        conn.execute(text("INSERT INTO matchup_batter_team_split VALUES (1, 1784, 2024, 0, 'LT', 'DB')"))
+        conn.execute(text("INSERT INTO matchup_batter_vs_starter VALUES (1, 1784, 2024, 0, '선발')"))
+        conn.execute(text("INSERT INTO player_season_baserunning VALUES (1, 1784, 'LT', 2024)"))
+        conn.execute(text("INSERT INTO player_season_fielding VALUES (1, 1784, 'LT', 2024, 'P')"))
         # Non-colliding row (2024) and colliding rows (2025) on the unique key.
         conn.execute(
             text(
@@ -227,6 +263,16 @@ def test_apply_merges_identity_and_preserves_values(tmp_path: Path, monkeypatch:
     assert _count(url, "SELECT count(*) FROM game_summary WHERE player_id=64021") == 1
     assert _count(url, "SELECT count(*) FROM player_movements WHERE player_basic_id=1784") == 0
     assert _count(url, "SELECT count(*) FROM player_movements WHERE player_basic_id=64021") == 1
+    for table, column in (
+        ("game_events", "pitcher_id"),
+        ("matchup_batter_stadium_split", "player_id"),
+        ("matchup_batter_team_split", "player_id"),
+        ("matchup_batter_vs_starter", "player_id"),
+        ("player_season_baserunning", "player_id"),
+        ("player_season_fielding", "player_id"),
+    ):
+        assert _count(url, f"SELECT count(*) FROM {table} WHERE {column}=1784") == 0
+        assert _count(url, f"SELECT count(*) FROM {table} WHERE {column}=64021") == 1
 
     # Game collision: modern row kept, missing decision preserved, legacy row deleted.
     assert _count(url, "SELECT count(*) FROM player_game_pitching WHERE player_id=1784") == 0

@@ -90,6 +90,21 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
     TableSpec("game_play_by_play", "player_id", (), unique=False),
     TableSpec("game_summary", "player_id", ("game_id", "summary_type")),
     TableSpec("player_movements", "player_basic_id", ("movement_date", "team_code", "player_name", "section")),
+    # Remaining RESTRICT references measured on the 900504 -> 76430 pair.
+    TableSpec("game_events", "pitcher_id", (), unique=False),
+    TableSpec(
+        "matchup_batter_stadium_split",
+        "player_id",
+        ("season_year", "league_type_code", "team_code", "stadium_name"),
+    ),
+    TableSpec(
+        "matchup_batter_team_split",
+        "player_id",
+        ("season_year", "league_type_code", "team_code", "opponent_team_code"),
+    ),
+    TableSpec("matchup_batter_vs_starter", "player_id", ("season_year", "league_type_code", "pitcher_name")),
+    TableSpec("player_season_baserunning", "player_id", ("team_id", "year")),
+    TableSpec("player_season_fielding", "player_id", ("team_id", "year", "position_id")),
     TableSpec("players", "player_basic_id", ()),
 )
 
