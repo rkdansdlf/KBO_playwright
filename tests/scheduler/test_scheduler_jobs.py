@@ -47,7 +47,7 @@ def test_standings_job_uses_current_calculator_api(monkeypatch):
     monkeypatch.setattr(maintenance, "_scheduler_job_lock", MagicMock(return_value=lock_context))
     monkeypatch.setattr(maintenance, "get_db_session", MagicMock(return_value=session_context))
 
-    with patch("src.cli.calc.calculate_standings.StandingsCalculator") as calculator_cls:
+    with patch("src.services.standings_calculator.StandingsCalculator") as calculator_cls:
         maintenance.compute_standings_job()
 
     calculator_cls.assert_called_once_with(session)

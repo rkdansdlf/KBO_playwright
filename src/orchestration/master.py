@@ -116,8 +116,8 @@ def _run_processing(ctx: dict[str, Any]) -> StageExecutionResult:
             artifacts={"skipped_reason": "already_refreshed_by_ingestion"},
         )
     try:
-        from src.cli.calc.calculate_standings import StandingsCalculator
         from src.db.engine import get_db_session
+        from src.services.standings_calculator import StandingsCalculator
 
         with get_db_session() as session:
             calc = StandingsCalculator(session)

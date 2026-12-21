@@ -159,7 +159,7 @@ def test_crawl_uses_in_memory_aggregation_when_site_collection_fails(
     monkeypatch.setattr(module, "SessionLocal", session_local)
     monkeypatch.setattr(module, "TeamStatAggregator", MagicMock(return_value=aggregator))
     monkeypatch.setattr(module, "get_team_mapping_for_year", MagicMock(return_value={"LG Twins": "LG"}))
-    monkeypatch.setattr("src.cli.calculate_standings.StandingsCalculator", standings_calculator)
+    monkeypatch.setattr("src.services.standings_calculator.StandingsCalculator", standings_calculator)
 
     result = crawler.crawl(2026, persist=False)
 
@@ -193,7 +193,7 @@ def test_robots_blocking_still_aggregates_instead_of_freezing_the_season(
     monkeypatch.setattr(module, "SessionLocal", session_local)
     monkeypatch.setattr(module, "TeamStatAggregator", MagicMock(return_value=aggregator))
     monkeypatch.setattr(module, "get_team_mapping_for_year", MagicMock(return_value={"LG Twins": "LG"}))
-    monkeypatch.setattr("src.cli.calculate_standings.StandingsCalculator", MagicMock())
+    monkeypatch.setattr("src.services.standings_calculator.StandingsCalculator", MagicMock())
     crawler._collect_from_site = MagicMock(return_value=[])
     # ``crawl`` clears the reason before collecting, so the blocked state has to
     # be produced by the collection itself rather than pre-set on the instance.

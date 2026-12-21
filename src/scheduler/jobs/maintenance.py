@@ -184,7 +184,7 @@ def compute_standings_job() -> None:
     with _scheduler_job_lock(MAINTENANCE_LOCK):
         logger.info("=== Starting Standings Computation ===")
         try:
-            from src.cli.calc.calculate_standings import StandingsCalculator
+            from src.services.standings_calculator import StandingsCalculator
 
             current_year = datetime.now(KST).year
             with get_db_session() as session:

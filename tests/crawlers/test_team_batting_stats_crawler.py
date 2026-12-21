@@ -387,7 +387,7 @@ class TestTeamBattingStatsCrawlerOrchestration:
         monkeypatch.setattr(batting_module, "get_team_mapping_for_year", lambda _season: {"LG Twins": "LG"})
         monkeypatch.setattr(batting_module, "SessionLocal", session_factory)
         monkeypatch.setattr(batting_module, "TeamStatAggregator", MagicMock(return_value=aggregator))
-        monkeypatch.setattr("src.cli.calculate_standings.StandingsCalculator", standings)
+        monkeypatch.setattr("src.services.standings_calculator.StandingsCalculator", standings)
 
         assert crawler.crawl(2026, persist=False) == [{"team_id": "LG", "team_name": "LG Twins"}]
         aggregator.aggregate_batting.assert_called_once()
