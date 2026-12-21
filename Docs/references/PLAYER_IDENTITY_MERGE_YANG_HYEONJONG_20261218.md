@@ -155,3 +155,13 @@ KBO_ALLOW_PLAYER_MERGE=1 ./venv/bin/python -m scripts.maintenance.merge_player_i
 - **2020 RAG 청크**: `77637_2020_KIA_REGULAR` 1건 재인덱싱(백업: `data/repair_backups/player_77637_2020_rag_reindex_20261221T142822Z.json`). 결과 `ACTIVE`·`vector_dims=1536`·`vector_norm=10.25`·`content_tsv` 753자, 스모크 질의 `양현종 2020 성적`에서 **1위**. `rag_chunk_terms`는 Oracle 전용 경로(`_term_index_enabled`가 oracle dialect에서만 참)라 PostgreSQL에서 0행이 정상이며, PG sparse는 `content_tsv`/GIN이 담당합니다.
 - **벤치마크 골든**: `rag_golden_benchmark_dataset.json`의 3632 참조 7곳(5개 엔트리: `kbobench_factoid_006`·`comp_034`·`comp_040`·`slang_126`, `player_id` 필드 포함)을 77637로 교체했습니다. 교체 대상 청크 3종(`77637_2026_KIA_REGULAR`·`77637_2024_KIA_REGULAR`·`player_basic:77637`)은 모두 ACTIVE·임베딩 보유를 확인했습니다.
 - **plan-first 전환**: `merge_player_identity._execute`가 전 테이블 계획을 먼저 세운 뒤 적용하도록 `_TablePlan`으로 분리했습니다. dry-run과 apply의 `modern_updates`가 동일함을 고정하는 회귀 테스트를 추가했습니다(도구 테스트 30건, `tests/maintenance` 77 passed).
+
+## 신원 잔여 감사 (2026-12-22)
+
+- **진단 도구**: `scripts/investigations/audit_yang_hyeonjong_77637_55370.py` (읽기 전용, PostgreSQL에서 `SET TRANSACTION READ ONLY`). 출력: `data/repair_backups/audit_77637_55370.json`.
+- **77637 타격 / RAG**: `player_season_batting`에 `77637_2026_KH_REGULAR` 행은 없고(12-21 삭제 완료) 청크 `1304115`도 `DELETED`입니다. 77637의 타격 행은 2007 KIA(`id=2741`) 1건뿐이며, 55370의 타격 5행·게임 타격 36경기는 전부 KH 소속으로 2006년생 3루수 본인 데이터입니다. → **종결**.
+- **55370 투구 / RAG**: `player_season_pitching` 0행, `game_pitching_stats` 0행, 청크 `1304339` `DELETED`. → **종결**.
+- **`player_identities` 3633 누락 보완**: `players.id=3633`(77637, KIA 투수)에 primary 신원 행이 없어 `id=3798`(`name_kor='양현종'`, `is_primary=TRUE`, notes에 77637·1988-03-01 명시)을 추가했습니다. `players.id=850`(55370)의 기존 행 `id=1239`는 그대로 둡니다(동명이인 각자 primary). 롤백: `DELETE FROM player_identities WHERE id = 3798;`.
+- **새 발견 (후속)**: 2007 KIA 타격 `id=2741`에 ACTIVE 청크가 둘입니다 — `1114030`(구규약 `id=2741`, 163자, `indexed_at` NULL)과 `1624290`(현행 `77637_2007_KIA_REGULAR`, 483자). `content_hash`가 달라 단순 중복이 아니므로 임의 폐기하지 않고 `RAG_IDENTITY_PHASE_B_PLAN.md`의 재키 작업으로 넘깁니다.
+- **전수 진단 (같은 날, 읽기 전용)**: `players` 7,718행 중 **4,240행(55%)에 신원 행이 없습니다**(ACTIVE 2,038/4,969, RETIRED 2,202/2,749). 기존 신원 3,797행 중 3,796행이 primary라 "일부만 primary" 문제가 아니라 "신원 자체가 없음"입니다. 같은 이름인데 일부만 신원이 있는 **동명이인 혼재 그룹은 1,241개 이름 / 3,419행**으로, 양현종은 그중 하나입니다. `(name, birth_date)` 중복 `players` 행은 8그룹/16행뿐이라 대량 중복이 주원인은 아니며, birth_date가 NULL인 레거시 행이 동일인 판정을 어렵게 합니다. 결과: `data/repair_backups/identity_gap_diagnostics.json`.
+- **백필은 별도 계획**: 4,240행 일괄 INSERT는 동일인 판정 규칙(이름+생년+팀 이력, NULL 생년 처리) 없이 하면 동명이인을 잘못 묶습니다. `player_identities`에 `(player_id, is_primary)` 불변식도 아직 없습니다.
