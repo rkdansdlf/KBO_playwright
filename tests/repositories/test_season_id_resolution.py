@@ -15,7 +15,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.models.game import Game
 from src.models.season import KboSeason
-from src.repositories.game_helpers import _resolve_game_season_id, _resolve_schedule_season_id
+from src.repositories.game_season_resolution import (
+    _resolve_game_season_id,
+    _resolve_schedule_season_id,
+)
 
 
 @pytest.fixture

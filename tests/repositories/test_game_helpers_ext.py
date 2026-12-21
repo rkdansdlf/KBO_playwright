@@ -45,21 +45,25 @@ from src.repositories.game_helpers import (
     _new_strict_player_resolver,
     _normalize_record_for_compare,
     _prepare_player_rows,
-    _query_db_season_by_date_range,
     _records_match_existing,
     _records_match_existing_objects,
     _replace_records,
     _replace_records_for_side,
-    _resolve_game_date_obj,
-    _resolve_schedule_season_id,
-    _resolve_season_id_fallback,
-    _resolve_winner,
     _safe_time,
     _stat_float,
     _stat_int,
     _upsert_game_summary_entry,
     _upsert_metadata,
     _values_equal,
+)
+from src.repositories.game_helper_normalization import (
+    _resolve_winner,
+)
+from src.repositories.game_season_resolution import (
+    _query_db_season_by_date_range,
+    _resolve_game_date_obj,
+    _resolve_schedule_season_id,
+    _resolve_season_id_fallback,
 )
 
 

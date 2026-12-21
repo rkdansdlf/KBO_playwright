@@ -25,6 +25,9 @@ from src.repositories.crawl_evidence_repository import (
     build_game_detail_db_projection,
     record_crawl_evidence,
 )
+from src.repositories.game_helper_normalization import (
+    _resolve_winner,
+)
 from src.repositories.game_helpers import (
     GameSummaryEntry,
     RecordKey,
@@ -50,12 +53,13 @@ from src.repositories.game_helpers import (
     _record_game_id_alias,
     _replace_records,
     _replace_records_for_side,
-    _resolve_game_season_id,
-    _resolve_schedule_season_id,
-    _resolve_winner,
     _upsert_game_summary_entry,
     _upsert_metadata,
     _validate_inning_score_consistency,
+)
+from src.repositories.game_season_resolution import (
+    _resolve_game_season_id,
+    _resolve_schedule_season_id,
 )
 from src.services.game_write_contract import GameWriteContract, GameWriteSource
 from src.utils.date_helpers import parse_date_str

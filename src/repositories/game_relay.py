@@ -23,6 +23,9 @@ from src.models.game import (
     GameValidationMetrics,
 )
 from src.repositories.crawl_evidence_repository import build_relay_db_projection, record_crawl_evidence
+from src.repositories.game_helper_normalization import (
+    _resolve_winner,
+)
 from src.repositories.game_helpers import (
     GAME_STATUS_UNRESOLVED,
     RecordReplaceContext,
@@ -37,9 +40,10 @@ from src.repositories.game_helpers import (
     _infer_team_code_from_children,
     _record_game_id_alias,
     _replace_orm_records,
-    _resolve_game_season_id,
     _resolve_terminal_status,
-    _resolve_winner,
+)
+from src.repositories.game_season_resolution import (
+    _resolve_game_season_id,
 )
 from src.services.game_write_contract import GameWriteContract, GameWriteSource
 from src.sources.relay.base import event_has_minimum_state, event_to_pbp_row, normalize_pbp_row

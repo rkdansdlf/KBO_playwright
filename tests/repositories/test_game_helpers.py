@@ -25,7 +25,6 @@ from src.models.season import KboSeason
 from src.repositories.game_helpers import (
     GAME_STATUS_CANCELLED,
     GAME_STATUS_COMPLETED,
-    GAME_STATUS_DRAW,
     GAME_STATUS_LIVE,
     GAME_STATUS_POSTPONED,
     GAME_STATUS_SCHEDULED,
@@ -61,18 +60,25 @@ from src.repositories.game_helpers import (
     _records_match_existing_objects,
     _replace_records,
     _replace_records_for_side,
-    _resolve_game_date_obj,
-    _resolve_game_season_id,
-    _resolve_league_type_code,
-    _resolve_schedule_season_id,
     _resolve_terminal_status,
-    _resolve_winner,
     _safe_time,
     _stat_float,
     _stat_int,
     _upsert_game_summary_entry,
     _upsert_metadata,
     _values_equal,
+)
+from src.repositories.game_helper_normalization import (
+    _resolve_winner,
+)
+from src.repositories.game_season_resolution import (
+    _resolve_game_date_obj,
+    _resolve_game_season_id,
+    _resolve_league_type_code,
+    _resolve_schedule_season_id,
+)
+from src.utils.game_status import (
+    GAME_STATUS_DRAW,
 )
 
 
@@ -854,7 +860,7 @@ class TestResolveGameSeasonId:
 
     def test_resolve_fallback_no_create_returns_none(self, session):
         # kbo_seasons may hold 2025 regular as 259; inventing 202500 would orphan the game.
-        from src.repositories.game_helpers import _resolve_season_id_fallback
+        from src.repositories.game_season_resolution import _resolve_season_id_fallback
 
         result = _resolve_season_id_fallback(
             session,

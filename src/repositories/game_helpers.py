@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
@@ -14,13 +14,12 @@ from src.utils.date_helpers import parse_date_str
 
 logger = logging.getLogger(__name__)
 
-import contextlib
 import re
 
 from sqlalchemy import delete, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.constants import DATE_STR_LEN, GAME_ID_FULL_LEN, GAME_ID_MIN_LEN
+from src.constants import GAME_ID_FULL_LEN, GAME_ID_MIN_LEN
 from src.models.game import (
     Game,
     GameBattingStat,
@@ -32,13 +31,25 @@ from src.models.game import (
     GameSummary,
 )
 from src.models.player import PlayerBasic
-from src.repositories.season_repository import get_or_create_season
+from src.repositories.game_helper_normalization import (
+    _normalize_player_id,
+    _normalize_record_for_compare,
+    _outs_to_decimal,
+    _records_match_existing,
+    _records_match_existing_objects,
+    _resolve_terminal_status,
+    _safe_time,
+    _stat_float,
+    _stat_int,
+)
+from src.repositories.game_season_resolution import (
+    _coerce_int,
+)
 from src.services.game_write_contract import GameWriteContract, GameWriteSource
 from src.services.player_id_resolver import PlayerIdResolver
 from src.utils.game_status import (
     GAME_STATUS_CANCELLED,
     GAME_STATUS_COMPLETED,
-    GAME_STATUS_DRAW,
     GAME_STATUS_LIVE,
     GAME_STATUS_POSTPONED,
     GAME_STATUS_SCHEDULED,
@@ -46,14 +57,6 @@ from src.utils.game_status import (
     LIVE_GAME_STATUSES,
 )
 from src.utils.player_positions import get_primary_position
-from src.utils.season_classification import (
-    ALLSTAR,
-    SEASON_TYPE_TO_LEAGUE_CODE,
-    SEASON_TYPE_TO_LEAGUE_NAME,
-    normalize_season_type,
-    ongoing_postseason_stage,
-    season_payload_type,
-)
 from src.utils.team_codes import (
     build_kbo_game_id,
     normalize_kbo_game_id,
@@ -61,7 +64,6 @@ from src.utils.team_codes import (
     team_code_from_game_id_segment,
 )
 from src.utils.team_history import FRANCHISE_CANONICAL_CODE, find_team_history_entry
-from src.utils.type_helpers import safe_float_or_none, safe_int_or_none
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -69,7 +71,6 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.sql.elements import ColumnElement
 
-MIN_TIME_COMPONENTS = 2
 MIN_PLAYER_NAME_LENGTH = 2
 MAX_PLAYER_NAME_LENGTH = 5
 
@@ -154,321 +155,6 @@ class GameSummaryEntry:
     detail_text: str
     player_name: str | None = None
     player_id: int | None = None
-
-
-def _coerce_int(value: object) -> int | None:
-    if value in (None, ""):
-        return None
-    try:
-        return int(value)
-    except TypeError, ValueError:
-        return None
-
-
-def _resolve_league_type_code(season_type: object) -> int:
-    as_int = _coerce_int(season_type)
-    if as_int is not None:
-        return as_int
-    key = normalize_season_type(season_type)
-    return SEASON_TYPE_TO_LEAGUE_CODE.get(key or "regular", 0)
-
-
-def _resolve_game_date_obj(raw_date: object) -> date | None:
-    if isinstance(raw_date, date):
-        return raw_date
-    if isinstance(raw_date, datetime):
-        return raw_date.date()
-    if isinstance(raw_date, str):
-        val_clean = raw_date.replace("-", "").replace("/", "").strip()
-        if len(val_clean) == DATE_STR_LEN and val_clean.isdigit():
-            with contextlib.suppress(ValueError):
-                return date(int(val_clean[:4]), int(val_clean[4:6]), int(val_clean[6:]))
-    return None
-
-
-def _query_db_season_by_date_range(session: Session, season_year: int, game_date: date) -> int | None:
-    try:
-        return _coerce_int(
-            session.execute(
-                text(
-                    """
-                    SELECT MIN(season_id)
-
-                    FROM kbo_seasons
-                    WHERE season_year = :season_year
-                      AND start_date IS NOT NULL
-                      AND end_date IS NOT NULL
-                      AND :game_date BETWEEN start_date AND end_date
-                    """,
-                ),
-                {"season_year": season_year, "game_date": game_date},
-            ).scalar(),
-        )
-    except SQLAlchemyError:
-        logger.warning("Failed to query season_id from database")
-        return None
-
-
-def _query_db_season_by_code(session: Session, season_year: int, league_type_code: int) -> int | None:
-    try:
-        return _coerce_int(
-            session.execute(
-                text(
-                    """
-                    SELECT MIN(season_id)
-
-                    FROM kbo_seasons
-                    WHERE season_year = :season_year
-                      AND league_type_code = :league_type_code
-                    """,
-                ),
-                {"season_year": season_year, "league_type_code": league_type_code},
-            ).scalar(),
-        )
-    except SQLAlchemyError:
-        logger.warning("Failed to query season_id from kbo_seasons")
-        return None
-
-
-def _query_db_postseason_by_date_range(session: Session, season_year: int, game_date: date) -> int | None:
-    """Return the postseason ``kbo_seasons`` row whose configured span holds a date."""
-    try:
-        return _coerce_int(
-            session.execute(
-                text(
-                    """
-                    SELECT MIN(season_id)
-
-                    FROM kbo_seasons
-                    WHERE season_year = :season_year
-                      AND league_type_code BETWEEN 2 AND 5
-                      AND start_date IS NOT NULL
-                      AND end_date IS NOT NULL
-                      AND :game_date BETWEEN start_date AND end_date
-                    """,
-                ),
-                {"season_year": season_year, "game_date": game_date},
-            ).scalar(),
-        )
-    except SQLAlchemyError:
-        logger.warning("Failed to query postseason season_id from database")
-        return None
-
-
-def _query_db_season_by_name(session: Session, season_year: int, league_type_name: str) -> int | None:
-    try:
-        return _coerce_int(
-            session.execute(
-                text(
-                    """
-                    SELECT MIN(season_id)
-
-                    FROM kbo_seasons
-                    WHERE season_year = :season_year
-                      AND league_type_name = :league_type_name
-                    """,
-                ),
-                {"season_year": season_year, "league_type_name": league_type_name},
-            ).scalar(),
-        )
-    except SQLAlchemyError:
-        logger.warning("Failed to query season_id by league_type_name")
-        return None
-
-
-def _resolve_unknown_postseason_stage(
-    session: Session,
-    game_data: dict[str, Any],
-    game_date_obj: date | None,
-    existing_season_id: int | None,
-) -> int | None:
-    """Resolve a "postseason" game whose stage neither source nor calendar names.
-
-    Trust a configured postseason span in ``kbo_seasons``, then whatever the row
-    already had. A game with no ``season_id`` yet (a new row) takes the stage
-    still in progress on its date (:func:`ongoing_postseason_stage`: a series
-    only slips later, so a game between two windows belongs to the series that
-    already began). When even that is unknown, None is returned and the caller
-    must not create the row with ``season_id`` NULL.
-    """
-    if game_date_obj is not None:
-        mapped = _query_db_postseason_by_date_range(session, game_date_obj.year, game_date_obj)
-        if mapped is not None:
-            return mapped
-    if existing_season_id is not None:
-        logger.warning(
-            "Postseason stage unknown for %s on %s; keeping season_id=%s",
-            game_data.get("game_id"),
-            game_date_obj,
-            existing_season_id,
-        )
-        return existing_season_id
-    stage = ongoing_postseason_stage(game_date_obj) if game_date_obj is not None else None
-    if stage is not None and game_date_obj is not None:
-        logger.warning(
-            "Postseason stage unknown for %s on %s; using the stage in progress (%s)",
-            game_data.get("game_id"),
-            game_date_obj,
-            stage,
-        )
-        return _season_id_for_type(session, game_date_obj.year, SEASON_TYPE_TO_LEAGUE_CODE[stage], None)
-    logger.warning(
-        "Postseason stage unknown for %s on %s and no season_id stored; not resolvable",
-        game_data.get("game_id"),
-        game_date_obj,
-    )
-    return None
-
-
-def _resolve_schedule_season_id(
-    session: Session,
-    game_data: dict[str, Any],
-    existing_season_id: int | None,
-) -> int | None:
-    """Resolve the ``kbo_seasons`` row a game belongs to.
-
-    The season *type* is decided first (source signal, then the season
-    calendar, see :mod:`src.utils.season_classification`), and only then mapped
-    to a row by ``(season_year, league_type_code)``. The ``kbo_seasons`` date
-    spans are not used to pick the type: overlapping or stale spans there are
-    what labelled exhibition games as regular and regular games as KS.
-    """
-    explicit = _coerce_int(game_data.get("season_id"))
-    if explicit is not None:
-        return explicit
-
-    season_year = _coerce_int(game_data.get("season_year"))
-    game_date_obj = _resolve_game_date_obj(game_data.get("game_date"))
-    if game_date_obj is not None:
-        season_year = game_date_obj.year
-    if season_year is None:
-        return existing_season_id
-
-    season_type = season_payload_type({**game_data, "game_date": game_date_obj})
-    if season_type == ALLSTAR:
-        mapped = _query_db_season_by_name(session, season_year, SEASON_TYPE_TO_LEAGUE_NAME[ALLSTAR])
-        if mapped is not None:
-            return mapped
-        season_type = "regular"
-    if season_type is None:
-        return _resolve_unknown_postseason_stage(session, game_data, game_date_obj, existing_season_id)
-
-    return _season_id_for_type(session, season_year, SEASON_TYPE_TO_LEAGUE_CODE[season_type], existing_season_id)
-
-
-def _season_id_for_type(
-    session: Session,
-    season_year: int,
-    league_type_code: int,
-    existing_season_id: int | None,
-) -> int:
-    """Map a decided (year, type) to its kbo_seasons row, creating it when absent."""
-    mapped = _query_db_season_by_code(session, season_year, league_type_code)
-    if mapped is not None:
-        return mapped
-    if existing_season_id is not None and _query_db_league_code_of(session, existing_season_id) is None:
-        # The current id is not a kbo_seasons row we know (an official id the
-        # table does not carry): nothing proves it wrong, so keep it rather than
-        # minting a parallel row.
-        return existing_season_id
-    return _ensure_season_exists(session, season_year, league_type_code)
-
-
-def _query_db_league_code_of(session: Session, season_id: int) -> int | None:
-    try:
-        return _coerce_int(
-            session.execute(
-                text("SELECT league_type_code FROM kbo_seasons WHERE season_id = :season_id"),
-                {"season_id": season_id},
-            ).scalar(),
-        )
-    except SQLAlchemyError:
-        logger.warning("Failed to query league_type_code for season_id")
-        return None
-
-
-def _resolve_season_id_fallback(
-    session: Session,
-    game_data: dict[str, Any],
-    existing_season_id: int | None,
-    season_year: int | None,
-    *,
-    create_missing: bool = True,
-) -> int | None:
-    if season_year is None:
-        return existing_season_id
-    league_type_code = _resolve_league_type_code(game_data.get("season_type"))
-    mapped = _query_db_season_by_code(session, season_year, league_type_code)
-    if mapped is not None:
-        return mapped
-    if existing_season_id is not None:
-        return existing_season_id
-    if create_missing:
-        return _ensure_season_exists(session, season_year, league_type_code)
-    # Do not invent ``year * 100 + code``: after the 2026-12-17 dedupe the row for
-    # a season keeps whatever id it has (2025 regular is 259), so the
-    # conventional id is usually not a row at all and would orphan the game.
-    logger.warning(
-        "No kbo_seasons match for year=%s type=%s; not creating it (create_missing=False)",
-        season_year,
-        league_type_code,
-    )
-    return None
-
-
-def _ensure_season_exists(
-    session: Session,
-    season_year: int,
-    league_type_code: int,
-) -> int:
-    """Auto-create a kbo_seasons row if missing; return its season_id.
-
-    The row is resolved by ``(season_year, league_type_code)``, never by the id
-    convention: an existing row keeps whatever ``season_id`` it already carries.
-
-    Args:
-        session: Session.
-        season_year: Season Year.
-        league_type_code: League Type Code.
-
-    Returns:
-        The existing or newly created season id.
-
-    """
-    return get_or_create_season(session, season_year, league_type_code)
-
-
-def _resolve_game_season_id(
-    session: Session,
-    game_data: dict[str, Any],
-    game_date: date,
-    existing_season_id: int | None,
-) -> int | None:
-    """Resolve season_id for non-schedule write paths that only know game_date.
-
-    Args:
-        session: Session.
-        game_data: Game Data.
-        game_date: Game Date.
-        existing_season_id: Existing Season ID.
-        session: Session.
-        game_data: Game Data.
-        game_date: Game Date.
-        existing_season_id: Existing Season ID.
-
-    """
-    if existing_season_id is not None:
-        return existing_season_id
-    season_data = {
-        "game_id": game_data.get("game_id"),
-        "season_id": game_data.get("season_id"),
-        "season_year": game_data.get("season_year") or game_date.year,
-        "game_date": game_date,
-        # No season_type means "not stated", so the calendar decides.
-        "season_type": game_data.get("season_type"),
-        "season_type_confirmed": game_data.get("season_type_confirmed"),
-    }
-    return _resolve_schedule_season_id(session, season_data, existing_season_id)
 
 
 def _canonicalize_game_id(game_id: object) -> tuple[str | None, str | None]:
@@ -1255,127 +941,6 @@ def _delete_records(session: Session, model: type[Any], *criteria: ColumnElement
     if bind is not None and bind.dialect.name == "oracle":
         statement = statement.prefix_with("/*+ NO_PARALLEL */")
     session.execute(statement.execution_options(synchronize_session="fetch"))
-
-
-def _dict_sort_key(record: dict[str, Any]) -> tuple[tuple[str, str], ...]:
-    return tuple(sorted((k, str(v)) for k, v in record.items()))
-
-
-def _records_match_existing(existing_rows: list[Any], model: type[Any], mappings: list[dict[str, Any]]) -> bool:
-    if len(existing_rows) != len(mappings):
-        return False
-
-    comparable_columns = [
-        column.name for column in model.__table__.columns if column.name not in {"id", "created_at", "updated_at"}
-    ]
-    existing = [
-        _normalize_record_for_compare({name: getattr(row, name) for name in comparable_columns})
-        for row in existing_rows
-    ]
-    incoming = [
-        _normalize_record_for_compare({name: mapping.get(name) for name in comparable_columns}) for mapping in mappings
-    ]
-    return sorted(existing, key=_dict_sort_key) == sorted(incoming, key=_dict_sort_key)
-
-
-def _records_match_existing_objects(existing_rows: list[Any], model: type[Any], records: list[Any]) -> bool:
-    if len(existing_rows) != len(records):
-        return False
-
-    comparable_columns = [
-        column.name for column in model.__table__.columns if column.name not in {"id", "created_at", "updated_at"}
-    ]
-    existing = [
-        _normalize_record_for_compare({name: getattr(row, name) for name in comparable_columns})
-        for row in existing_rows
-    ]
-    incoming = [
-        _normalize_record_for_compare({name: getattr(row, name) for name in comparable_columns}) for row in records
-    ]
-    return sorted(existing, key=_dict_sort_key) == sorted(incoming, key=_dict_sort_key)
-
-
-def _normalize_record_for_compare(record: dict[str, Any]) -> dict[str, Any]:
-    normalized: dict[str, Any] = {}
-    for key, value in record.items():
-        if isinstance(value, Decimal):
-            normalized[key] = str(value.normalize())
-        elif isinstance(value, (datetime, date)):
-            normalized[key] = value.isoformat()
-        else:
-            normalized[key] = value
-    return normalized
-
-
-def _stat_int(stats: dict[str, Any], key: str) -> int:
-    val = safe_int_or_none(stats.get(key))
-    return val if val is not None else 0
-
-
-def _stat_float(stats: dict[str, Any], key: str) -> float | None:
-    return safe_float_or_none(stats.get(key))
-
-
-def _normalize_player_id(value: object) -> int | None:
-    if value in (None, "", "null"):
-        return None
-    try:
-        return int(value)
-    except TypeError, ValueError:
-        return None
-
-
-def _outs_to_decimal(outs: object) -> Decimal | None:
-    if outs in (None, "", 0):
-        return Decimal(0) if outs == 0 else None
-    try:
-        whole, remainder = divmod(int(outs), 3)
-        return Decimal(whole) + (Decimal(remainder) / Decimal(3))
-    except TypeError, ValueError, ZeroDivisionError:
-        return None
-
-
-def _safe_time(value: object) -> time | None:
-    if not value:
-        return None
-    if isinstance(value, datetime):
-        return value.time()
-    try:
-        parts = str(value).split(":")
-        if len(parts) >= MIN_TIME_COMPONENTS:
-            return datetime.strptime(":".join(parts[:MIN_TIME_COMPONENTS]), "%H:%M").replace(tzinfo=KST).time()
-    except ValueError:
-        logger.info("Failed to parse start_time value")
-        return None
-    return None
-
-
-def _resolve_winner(home: dict[str, Any], away: dict[str, Any]) -> tuple[str | None, int | None]:
-    """Determine winning team code and score based on box score.
-
-    Args:
-        home: Home.
-        away: Away.
-        home: Home.
-        away: Away.
-
-    """
-    home_score = home.get("score")
-
-    away_score = away.get("score")
-    if home_score is None or away_score is None:
-        return None, None
-    if home_score > away_score:
-        return home.get("code"), home_score
-    if away_score > home_score:
-        return away.get("code"), away_score
-    return None, home_score
-
-
-def _resolve_terminal_status(home_score: object, away_score: object) -> str:
-    if home_score is not None and away_score is not None and home_score == away_score:
-        return GAME_STATUS_DRAW
-    return GAME_STATUS_COMPLETED
 
 
 _GAME_TEAM_CODE_FIELDS = (
