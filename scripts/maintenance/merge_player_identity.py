@@ -446,36 +446,48 @@ def _write_backup(
     return basics_path
 
 
-def _process_table(
-    conn: Connection,
-    spec: TableSpec,
-    legacy_id: int,
-    modern_id: int,
-    *,
-    apply: bool,
-    report: dict[str, Any],
-) -> None:
-    """Re-point or value-merge one table's legacy rows into the modern identity."""
+@dataclass(frozen=True)
+class _TablePlan:
+    """Everything one table will do, decided before anything is written."""
+
+    spec: TableSpec
+    modern_id: int
+    legacy_count: int
+    repoint_ids: tuple[int, ...]
+    collisions: tuple[tuple[int, int, tuple[tuple[str, Any, Any], ...]], ...]
+
+
+def _plan_table_work(conn: Connection, spec: TableSpec, legacy_id: int, modern_id: int) -> _TablePlan:
+    """Plan one table completely, without writing anything."""
     plan = _plan_table(conn, spec, legacy_id, modern_id)
+    collisions = tuple(
+        (legacy_row_id, modern_row_id, tuple(_plan_collision(conn, spec, legacy_row_id, modern_row_id)))
+        for legacy_row_id, modern_row_id in plan["collisions"]
+    )
+    return _TablePlan(spec, modern_id, len(plan["legacy_ids"]), tuple(plan["repoint_ids"]), collisions)
+
+
+def _apply_table_plan(conn: Connection, plan: _TablePlan, *, apply: bool, report: dict[str, Any]) -> None:
+    """Execute one already-decided plan (or only record it in a dry run)."""
+    spec = plan.spec
     counts = {
-        "legacy": len(plan["legacy_ids"]),
-        "repointed": len(plan["repoint_ids"]),
-        "collisions": len(plan["collisions"]),
+        "legacy": plan.legacy_count,
+        "repointed": len(plan.repoint_ids),
+        "collisions": len(plan.collisions),
     }
     if apply:
-        for row_id in plan["repoint_ids"]:
+        for row_id in plan.repoint_ids:
             conn.execute(
                 text(f"UPDATE {spec.table} SET {spec.player_column} = :modern WHERE id = :id"),
-                {"modern": modern_id, "id": row_id},
+                {"modern": plan.modern_id, "id": row_id},
             )
-    for legacy_row_id, modern_row_id in plan["collisions"]:
-        updates = _plan_collision(conn, spec, legacy_row_id, modern_row_id)
+    for legacy_row_id, modern_row_id, updates in plan.collisions:
         counts["columns_preserved"] = counts.get("columns_preserved", 0) + len(updates)
         report["modern_updates"].extend(
             (spec.table, modern_row_id, column, before, after) for column, before, after in updates
         )
         if apply:
-            _apply_collision(conn, spec, modern_row_id, updates)
+            _apply_collision(conn, spec, modern_row_id, list(updates))
             report["legacy_rows"].append((spec.table, _fetch_row(conn, spec.table, legacy_row_id)))
             conn.execute(text(f"DELETE FROM {spec.table} WHERE id = :id"), {"id": legacy_row_id})
     report["tables"][spec.table] = counts
@@ -498,8 +510,12 @@ def _execute(
         "position": None,
         "team": None,
     }
-    for spec in specs:
-        _process_table(conn, spec, legacy_id, modern_id, apply=apply, report=report)
+    # Decide every table against the same pre-merge state before writing one
+    # row: otherwise an earlier re-point changes a later table's game sums and
+    # --apply no longer matches the dry run that was reviewed.
+    plans = [_plan_table_work(conn, spec, legacy_id, modern_id) for spec in specs]
+    for plan in plans:
+        _apply_table_plan(conn, plan, apply=apply, report=report)
 
     modern_basic = (
         conn.execute(

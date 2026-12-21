@@ -446,6 +446,32 @@ def test_json_collision_values_are_bound_with_their_type(tmp_path: Path) -> None
     assert wins == 16
 
 
+def test_apply_uses_the_same_plan_as_the_dry_run(tmp_path: Path) -> None:
+    from scripts.maintenance.merge_player_identity import TABLE_SPECS, _execute
+
+    url = _merge_db(
+        tmp_path,
+        extra_sql=(
+            "UPDATE player_season_pitching SET walks_allowed=60 WHERE id=21",
+            (
+                "INSERT INTO player_game_pitching (id, player_id, game_id, walks_allowed) "
+                "VALUES (19, 1784, '20240102LTHH0', 20)"
+            ),
+        ),
+    )
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        dry = _execute(conn, TABLE_SPECS, 1784, 64021, apply=False, set_position=None, set_team=None)
+    with engine.begin() as conn:
+        applied = _execute(conn, TABLE_SPECS, 1784, 64021, apply=True, set_position=None, set_team=None)
+    dry_season = [update for update in dry["modern_updates"] if update[0] == "player_season_pitching"]
+    applied_season = [update for update in applied["modern_updates"] if update[0] == "player_season_pitching"]
+    assert applied_season == dry_season
+    assert (
+        _count(url, "SELECT count(*) FROM player_game_pitching WHERE player_id=64021 AND game_id='20240102LTHH0'") == 1
+    )
+
+
 def test_second_apply_is_a_noop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     url = _merge_db(tmp_path)
     monkeypatch.setenv("KBO_ALLOW_PLAYER_MERGE", "1")
