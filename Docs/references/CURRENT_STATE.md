@@ -30,10 +30,11 @@
 
 | 대상 | 상태 | 측정 |
 |---|---|---|
-| API `/status` build SHA | `dab9bce9` — origin/main보다 **90커밋 뒤** (12-18에는 58; ANN 질의 형태 수정 `ad951eed` 누락) | 2026-12-21 (변화 없음) |
-| 스케줄러 실행 SHA | **UNKNOWN / BLOCKED** — 이 Mac에 docker·SSH 없음 | 2026-12-21 |
-| Docker 이미지 레이블·실행 컨테이너 | **BLOCKED** — 호스트 콘솔 필요 | 2026-12-21 |
-| 스케줄러 활동 | `crawl_execution_runs` 최신 런 2026-12-17 16:29 UTC (12-18 감사) | 2026-12-18 |
+| API `/status` build SHA | **`eb9c6299`** (source=env) — 2026-12-22 01:15 KST 재배포, 이 Mac에서 독립 확인 | 2026-12-22 |
+| 스케줄러 선언 SHA | **`eb9c6299`** — 이미지 라벨·`BUILD_INFO.json`·기동 로그·`State.StartedAt` 4종 일치(운영자 제공 증거) | 2026-12-22 |
+| 실제 실행 코드 | **UNKNOWN** — dev+local compose가 `src/`·`scripts/`를 바인드 마운트한다. 배포 후 HEAD가 `f74bd46c`(01:22 KST)로 전진했고 미커밋 변경도 있다. provenance는 선언값이지 커밋 내용의 실행 증명이 아니다 | 2026-12-22 |
+| Docker 이미지 레이블·실행 컨테이너 | 운영자 증거로 확인됨(이 Mac에서는 호스트 콘솔 접근 불가) | 2026-12-22 |
+| 스케줄러 활동 | 재시작 직전 `game_detail` 런 id 16154가 `running` 고아로 남음(01:15:31 KST). 재시작(01:16 KST) 이후 원장 기록 0건 | 2026-12-22 |
 
 절차: `Docs/runbooks/DEPLOYMENT_PROVENANCE.md`.
 

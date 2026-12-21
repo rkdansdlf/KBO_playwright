@@ -74,11 +74,11 @@
 |---|---|---|
 | Git HEAD (이 Mac) | `6b2fccae` | 기준값 |
 | origin/main | `4346357c` | 기준값 |
-| API build SHA (`/status`, `source=env`) | `dab9bce9c4625d3bc09112185ad297877447694a` (2026-12-13 22:22 KST) | **MISMATCHED vs origin/main** — main의 조상이지만 58커밋 뒤 |
+| API build SHA (`/status`, `source=env`) | **`eb9c6299`** (2026-12-22 01:15 KST 재배포; 12-18에는 `dab9bce9`, 그때 origin/main보다 58/90커밋 뒤) | **MATCHED vs origin/main (배포 시점)** |
 | API `/status` 도달 | `http://100.108.105.65:8000/status` 인증 후 200 | 검증됨 |
-| Docker 이미지 revision 레이블 | 조회 불가 | **BLOCKED** |
-| 실행 중 컨테이너 이미지 | 조회 불가 | **BLOCKED** |
-| 스케줄러 실행 SHA | 조회 불가 | **BLOCKED** |
+| Docker 이미지 revision 레이블 | `eb9c6299` (운영자 제공) | MATCHED (선언값) |
+| 실행 중 컨테이너 이미지 | 2026-12-22 01:15:34 KST 재생성 (운영자 제공) | MATCHED (선언값) |
+| 스케줄러 실행 SHA | `eb9c6299` (로그 `source=env`) | MATCHED (선언값) / 실행 코드는 UNKNOWN |
 | 스케줄러 활동 증거 | `crawl_execution_runs` 최신 2026-12-17 16:29 UTC | 살아 있음(단 SHA 아님) |
 | Migration revision | 27행, max 73, `--check` exit 0 | **MATCHED** |
 | PostgreSQL identity | `bega_prod`, 16.15, system_identifier `7717714110732886053`, postmaster 2026-12-17 10:26 UTC | 기록됨 |
@@ -119,6 +119,35 @@ curl -s localhost:8000/status  # build.git_sha
 ```
 
 판정 기준: 네 값이 같은 SHA를 가리키고, 스케줄러 프로세스 기동 시각이 배포 시각 이후여야 한다.
+
+### 4.3 2026-12-22 재배포 검증
+
+운영자가 `KBO_GIT_SHA`를 `dab9bce9` → `eb9c6299`로 올리고 두 이미지를 재빌드한 뒤
+01:15:34 KST에 `kbo_scheduler`·`kbo_api_server`를 재생성했다. 4종 증거(이미지 라벨,
+`BUILD_INFO.json`, 기동 로그 `source=env`, `/status`)가 모두 `eb9c6299`에 일치했고
+`State.StartedAt`(01:16:48/50)은 배포 시각 이후다.
+
+이 Mac에서 독립 확인한 것:
+
+- `/status` build = `eb9c6299…`, `source=env`.
+- `eb9c6299`는 origin/main이며 `ad951eed`(ANN 질의 형태)·`067011eb`·`e22d9c0a`(시즌 쓰기)·
+  `0a4df242`(RAG 중복 신원)·`515bbe92`·`802b1e2d`(원장)를 모두 포함한다(ancestry 검사).
+
+남는 불확실성(완료로 처리하지 않는다):
+
+1. **선언 SHA ≠ 실행 코드.** dev+local compose가 `src/`·`scripts/`를 바인드 마운트하므로
+   컨테이너는 커밋이 아니라 작업 트리를 실행한다. 배포 후 01:22 KST에 HEAD가
+   `f74bd46c`로 전진했고 미커밋 변경도 존재한다. 따라서 "커밋 eb9c6299의 내용이 실행
+   중"이라는 증명은 없다 → **선언값 MATCHED, 실행 내용 UNKNOWN**.
+2. **야간 창(00:00–02:40 KST) 중 재시작.** 런 원장 실측: `game_detail` id 16154
+   (origin=scheduler)가 01:15:31 KST 시작 후 `running`으로 고아가 됐고, 재시작
+   (01:16 KST) 이후 원장 기록은 0건이다. 01:15 슬롯 `auto_heal_games` 중단이
+   뒷받침된다. 비크롤러 체인 잡 실행 여부는 원장으로 판정할 수 없고 호스트
+   스케줄러 로그가 필요하다.
+3. `/ms-playwright` chown으로 기동이 01:20:16까지 지연됐다(알려진 현상).
+
+권고: 다음 배포는 클린 체크아웃(또는 배포 시점 작업 트리 해시 기록)으로 수행하고,
+야간 창 밖에서 재시작한다. 고아 런 16154 정리는 운영 쓰기이므로 별도 승인 대상이다.
 
 ---
 
