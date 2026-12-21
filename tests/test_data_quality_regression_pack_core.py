@@ -2338,7 +2338,7 @@ class TestDuplicateDetectionFoldsEraTeamCodesIntoFranchises:
         would not notice.
         """
         from src.utils.team_history import iter_team_history
-        from src.validators.data_quality_regression_pack import _franchise_case
+        from src.validators.regression_check_registry import _franchise_case
 
         sql = _franchise_case("home_team")
 
@@ -2353,7 +2353,7 @@ class TestDuplicateDetectionFoldsEraTeamCodesIntoFranchises:
         entry would merge a Samsung Lions game with an SSG Landers game.
         """
         from src.utils.team_history import franchise_id_for_team_code
-        from src.validators.data_quality_regression_pack import _franchise_case
+        from src.validators.regression_check_registry import _franchise_case
 
         import re
 
