@@ -52,7 +52,8 @@
 | RAG census | orphan 0 · collision 10키/21행 · safe rekey 1 · unsafe 8,959 (판정 아님) | 2026-12-21 |
 | DLQ | pending 0 · exhausted 0 · retrying 0 · ignored 881 · resolved 44 | 2026-12-21 |
 | 인시던트 | 전체 70 · **OPEN 27** · ACK 1 · RECOVERED 42 | 2026-12-21 |
-| 신선도 게이트 | 12-18: exit 1 — 10개 범주 실패(`missing_review_wpa` 19,254 · `untrusted_relay` 9,072 · `missing_events` 7,321 · `missing_start_time` 3,684 · `missing_scores` 1,939 …). 12-21 등가 SQL 확인: 3,683/1,939/5,626으로 사실상 불변. 전체 게이트 재실행은 80분 무출력으로 중단(동시 리팩터링 중단 포함) | 12-21 |
+| 신선도 게이트 | 12-18: exit 1 — 10개 범주 실패. 12-21 등가 SQL 확인: 사실상 불변. 전체 재실행은 80분 무출력으로 중단 | 12-21 |
+| 신선도 분류 | 19,274경기 중 대부분 2007년 이전(source-limited). 2024/2025는 전 경기 `missing_review_wpa`뿐(구조적). **2026의 실제 결손은 42경기**: `untrusted_relay` 37 · `missing_events` 9 · `missing_starting_pitchers` 6 · lineups/inning/pitching 각 1. 목록 `data/audit_20261221/freshness_2026_actionable.json` | 12-22 |
 | 공백 보고 | 12-18: STALE 소스 약 20개 | 재측정 진행 중 |
 
 추세 메모: 12-18 → 12-21에 `rag_chunks` +8, `deleted` +24, 투구 불가능 결정 34→37,

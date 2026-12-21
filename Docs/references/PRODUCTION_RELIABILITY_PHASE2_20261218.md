@@ -168,7 +168,7 @@ curl -s localhost:8000/status  # build.git_sha
 | 회귀 팩 warn | pre-2001 unaccounted 2,119 · team pitching 결정 67 · result without body 8,278 | warn |
 | 품질 게이트 45시즌 | **깨끗한 시즌 10/45**. 2026은 `team_batting` 9 · `team_pitching` 2 mismatch | FAIL |
 | 선수 ID NULL | batting 0 · pitching **8** · lineups 0 | 기존 보류분 |
-| 신원 중복 (선수·시즌·리그·레벨 기준) | batting **38그룹/76행** · pitching **55그룹/113행** | 미해결 |
+| 신원 중복 (선수·시즌·리그·레벨 기준) | batting **38그룹/76행** · pitching **55그룹/113행**. 분류: batting은 순수 중복 34 + 팀 값이 다른 4, pitching은 55/55 순수 중복 | 미해결 |
 | `kbo_seasons` 자연키 중복 | 0 | 정상 |
 | 올스타 분류 | `league_type_code=6` 시즌 행 **1** (202606), EA/WE 경기 **13** | 수리 유실 의심 |
 | 올스타 RAG metadata | EA/WE 경기 청크 134: code 0 **108**, code 6 **26** | 수리 유실 의심 |
