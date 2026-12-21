@@ -66,7 +66,12 @@ CREATE TABLE game_batting_stats (
     id INTEGER PRIMARY KEY,
     game_id TEXT,
     player_id INTEGER,
-    plate_appearances INTEGER
+    plate_appearances INTEGER,
+    at_bats INTEGER,
+    walks INTEGER,
+    hbp INTEGER,
+    sacrifice_hits INTEGER,
+    sacrifice_flies INTEGER
 );
 """
 
@@ -236,8 +241,12 @@ class TestBattingRegressionGuard:
         conn.execute(
             "INSERT INTO player_season_batting VALUES (1, 200, 2026, 'REGULAR', 'KBO1', 'ROLLUP', 'KT', 6, 8, 1, 0, 1, 0, NULL)",
         )
-        conn.execute("INSERT INTO game_batting_stats VALUES (1, '20260405A', 200, 5)")
-        conn.execute("INSERT INTO game_batting_stats VALUES (2, '20260406A', 200, 5)")
+        conn.execute(
+            "INSERT INTO game_batting_stats (id, game_id, player_id, plate_appearances) VALUES (1, '20260405A', 200, 5)"
+        )
+        conn.execute(
+            "INSERT INTO game_batting_stats (id, game_id, player_id, plate_appearances) VALUES (2, '20260406A', 200, 5)"
+        )
         conn.commit()
         conn.close()
 
@@ -257,12 +266,16 @@ class TestBattingRegressionGuard:
         conn.execute(
             "INSERT INTO player_season_batting VALUES (1, 201, 2026, 'REGULAR', 'KBO1', 'CRAWLER', 'KT', 5, 5, 0, 0, 0, 0, NULL)",
         )
-        conn.execute("INSERT INTO game_batting_stats VALUES (1, '20260405A', 201, 10)")
+        conn.execute(
+            "INSERT INTO game_batting_stats (id, game_id, player_id, plate_appearances) VALUES (1, '20260405A', 201, 10)"
+        )
         # Player 202: clean row with SH=1 (PA=5, AB=4, SH=1), game_sum=10 -> would newly trigger unreconciled_pa.
         conn.execute(
             "INSERT INTO player_season_batting VALUES (2, 202, 2026, 'REGULAR', 'KBO1', 'CRAWLER', 'KT', 5, 4, 0, 0, 1, 0, NULL)",
         )
-        conn.execute("INSERT INTO game_batting_stats VALUES (2, '20260405A', 202, 10)")
+        conn.execute(
+            "INSERT INTO game_batting_stats (id, game_id, player_id, plate_appearances) VALUES (2, '20260405A', 202, 10)"
+        )
         conn.commit()
         conn.close()
 
@@ -277,6 +290,79 @@ class TestBattingRegressionGuard:
             (202, "pa_regression_unreconciled"),
         }
         assert len(relaxed.updates) == 2
+
+    def test_raises_pa_and_components_together_when_the_game_sums_reconcile(self, tmp_path: Path) -> None:
+        db = tmp_path / "batting_components.db"
+        conn = _init_db(db)
+        # The 70408 shape: the stored row is nearly empty, the game rows agree
+        # that PA == AB, so PA alone would regress but PA + AB reconciles.
+        conn.execute(
+            "INSERT INTO player_season_batting VALUES (1, 200, 2026, 'REGULAR', 'KBO1', 'ROLLUP', 'KT', 1, 1, 0, 0, 0, 0, NULL)",
+        )
+        conn.execute(
+            "INSERT INTO game_batting_stats "
+            "(id, game_id, player_id, plate_appearances, at_bats) VALUES (1, '20260405A', 200, 10, 10)",
+        )
+        conn.commit()
+        conn.close()
+
+        engine = create_engine(_url(db))
+        with engine.connect() as sa_conn:
+            plan = build_plan(sa_conn, domains=("batting",))
+
+        assert len(plan.updates) == 1
+        upd = plan.updates[0]
+        assert upd.new_value == 10
+        assert upd.component_updates == {"at_bats": 10}
+        assert upd.pa_diff_before == 0
+        assert upd.pa_diff_after == 0
+        assert plan.skipped == []
+
+    def test_a_component_is_never_lowered(self, tmp_path: Path) -> None:
+        db = tmp_path / "batting_no_lower.db"
+        conn = _init_db(db)
+        # Stored AB=20 is above the game AB sum of 10, so AB stays; the raised
+        # walk total makes the post-state reconcile (20 + 10 == PA 30).
+        conn.execute(
+            "INSERT INTO player_season_batting VALUES (1, 200, 2026, 'REGULAR', 'KBO1', 'ROLLUP', 'KT', 10, 20, 0, 0, 0, 0, NULL)",
+        )
+        conn.execute(
+            "INSERT INTO game_batting_stats "
+            "(id, game_id, player_id, plate_appearances, at_bats, walks) VALUES (1, '20260405A', 200, 30, 10, 10)",
+        )
+        conn.commit()
+        conn.close()
+
+        engine = create_engine(_url(db))
+        with engine.connect() as sa_conn:
+            plan = build_plan(sa_conn, domains=("batting",))
+
+        assert len(plan.updates) == 1
+        assert plan.updates[0].component_updates == {"walks": 10}
+        assert plan.updates[0].at_bats == 20
+
+    def test_incoherent_component_sums_are_skipped(self, tmp_path: Path) -> None:
+        db = tmp_path / "batting_incoherent.db"
+        conn = _init_db(db)
+        # The stored row is clean (PA == AB == 5). The game rows say PA 6 with
+        # AB 7, so raising AB to 7 leaves PA short of the components: the
+        # post-state would newly fail unreconciled_pa and must not be planned.
+        conn.execute(
+            "INSERT INTO player_season_batting VALUES (1, 200, 2026, 'REGULAR', 'KBO1', 'ROLLUP', 'KT', 5, 5, 0, 0, 0, 0, NULL)",
+        )
+        conn.execute(
+            "INSERT INTO game_batting_stats "
+            "(id, game_id, player_id, plate_appearances, at_bats) VALUES (1, '20260405A', 200, 6, 7)",
+        )
+        conn.commit()
+        conn.close()
+
+        engine = create_engine(_url(db))
+        with engine.connect() as sa_conn:
+            plan = build_plan(sa_conn, domains=("batting",))
+
+        assert plan.updates == []
+        assert [(s.player_id, s.reason) for s in plan.skipped] == [(200, "pa_regression_unreconciled")]
 
 
 class TestGuardAndApply:

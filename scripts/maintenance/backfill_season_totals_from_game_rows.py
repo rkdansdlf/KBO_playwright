@@ -27,8 +27,11 @@ Contract
     ``round(innings_outs / 3.0, 1)`` by default -- the convention 10,855 of the
     10,860 stored rows with both columns already follow (``parse_innings`` keeps
     the source's own notation, so it is not the model for this column).
-  - Batting: updates ``plate_appearances`` only when doing so does not newly
-    introduce a ``data_quality_regression_pack`` violation
+  - Batting: updates ``plate_appearances`` together with the component columns
+    the game rows raise (``at_bats``/``walks``/``hbp``/``sacrifice_hits``/
+    ``sacrifice_flies``) -- a stored component is never lowered -- and only when
+    the resulting row does not newly introduce a
+    ``data_quality_regression_pack`` violation
     (``player_season_batting_unreconciled_pa`` or
     ``player_season_batting_unaccounted_pa``). Rows that would newly trigger a
     PA regression are skipped and reported unless ``--allow-pa-regression`` is
@@ -55,7 +58,7 @@ import csv
 import os
 import sys
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -77,6 +80,15 @@ REGULAR_LEAGUE_TYPE_NAME = "정규시즌"
 EXCLUDED_GAME_STATUSES = ("CANCELLED", "NO_GAME")
 FLOAT_TOLERANCE = 1e-6
 OUTS_PER_INNING = 3
+
+#: Batting columns a PA update must move together with, in report order.
+BATTING_COMPONENT_COLUMNS: tuple[str, ...] = (
+    "at_bats",
+    "walks",
+    "hbp",
+    "sacrifice_hits",
+    "sacrifice_flies",
+)
 
 
 @dataclass(frozen=True)
@@ -106,6 +118,7 @@ class GameEvidence:
     game_rows: int
     distinct_games: int
     game_sum: int
+    component_sums: dict[str, int] = field(default_factory=dict)
 
     @property
     def duplicate_game_rows(self) -> int:
@@ -134,9 +147,10 @@ class PlannedUpdate:
     hbp: int | None = None
     sacrifice_hits: int | None = None
     sacrifice_flies: int | None = None
+    component_updates: dict[str, int] = field(default_factory=dict)
 
     @property
-    def pa_component_sum(self) -> int | None:
+    def stored_component_sum(self) -> int | None:
         if self.domain != "batting":
             return None
         return (
@@ -148,15 +162,28 @@ class PlannedUpdate:
         )
 
     @property
+    def post_component_sum(self) -> int | None:
+        if self.domain != "batting":
+            return None
+        stored = {
+            "at_bats": self.at_bats,
+            "walks": self.walks,
+            "hbp": self.hbp,
+            "sacrifice_hits": self.sacrifice_hits,
+            "sacrifice_flies": self.sacrifice_flies,
+        }
+        return sum(self.component_updates.get(column, value or 0) for column, value in stored.items())
+
+    @property
     def pa_diff_before(self) -> int | None:
-        comp = self.pa_component_sum
+        comp = self.stored_component_sum
         if comp is None:
             return None
         return (self.stored_value or 0) - comp
 
     @property
     def pa_diff_after(self) -> int | None:
-        comp = self.pa_component_sum
+        comp = self.post_component_sum
         if comp is None:
             return None
         return self.new_value - comp
@@ -258,17 +285,22 @@ def load_game_evidence(
     if domain == "pitching":
         game_table = "game_pitching_stats"
         value_col = "innings_outs"
+        component_cols: tuple[str, ...] = ()
     else:
         game_table = "game_batting_stats"
         value_col = "plate_appearances"
+        component_cols = BATTING_COMPONENT_COLUMNS
 
+    component_select = "".join(
+        f",\n               SUM(COALESCE(s.{column}, 0)) AS sum_{column}" for column in component_cols
+    )
     season_clause, season_params = _season_filter_clause(seasons, "ks.season_year")
     query = f"""
         SELECT s.player_id,
                ks.season_year AS season,
                COUNT(*) AS game_rows,
                COUNT(DISTINCT s.game_id) AS distinct_games,
-               SUM(COALESCE(s.{value_col}, 0)) AS game_sum
+               SUM(COALESCE(s.{value_col}, 0)) AS game_sum{component_select}
         FROM {game_table} s
         JOIN game gm ON gm.game_id = s.game_id
         JOIN kbo_seasons ks ON ks.season_id = gm.season_id
@@ -290,6 +322,7 @@ def load_game_evidence(
             game_rows=int(row["game_rows"] or 0),
             distinct_games=int(row["distinct_games"] or 0),
             game_sum=int(row["game_sum"] or 0),
+            component_sums={column: int(row[f"sum_{column}"] or 0) for column in component_cols},
         )
     return evidence
 
@@ -433,7 +466,25 @@ def _innings_pitched_skip(ev: GameEvidence, row: SeasonRowSnapshot) -> SkippedIt
     )
 
 
-def _pa_regression_skip(ev: GameEvidence, row: SeasonRowSnapshot) -> SkippedItem | None:
+def _post_component(column: str, row: SeasonRowSnapshot, raised: dict[str, int]) -> int:
+    return raised.get(column, getattr(row, column) or 0)
+
+
+def _raised_batting_components(ev: GameEvidence, row: SeasonRowSnapshot) -> dict[str, int]:
+    """Component columns the game rows raise; a stored value is never lowered."""
+    raised: dict[str, int] = {}
+    for column in BATTING_COMPONENT_COLUMNS:
+        game_value = ev.component_sums.get(column)
+        if game_value is not None and game_value > (getattr(row, column) or 0):
+            raised[column] = game_value
+    return raised
+
+
+def _pa_regression_skip(
+    ev: GameEvidence,
+    row: SeasonRowSnapshot,
+    raised: dict[str, int],
+) -> SkippedItem | None:
     unrec_before = _is_unreconciled_pa(
         row.stored_value,
         row.at_bats,
@@ -444,11 +495,11 @@ def _pa_regression_skip(ev: GameEvidence, row: SeasonRowSnapshot) -> SkippedItem
     )
     unrec_after = _is_unreconciled_pa(
         ev.game_sum,
-        row.at_bats,
-        row.walks,
-        row.hbp,
-        row.sacrifice_hits,
-        row.sacrifice_flies,
+        _post_component("at_bats", row, raised),
+        _post_component("walks", row, raised),
+        _post_component("hbp", row, raised),
+        _post_component("sacrifice_hits", row, raised),
+        _post_component("sacrifice_flies", row, raised),
     )
     unacc_before = _is_unaccounted_pa(
         row.season,
@@ -462,15 +513,13 @@ def _pa_regression_skip(ev: GameEvidence, row: SeasonRowSnapshot) -> SkippedItem
     unacc_after = _is_unaccounted_pa(
         row.season,
         ev.game_sum,
-        row.at_bats,
-        row.walks,
-        row.hbp,
-        row.sacrifice_hits,
-        row.sacrifice_flies,
+        _post_component("at_bats", row, raised),
+        _post_component("walks", row, raised),
+        _post_component("hbp", row, raised),
+        _post_component("sacrifice_hits", row, raised),
+        _post_component("sacrifice_flies", row, raised),
     )
-    comp_sum = (
-        (row.at_bats or 0) + (row.walks or 0) + (row.hbp or 0) + (row.sacrifice_hits or 0) + (row.sacrifice_flies or 0)
-    )
+    comp_sum = sum(_post_component(column, row, raised) for column in BATTING_COMPONENT_COLUMNS)
     if unrec_after and not unrec_before:
         return SkippedItem(
             domain="batting",
@@ -508,6 +557,22 @@ def _pa_regression_skip(ev: GameEvidence, row: SeasonRowSnapshot) -> SkippedItem
     return None
 
 
+def _plan_batting(
+    domain: Domain,
+    ev: GameEvidence,
+    row: SeasonRowSnapshot,
+    *,
+    allow_pa_regression: bool,
+) -> tuple[dict[str, int], SkippedItem | None]:
+    """Return the component raises to write with PA, plus any reason to skip."""
+    if domain != "batting":
+        return {}, None
+    raised = _raised_batting_components(ev, row)
+    if allow_pa_regression:
+        return raised, None
+    return raised, _pa_regression_skip(ev, row, raised)
+
+
 def _build_update(
     domain: Domain,
     table: str,
@@ -516,6 +581,7 @@ def _build_update(
     row: SeasonRowSnapshot,
     *,
     sync_innings_pitched: bool,
+    component_updates: dict[str, int],
 ) -> PlannedUpdate:
     new_ip = outs_to_innings_pitched(ev.game_sum) if (domain == "pitching" and sync_innings_pitched) else None
     return PlannedUpdate(
@@ -537,6 +603,7 @@ def _build_update(
         hbp=row.hbp,
         sacrifice_hits=row.sacrifice_hits,
         sacrifice_flies=row.sacrifice_flies,
+        component_updates=component_updates,
     )
 
 
@@ -581,15 +648,21 @@ def plan_domain_updates(
                 skipped.append(innings_skip)
                 continue
 
-        pa_guard_applies = domain == "batting" and not allow_pa_regression
-        if pa_guard_applies:
-            pa_skip = _pa_regression_skip(ev, row)
-            if pa_skip is not None:
-                skipped.append(pa_skip)
-                continue
+        component_updates, pa_skip = _plan_batting(domain, ev, row, allow_pa_regression=allow_pa_regression)
+        if pa_skip is not None:
+            skipped.append(pa_skip)
+            continue
 
         updates.append(
-            _build_update(domain, table, column, ev, row, sync_innings_pitched=sync_innings_pitched),
+            _build_update(
+                domain,
+                table,
+                column,
+                ev,
+                row,
+                sync_innings_pitched=sync_innings_pitched,
+                component_updates=component_updates,
+            ),
         )
 
     return BackfillPlan(updates=updates, skipped=skipped)
@@ -642,6 +715,7 @@ def write_backup(updates: list[PlannedUpdate], backup_dir: Path) -> Path:
                 "new_value",
                 "stored_innings_pitched",
                 "new_innings_pitched",
+                "component_updates",
                 "game_rows",
             ],
         )
@@ -660,6 +734,7 @@ def write_backup(updates: list[PlannedUpdate], backup_dir: Path) -> Path:
                     upd.new_value,
                     upd.stored_innings_pitched,
                     upd.new_innings_pitched,
+                    ";".join(f"{column}={value}" for column, value in upd.component_updates.items()),
                     upd.game_rows,
                 ],
             )
@@ -687,6 +762,7 @@ def write_plan_csv(plan: BackfillPlan, output: Path) -> None:
                 "new_innings_pitched",
                 "pa_diff_before",
                 "pa_diff_after",
+                "component_updates",
                 "game_rows",
                 "duplicate_game_rows",
                 "detail",
@@ -709,6 +785,7 @@ def write_plan_csv(plan: BackfillPlan, output: Path) -> None:
                     upd.new_innings_pitched,
                     upd.pa_diff_before,
                     upd.pa_diff_after,
+                    ";".join(f"{column}={value}" for column, value in upd.component_updates.items()),
                     upd.game_rows,
                     0,
                     "",
@@ -728,6 +805,7 @@ def write_plan_csv(plan: BackfillPlan, output: Path) -> None:
                     col,
                     skip.stored_value,
                     skip.game_sum,
+                    "",
                     "",
                     "",
                     "",
@@ -832,6 +910,9 @@ def _write_update(conn: Connection, upd: PlannedUpdate, *, has_updated_at: bool)
     if upd.domain == "pitching" and upd.new_innings_pitched is not None:
         assignments.append("innings_pitched = :new_innings_pitched")
         params["new_innings_pitched"] = upd.new_innings_pitched
+    for column, value in upd.component_updates.items():
+        assignments.append(f"{column} = :component_{column}")
+        params[f"component_{column}"] = value
     if has_updated_at:
         assignments.append("updated_at = CURRENT_TIMESTAMP")
     conn.execute(
@@ -846,6 +927,12 @@ def apply_updates(conn: Connection, updates: list[PlannedUpdate]) -> int:
     for upd, has_updated_at in verified_rows:
         _write_update(conn, upd, has_updated_at=has_updated_at)
     return len(verified_rows)
+
+
+def _component_summary(upd: PlannedUpdate) -> str:
+    if not upd.component_updates:
+        return "none"
+    return ",".join(f"{column}:{value}" for column, value in upd.component_updates.items())
 
 
 def _format_summary(plan: BackfillPlan) -> str:
@@ -881,7 +968,8 @@ def _format_summary(plan: BackfillPlan) -> str:
                 f"  [update batting] id={upd.row_id} player={upd.player_id} season={upd.season} "
                 f"source={upd.source or 'NULL'} team={upd.team_code or 'NULL'} "
                 f"plate_appearances: {upd.stored_value!r} -> {upd.new_value} "
-                f"(pa_diff {upd.pa_diff_before} -> {upd.pa_diff_after}, {upd.game_rows} game rows)",
+                f"(pa_diff {upd.pa_diff_before} -> {upd.pa_diff_after}, {upd.game_rows} game rows, "
+                f"components {_component_summary(upd)})",
             )
 
     if skip_by_domain_reason:
