@@ -129,3 +129,27 @@ def test_main_runs_local_repair_only() -> None:
     ):
         session_local.return_value.__enter__.return_value = session
         assert main() == 0
+
+
+def test_load_candidates_omits_unset_date_filters() -> None:
+    """A None bind parameter is not portable: PostgreSQL cannot infer its type."""
+    session = MagicMock()
+    session.execute.return_value.mappings.return_value.all.return_value = []
+
+    load_candidates(session, _args())
+
+    assert session.execute.call_args.args[1] == {}
+
+
+def test_candidate_query_is_portable_across_dialects() -> None:
+    """Boolean and date constructs must work on both PostgreSQL and SQLite."""
+    session = MagicMock()
+    session.execute.return_value.mappings.return_value.all.return_value = []
+
+    load_candidates(session, _args(overwrite=True))
+
+    sql = str(session.execute.call_args.args[0])
+    assert "is_starting IS TRUE" in sql
+    assert "is_starting = 1" not in sql
+    assert "CURRENT_DATE" in sql
+    assert "date('now')" not in sql

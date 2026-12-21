@@ -102,6 +102,30 @@ def load_candidates(session: Session, args: argparse.Namespace) -> list[dict[str
 
     limit_clause = "LIMIT :limit" if args.limit else ""
 
+    # Clauses are assembled dynamically because a bound ``None`` is not
+    # portable: PostgreSQL cannot infer the type of ``:start_date`` in
+    # ``:start_date IS NULL``. Unset filters are omitted instead.
+    where_clauses: list[str] = []
+    params: dict[str, Any] = {}
+    if start_date is not None:
+        where_clauses.append("g.game_date >= :start_date")
+        params["start_date"] = start_date
+    if end_date is not None:
+        where_clauses.append("g.game_date <= :end_date")
+        params["end_date"] = end_date
+    where_clauses.extend(
+        [
+            # CURRENT_DATE works on PostgreSQL and SQLite; date('now') is SQLite-only.
+            "g.game_date < CURRENT_DATE",
+            "coalesce(g.game_status, '') <> 'SCHEDULED'",
+            "(coalesce(trim(s.away_start), '') <> '' OR coalesce(trim(s.home_start), '') <> '')",
+            overwrite_filter,
+        ]
+    )
+    where_sql = "\n          AND ".join(where_clauses)
+    if args.limit:
+        params["limit"] = args.limit
+
     query = text(
         f"""
         WITH starts AS (
@@ -110,7 +134,7 @@ def load_candidates(session: Session, args: argparse.Namespace) -> list[dict[str
                 max(
                     CASE
                         WHEN team_side = 'away'
-                             AND is_starting = 1
+                             AND is_starting IS TRUE
                              AND coalesce(trim(player_name), '') <> ''
                         THEN player_name
                     END
@@ -118,7 +142,7 @@ def load_candidates(session: Session, args: argparse.Namespace) -> list[dict[str
                 max(
                     CASE
                         WHEN team_side = 'home'
-                             AND is_starting = 1
+                             AND is_starting IS TRUE
                              AND coalesce(trim(player_name), '') <> ''
                         THEN player_name
                     END
@@ -135,19 +159,11 @@ def load_candidates(session: Session, args: argparse.Namespace) -> list[dict[str
             s.home_start
         FROM game g
         JOIN starts s ON s.game_id = g.game_id
-        WHERE (:start_date IS NULL OR g.game_date >= :start_date)
-          AND (:end_date IS NULL OR g.game_date <= :end_date)
-          AND g.game_date < date('now')
-          AND coalesce(g.game_status, '') <> 'SCHEDULED'
-          AND (coalesce(trim(s.away_start), '') <> '' OR coalesce(trim(s.home_start), '') <> '')
-          AND {overwrite_filter}
+        WHERE {where_sql}
         ORDER BY g.game_date, g.game_id
         {limit_clause}
         """,  # noqa: S608
     )
-    params: dict[str, Any] = {"start_date": start_date, "end_date": end_date}
-    if args.limit:
-        params["limit"] = args.limit
 
     return [dict(row) for row in session.execute(query, params).mappings().all()]
 
