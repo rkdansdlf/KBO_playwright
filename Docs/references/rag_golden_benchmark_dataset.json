@@ -153,11 +153,11 @@
     "category": "factoid_stat",
     "difficulty": "easy",
     "relevant_chunk_ids": [
-      "player_season_pitching:3632_2026_KIA_REGULAR"
+      "player_season_pitching:77637_2026_KIA_REGULAR"
     ],
     "target_entities": {
       "player_name": "양현종",
-      "player_id": "3632",
+      "player_id": "77637",
       "team_id": "KIA",
       "season_year": 2026
     },
@@ -913,7 +913,7 @@
     "category": "multi_hop_comparison",
     "difficulty": "hard",
     "relevant_chunk_ids": [
-      "player_season_pitching:3632_2024_KIA_REGULAR",
+      "player_season_pitching:77637_2024_KIA_REGULAR",
       "player_season_pitching:77829_2024_SSG_REGULAR"
     ],
     "target_entities": {
@@ -1050,7 +1050,7 @@
     "difficulty": "hard",
     "relevant_chunk_ids": [
       "player_season_pitching:76849_2024_HH_REGULAR",
-      "player_season_pitching:3632_2024_KIA_REGULAR"
+      "player_season_pitching:77637_2024_KIA_REGULAR"
     ],
     "target_entities": {
       "season_year": 2024
@@ -2783,12 +2783,12 @@
     "category": "slang_fuzzy_alias",
     "difficulty": "hard",
     "relevant_chunk_ids": [
-      "player_season_pitching:3632_2026_KIA_REGULAR",
-      "player_basic:3632"
+      "player_season_pitching:77637_2026_KIA_REGULAR",
+      "player_basic:77637"
     ],
     "target_entities": {
       "player_name": "양현종",
-      "player_id": "3632",
+      "player_id": "77637",
       "team_id": "KIA"
     },
     "expected_keywords": [
