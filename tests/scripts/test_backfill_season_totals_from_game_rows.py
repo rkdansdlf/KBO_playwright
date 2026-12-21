@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import create_engine
 
 from scripts.maintenance.backfill_season_totals_from_game_rows import (
+    CREATE_GUARD_ENV,
     GUARD_ENV,
     apply_updates,
     build_plan,
@@ -60,7 +61,9 @@ CREATE TABLE game_pitching_stats (
     id INTEGER PRIMARY KEY,
     game_id TEXT,
     player_id INTEGER,
-    innings_outs INTEGER
+    innings_outs INTEGER,
+    team_code TEXT,
+    canonical_team_code TEXT
 );
 CREATE TABLE game_batting_stats (
     id INTEGER PRIMARY KEY,
@@ -71,7 +74,9 @@ CREATE TABLE game_batting_stats (
     walks INTEGER,
     hbp INTEGER,
     sacrifice_hits INTEGER,
-    sacrifice_flies INTEGER
+    sacrifice_flies INTEGER,
+    team_code TEXT,
+    canonical_team_code TEXT
 );
 """
 
@@ -104,10 +109,18 @@ class TestPitchingPlanning:
             "INSERT INTO player_season_pitching VALUES (1, 100, 2001, 'REGULAR', 'KBO1', 'CRAWLER', 'LG', 12, 4.0, NULL)",
         )
         # 2 regular games -> 10 + 9 = 19 outs (6.333 IP); cancelled + postseason must be ignored.
-        conn.execute("INSERT INTO game_pitching_stats VALUES (1, '20010405A', 100, 10)")
-        conn.execute("INSERT INTO game_pitching_stats VALUES (2, '20010406A', 100, 9)")
-        conn.execute("INSERT INTO game_pitching_stats VALUES (3, '20010407C', 100, 15)")
-        conn.execute("INSERT INTO game_pitching_stats VALUES (4, '20011020P', 100, 20)")
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (1, '20010405A', 100, 10)"
+        )
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (2, '20010406A', 100, 9)"
+        )
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (3, '20010407C', 100, 15)"
+        )
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (4, '20011020P', 100, 20)"
+        )
         conn.commit()
         conn.close()
 
@@ -129,7 +142,9 @@ class TestPitchingPlanning:
         conn.execute(
             "INSERT INTO player_season_pitching VALUES (1, 100, 2001, 'REGULAR', 'KBO1', 'CRAWLER', 'LG', 30, 10.0, NULL)",
         )
-        conn.execute("INSERT INTO game_pitching_stats VALUES (1, '20010405A', 100, 10)")
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (1, '20010405A', 100, 10)"
+        )
         conn.commit()
         conn.close()
 
@@ -149,7 +164,9 @@ class TestPitchingPlanning:
         conn.execute(
             "INSERT INTO player_season_pitching VALUES (2, 100, 2001, 'REGULAR', 'FUTURES', 'CRAWLER', 'LG', 30, 10.0, NULL)",
         )
-        conn.execute("INSERT INTO game_pitching_stats VALUES (1, '20010405A', 100, 10)")
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (1, '20010405A', 100, 10)"
+        )
         conn.commit()
         conn.close()
 
@@ -166,7 +183,9 @@ class TestPitchingPlanning:
         conn.execute(
             "INSERT INTO player_season_pitching VALUES (1, 100, 2001, 'REGULAR', 'KBO1', 'PROFILE', 'LG', NULL, NULL, NULL)",
         )
-        conn.execute("INSERT INTO game_pitching_stats VALUES (1, '20010405A', 100, 12)")
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (1, '20010405A', 100, 12)"
+        )
         conn.commit()
         conn.close()
 
@@ -187,7 +206,9 @@ class TestPitchingPlanning:
         conn.execute(
             "INSERT INTO player_season_pitching VALUES (1, 100, 2001, 'REGULAR', 'KBO1', 'CRAWLER', 'LG', 5, 10.0, NULL)",
         )
-        conn.execute("INSERT INTO game_pitching_stats VALUES (1, '20010405A', 100, 10)")
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (1, '20010405A', 100, 10)"
+        )
         conn.commit()
         conn.close()
 
@@ -208,15 +229,23 @@ class TestPitchingPlanning:
         conn.execute(
             "INSERT INTO player_season_pitching VALUES (2, 101, 2001, 'REGULAR', 'KBO1', 'CRAWLER', 'OB', 4, 1.333, NULL)",
         )
-        conn.execute("INSERT INTO game_pitching_stats VALUES (1, '20010405A', 101, 12)")
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (1, '20010405A', 101, 12)"
+        )
         # Missing season row (player 102)
-        conn.execute("INSERT INTO game_pitching_stats VALUES (2, '20010405A', 102, 9)")
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (2, '20010405A', 102, 9)"
+        )
         # Duplicate game row for same (game_id, player_id) (player 103)
         conn.execute(
             "INSERT INTO player_season_pitching VALUES (3, 103, 2001, 'REGULAR', 'KBO1', 'CRAWLER', 'SS', 5, 1.667, NULL)",
         )
-        conn.execute("INSERT INTO game_pitching_stats VALUES (3, '20010405A', 103, 6)")
-        conn.execute("INSERT INTO game_pitching_stats VALUES (4, '20010405A', 103, 6)")
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (3, '20010405A', 103, 6)"
+        )
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (4, '20010405A', 103, 6)"
+        )
         conn.commit()
         conn.close()
 
@@ -383,7 +412,9 @@ class TestGuardAndApply:
         conn.execute(
             "INSERT INTO player_season_pitching VALUES (1, 100, 2001, 'REGULAR', 'KBO1', 'CRAWLER', 'LG', 12, 4.0, NULL)",
         )
-        conn.execute("INSERT INTO game_pitching_stats VALUES (1, '20010405A', 100, 16)")
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (1, '20010405A', 100, 16)"
+        )
         conn.commit()
         conn.close()
 
@@ -427,7 +458,9 @@ class TestGuardAndApply:
         conn.execute(
             "INSERT INTO player_season_pitching VALUES (1, 100, 2001, 'REGULAR', 'KBO1', 'CRAWLER', 'LG', 12, 4.0, NULL)",
         )
-        conn.execute("INSERT INTO game_pitching_stats VALUES (1, '20010405A', 100, 16)")
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs) VALUES (1, '20010405A', 100, 16)"
+        )
         conn.commit()
         conn.close()
 
@@ -442,3 +475,101 @@ class TestGuardAndApply:
 
         with engine.connect() as sa_conn, pytest.raises(RuntimeError, match="changed after planning"):
             apply_updates(sa_conn, plan.updates)
+
+
+class TestMissingRowCreation:
+    def _add_game_rows(self, db_path: Path, player_id: int, team: str, rows: int = 2) -> None:
+        conn = sqlite3.connect(db_path)
+        for index in range(rows):
+            conn.execute(
+                "INSERT INTO game_pitching_stats (game_id, player_id, innings_outs, team_code) VALUES (?, ?, ?, ?)",
+                ("20010405A" if index == 0 else "20010406A", player_id, 9 + index, team),
+            )
+        conn.commit()
+        conn.close()
+
+    def test_a_missing_row_with_one_team_is_created(self, tmp_path: Path) -> None:
+        db = tmp_path / "create.db"
+        _init_db(db).close()
+        self._add_game_rows(db, 300, "LG")
+
+        engine = create_engine(_url(db))
+        with engine.connect() as sa_conn:
+            plan = build_plan(sa_conn, domains=("pitching",), create_missing=True)
+
+        assert len(plan.creations) == 1
+        creation = plan.creations[0]
+        assert (creation.player_id, creation.season, creation.team_code) == (300, 2001, "LG")
+        assert creation.values == {"innings_outs": 19, "innings_pitched": 6.3}
+        assert plan.skipped == []
+
+    def test_two_teams_in_the_game_rows_are_not_created(self, tmp_path: Path) -> None:
+        db = tmp_path / "create_multi.db"
+        _init_db(db).close()
+        self._add_game_rows(db, 301, "LG")
+        self._add_game_rows(db, 301, "SSG")
+
+        engine = create_engine(_url(db))
+        with engine.connect() as sa_conn:
+            plan = build_plan(sa_conn, domains=("pitching",), create_missing=True)
+
+        assert plan.creations == []
+        assert [(s.player_id, s.reason) for s in plan.skipped] == [(301, "multi_team_game_rows")]
+
+    def test_an_existing_season_row_is_not_created(self, tmp_path: Path) -> None:
+        db = tmp_path / "create_existing.db"
+        conn = _init_db(db)
+        conn.execute(
+            "INSERT INTO player_season_pitching VALUES (1, 100, 2001, 'REGULAR', 'KBO1', 'CRAWLER', 'LG', 12, 4.0, NULL)",
+        )
+        conn.execute(
+            "INSERT INTO game_pitching_stats (id, game_id, player_id, innings_outs, team_code) VALUES (1, '20010405A', 100, 16, 'LG')"
+        )
+        conn.commit()
+        conn.close()
+
+        engine = create_engine(_url(db))
+        with engine.connect() as sa_conn:
+            plan = build_plan(sa_conn, domains=("pitching",), create_missing=True)
+
+        assert plan.creations == []
+        assert len(plan.updates) == 1
+
+    def test_creation_apply_needs_the_second_guard(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        db = tmp_path / "create_guard.db"
+        _init_db(db).close()
+        self._add_game_rows(db, 300, "LG")
+        monkeypatch.setenv(GUARD_ENV, "1")
+        monkeypatch.delenv(CREATE_GUARD_ENV, raising=False)
+
+        rc = main(["--database-url", _url(db), "--create-missing", "--apply"])
+
+        assert rc == 3
+        with sqlite3.connect(db) as check:
+            assert check.execute("SELECT COUNT(*) FROM player_season_pitching").fetchone() == (0,)
+
+    def test_creation_apply_inserts_the_row_and_a_backup(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        db = tmp_path / "create_apply.db"
+        _init_db(db).close()
+        self._add_game_rows(db, 300, "LG")
+        backup_dir = tmp_path / "backups"
+        monkeypatch.setenv(GUARD_ENV, "1")
+        monkeypatch.setenv(CREATE_GUARD_ENV, "1")
+
+        rc = main(["--database-url", _url(db), "--create-missing", "--apply", "--backup-dir", str(backup_dir)])
+
+        assert rc == 0
+        with sqlite3.connect(db) as check:
+            row = check.execute(
+                "SELECT player_id, season, league, level, team_code, source, innings_outs, innings_pitched "
+                "FROM player_season_pitching",
+            ).fetchone()
+        assert row == (300, 2001, "REGULAR", "KBO1", "LG", "ROLLUP", 19, 6.3)
+        backup = next(backup_dir.glob("season_row_create_*.csv"))
+        lines = backup.read_text(encoding="utf-8").splitlines()
+        assert lines[0] == "domain,table,player_id,season,team_code,column,value"
+        assert "pitching,player_season_pitching,300,2001,LG,innings_outs,19" in lines
