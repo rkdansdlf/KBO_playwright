@@ -234,6 +234,23 @@ curl -s localhost:8000/status  # build.git_sha
 
 ---
 
+### 5.6 2026 신선도 결손 42경기 조사 (2026-12-22, 읽기 전용)
+
+대상: `data/audit_20261221/freshness_2026_actionable.json` (12-18 게이트의 2026 issue 목록,
+12-21 등가 확인과 일치). 42경기 전부 `COMPLETED`다.
+
+| 원인 | 경기 | 실측 | 성질 |
+|---|---|---|---|
+| `untrusted_relay` | 37 | `game_validation_metrics` 없음 31 · `unverified` 2 · `provisionally_valid` 4 | 재검증 후보 28(릴레이/PBP 500~800행 보유) · 원천 의존 9(PBP 0) |
+| `missing_events` | 9 | 전부 포스트시즌(10-27~11-08), lineups·innings·pitching은 있으나 PBP 0 | 원천 의존(릴레이 미수집) |
+| `missing_starting_pitchers` | 6 | 2026-08-20 5경기(투구 행 8~14 존재, validation `verified`) + 7-11 올스타 | **즉시 수리 가능 후보** (`backfill_starting_pitchers_from_stats`, 운영 쓰기) |
+| `missing_lineups`/`inning_scores`/`pitching_stats` | 1 | 같은 경기 `20260711WEEA0`(올스타) | 상세 재수집 필요 |
+| `missing_review_wpa` | 687 | 2024/2025 전 경기와 같은 구조적 패턴 | 구조적 |
+
+2024·2025는 전 경기가 `missing_review_wpa` 하나뿐이고, 2007년 이전은 여러 범주가 함께
+빠진 source-limited 구간이다. 즉 신선도 게이트의 큰 수는 **역사·구조적 결손**이고,
+최근 시즌의 실제 조치 가능분은 위 표의 42경기다.
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
@@ -493,21 +510,3 @@ apply 예외(재시도 금지) · 독립 검증 실패 · 커밋 직전 종료 �
 6. 신원 중복·불가능 결정·NULL 투수 정리(검증기 선택 규칙과 함께).
 7. 호스트 백업으로 실제 복원 훈련(RPO/RTO 확정).
 8. 신선도 게이트 `missing_start_time` 조사.
-
-### 5.6 2026 신선도 결손 42경기 조사 (2026-12-22, 읽기 전용)
-
-대상: `data/audit_20261221/freshness_2026_actionable.json` (12-18 게이트의 2026 issue 목록,
-12-21 등가 확인과 일치). 42경기 전부 `COMPLETED`다.
-
-| 원인 | 경기 | 실측 | 성질 |
-|---|---|---|---|
-| `untrusted_relay` | 37 | `game_validation_metrics` 없음 31 · `unverified` 2 · `provisionally_valid` 4 | 재검증 후보 28(릴레이/PBP 500~800행 보유) · 원천 의존 9(PBP 0) |
-| `missing_events` | 9 | 전부 포스트시즌(10-27~11-08), lineups·innings·pitching은 있으나 PBP 0 | 원천 의존(릴레이 미수집) |
-| `missing_starting_pitchers` | 6 | 2026-08-20 5경기(투구 행 8~14 존재, validation `verified`) + 7-11 올스타 | **즉시 수리 가능 후보** (`backfill_starting_pitchers_from_stats`, 운영 쓰기) |
-| `missing_lineups`/`inning_scores`/`pitching_stats` | 1 | 같은 경기 `20260711WEEA0`(올스타) | 상세 재수집 필요 |
-| `missing_review_wpa` | 687 | 2024/2025 전 경기와 같은 구조적 패턴 | 구조적 |
-
-2024·2025는 전 경기가 `missing_review_wpa` 하나뿐이고, 2007년 이전은 여러 범주가 함께
-빠진 source-limited 구간이다. 즉 신선도 게이트의 큰 수는 **역사·구조적 결손**이고,
-최근 시즌의 실제 조치 가능분은 위 표의 42경기다.
-
