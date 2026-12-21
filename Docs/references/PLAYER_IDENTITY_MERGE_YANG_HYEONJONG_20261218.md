@@ -128,3 +128,10 @@ KBO_ALLOW_PLAYER_MERGE=1 ./venv/bin/python -m scripts.maintenance.merge_player_i
 4. `55370`은 동명이인으로 유지합니다. 다만 `player_identities`의 양현종 행이 55370(`players.id=850`)에 붙어 있고, `player_season_pitching:55370_2026_KIA_REGULAR` 같은 잔재 청크도 검색에 노출됩니다(투구 원본 행 0). 별도 정비 대상입니다.
 5. 스모크 1위를 차지한 `77637_2026_KH_REGULAR`(타격) 청크는 투수 77637에 붙은 타격 데이터로 보여 별도 확인이 필요합니다.
 6. `merge_player_identity.py`는 현재 계획·적용을 테이블 단위로 교차 실행합니다. 다음 병합 전에 **plan-first**로 바꿔 dry-run과 apply를 구조적으로 일치시켜야 합니다.
+
+## 후속 실측 (2026-12-21)
+
+- **2010 KIA 29G 확인**: 시즌 행 `517516`(29G·498아웃·79실점·75자책)이 `game_pitching_stats` 합계(29G·498·79·75)와 정확히 일치. `player_game_pitching`에는 2010 행이 없다.
+- **2020 재산출 비교**: 시즌 행 `471956`(29G·480아웃·94실점·85자책·3-6) vs 두 경기 테이블 합계 **31G·517아웃·99실점·90자책**. 병합 후 `player_game_pitching`과 `game_pitching_stats`가 517/99/90으로 **일치**하므로, 시즌 행이 2경기(37아웃·5실점·5자책) 짧습니다. 수동 행 수정 대신 시즌 재산출(player→team)로 고쳐야 하며 아직 쓰지 않았습니다.
+- **55370 잔재 청크 정리**: `player_season_pitching:55370_2026_KIA_REGULAR`(ACTIVE)은 원본 투구 행이 0이라 lifecycle 폐기(`DELETED`). 백업: `data/repair_backups/player_55370_rag_cleanup_20261221T135830Z.json`. `player_identities`의 양현종 행이 55370(`players.id=850`)에 붙은 것은 유지합니다(2006년생 3루수 본인 행).
+- **`77637_2026_KH_REGULAR` 타격 청크 조사**: 원본은 `player_season_batting.id=487301`(77637, 2026 REGULAR KH, 12G·36AB, `source=ROLLUP`)이고 청크 `1304115`는 ACTIVE입니다. 77637의 2026 타격 경기 행(`player_game_batting`·`game_batting_stats`·`game_lineups`)은 **0**이며 KIA 투수 신원과 모순됩니다. 55370은 자기 2026 KH 행(`487576`, 15G·40AB)과 경기 행을 보유합니다. **데이터 오귀속 후보**로, 행 삭제 여부는 승인 대기입니다(미수정).
