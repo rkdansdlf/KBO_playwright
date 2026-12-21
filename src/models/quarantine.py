@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from sqlalchemy import JSON, Column, DateTime, Integer, String, Text
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import JSON, DateTime, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
 
 from src.models.base import Base, TimestampMixin
 
@@ -12,18 +16,22 @@ class QuarantinedRecord(Base, TimestampMixin):
 
     __tablename__ = "quarantined_records"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    game_id = Column(String(20), nullable=True, index=True)
-    entity_type = Column(String(32), nullable=False, index=True)  # 'batting', 'pitching', 'game', 'pbp'
-    entity_id = Column(String(64), nullable=True)
-    rule_id = Column(String(32), nullable=False, index=True)
-    severity = Column(String(16), nullable=False)  # 'ERROR', 'WARNING'
-    failure_reason = Column(Text, nullable=False)
-    raw_payload = Column(JSON, nullable=False)
-    source = Column(String(64), nullable=False, default="kbo_official")
-    status = Column(String(16), nullable=False, default="PENDING", index=True)  # 'PENDING', 'RECONCILED', 'DISCARDED'
-    retry_count = Column(Integer, nullable=False, default=0)
-    resolved_at = Column(DateTime, nullable=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    game_id: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    entity_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, index=True
+    )  # 'batting', 'pitching', 'game', 'pbp'
+    entity_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rule_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)  # 'ERROR', 'WARNING'
+    failure_reason: Mapped[str] = mapped_column(Text, nullable=False)
+    raw_payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    source: Mapped[str] = mapped_column(String(64), nullable=False, default="kbo_official")
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="PENDING", index=True
+    )  # 'PENDING', 'RECONCILED', 'DISCARDED'
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 __all__ = ["QuarantinedRecord"]

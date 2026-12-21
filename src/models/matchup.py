@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from sqlalchemy import (
-    Column,
     Float,
     ForeignKey,
     Integer,
@@ -11,6 +12,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
 )
+from sqlalchemy.orm import Mapped, mapped_column
 
 from src.models.base import Base, TimestampMixin
 
@@ -30,37 +32,39 @@ class BatterTeamSplit(Base, TimestampMixin):
         ),
     )
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    season_year = Column(Integer, nullable=False)
-    league_type_code = Column(Integer, nullable=False)
-    player_id = Column(Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False)
-    player_name = Column(String(64), nullable=False)
-    team_code = Column(String(20), nullable=False)
-    opponent_team_code = Column(String(20), nullable=False)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    season_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    league_type_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    player_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False
+    )
+    player_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    team_code: Mapped[str] = mapped_column(String(20), nullable=False)
+    opponent_team_code: Mapped[str] = mapped_column(String(20), nullable=False)
 
     # Aggregated Stats
-    games = Column(Integer, default=0)
-    plate_appearances = Column(Integer, default=0)
-    at_bats = Column(Integer, default=0)
-    runs = Column(Integer, default=0)
-    hits = Column(Integer, default=0)
-    doubles = Column(Integer, default=0)
-    triples = Column(Integer, default=0)
-    home_runs = Column(Integer, default=0)
-    rbi = Column(Integer, default=0)
-    walks = Column(Integer, default=0)
-    intentional_walks = Column(Integer, default=0)
-    hbp = Column(Integer, default=0)
-    strikeouts = Column(Integer, default=0)
-    stolen_bases = Column(Integer, default=0)
-    caught_stealing = Column(Integer, default=0)
-    gdp = Column(Integer, default=0)
+    games: Mapped[int | None] = mapped_column(Integer, default=0)
+    plate_appearances: Mapped[int | None] = mapped_column(Integer, default=0)
+    at_bats: Mapped[int | None] = mapped_column(Integer, default=0)
+    runs: Mapped[int | None] = mapped_column(Integer, default=0)
+    hits: Mapped[int | None] = mapped_column(Integer, default=0)
+    doubles: Mapped[int | None] = mapped_column(Integer, default=0)
+    triples: Mapped[int | None] = mapped_column(Integer, default=0)
+    home_runs: Mapped[int | None] = mapped_column(Integer, default=0)
+    rbi: Mapped[int | None] = mapped_column(Integer, default=0)
+    walks: Mapped[int | None] = mapped_column(Integer, default=0)
+    intentional_walks: Mapped[int | None] = mapped_column(Integer, default=0)
+    hbp: Mapped[int | None] = mapped_column(Integer, default=0)
+    strikeouts: Mapped[int | None] = mapped_column(Integer, default=0)
+    stolen_bases: Mapped[int | None] = mapped_column(Integer, default=0)
+    caught_stealing: Mapped[int | None] = mapped_column(Integer, default=0)
+    gdp: Mapped[int | None] = mapped_column(Integer, default=0)
 
     # Derived Stats
-    avg = Column(Float)
-    obp = Column(Float)
-    slg = Column(Float)
-    ops = Column(Float)
+    avg: Mapped[float | None] = mapped_column(Float)
+    obp: Mapped[float | None] = mapped_column(Float)
+    slg: Mapped[float | None] = mapped_column(Float)
+    ops: Mapped[float | None] = mapped_column(Float)
 
 
 class PitcherTeamSplit(Base, TimestampMixin):
@@ -78,30 +82,32 @@ class PitcherTeamSplit(Base, TimestampMixin):
         ),
     )
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    season_year = Column(Integer, nullable=False)
-    league_type_code = Column(Integer, nullable=False)
-    player_id = Column(Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False)
-    player_name = Column(String(64), nullable=False)
-    team_code = Column(String(20), nullable=False)
-    opponent_team_code = Column(String(20), nullable=False)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    season_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    league_type_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    player_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False
+    )
+    player_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    team_code: Mapped[str] = mapped_column(String(20), nullable=False)
+    opponent_team_code: Mapped[str] = mapped_column(String(20), nullable=False)
 
     # Aggregated Stats
-    games = Column(Integer, default=0)
-    innings_outs = Column(Integer, default=0)
-    innings_pitched = Column(Numeric(5, 3))
-    batters_faced = Column(Integer, default=0)
-    pitches = Column(Integer, default=0)
-    hits_allowed = Column(Integer, default=0)
-    runs_allowed = Column(Integer, default=0)
-    earned_runs = Column(Integer, default=0)
-    home_runs_allowed = Column(Integer, default=0)
-    walks_allowed = Column(Integer, default=0)
-    strikeouts = Column(Integer, default=0)
+    games: Mapped[int | None] = mapped_column(Integer, default=0)
+    innings_outs: Mapped[int | None] = mapped_column(Integer, default=0)
+    innings_pitched: Mapped[Decimal | None] = mapped_column(Numeric(5, 3))
+    batters_faced: Mapped[int | None] = mapped_column(Integer, default=0)
+    pitches: Mapped[int | None] = mapped_column(Integer, default=0)
+    hits_allowed: Mapped[int | None] = mapped_column(Integer, default=0)
+    runs_allowed: Mapped[int | None] = mapped_column(Integer, default=0)
+    earned_runs: Mapped[int | None] = mapped_column(Integer, default=0)
+    home_runs_allowed: Mapped[int | None] = mapped_column(Integer, default=0)
+    walks_allowed: Mapped[int | None] = mapped_column(Integer, default=0)
+    strikeouts: Mapped[int | None] = mapped_column(Integer, default=0)
 
     # Derived Stats
-    era = Column(Float)
-    whip = Column(Float)
+    era: Mapped[float | None] = mapped_column(Float)
+    whip: Mapped[float | None] = mapped_column(Float)
 
 
 class BatterStadiumSplit(Base, TimestampMixin):
@@ -119,30 +125,32 @@ class BatterStadiumSplit(Base, TimestampMixin):
         ),
     )
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    season_year = Column(Integer, nullable=False)
-    league_type_code = Column(Integer, nullable=False)
-    player_id = Column(Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False)
-    player_name = Column(String(64), nullable=False)
-    team_code = Column(String(20), nullable=False)
-    stadium_name = Column(String(100), nullable=False)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    season_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    league_type_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    player_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False
+    )
+    player_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    team_code: Mapped[str] = mapped_column(String(20), nullable=False)
+    stadium_name: Mapped[str] = mapped_column(String(100), nullable=False)
 
-    games = Column(Integer, default=0)
-    plate_appearances = Column(Integer, default=0)
-    at_bats = Column(Integer, default=0)
-    runs = Column(Integer, default=0)
-    hits = Column(Integer, default=0)
-    doubles = Column(Integer, default=0)
-    triples = Column(Integer, default=0)
-    home_runs = Column(Integer, default=0)
-    rbi = Column(Integer, default=0)
-    walks = Column(Integer, default=0)
-    strikeouts = Column(Integer, default=0)
+    games: Mapped[int | None] = mapped_column(Integer, default=0)
+    plate_appearances: Mapped[int | None] = mapped_column(Integer, default=0)
+    at_bats: Mapped[int | None] = mapped_column(Integer, default=0)
+    runs: Mapped[int | None] = mapped_column(Integer, default=0)
+    hits: Mapped[int | None] = mapped_column(Integer, default=0)
+    doubles: Mapped[int | None] = mapped_column(Integer, default=0)
+    triples: Mapped[int | None] = mapped_column(Integer, default=0)
+    home_runs: Mapped[int | None] = mapped_column(Integer, default=0)
+    rbi: Mapped[int | None] = mapped_column(Integer, default=0)
+    walks: Mapped[int | None] = mapped_column(Integer, default=0)
+    strikeouts: Mapped[int | None] = mapped_column(Integer, default=0)
 
-    avg = Column(Float)
-    obp = Column(Float)
-    slg = Column(Float)
-    ops = Column(Float)
+    avg: Mapped[float | None] = mapped_column(Float)
+    obp: Mapped[float | None] = mapped_column(Float)
+    slg: Mapped[float | None] = mapped_column(Float)
+    ops: Mapped[float | None] = mapped_column(Float)
 
 
 class BatterVsStarter(Base, TimestampMixin):
@@ -153,25 +161,29 @@ class BatterVsStarter(Base, TimestampMixin):
         UniqueConstraint("season_year", "league_type_code", "player_id", "pitcher_name", name="uq_batter_vs_starter"),
     )
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    season_year = Column(Integer, nullable=False)
-    league_type_code = Column(Integer, nullable=False)
-    player_id = Column(Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False)
-    player_name = Column(String(64), nullable=False)
-    pitcher_name = Column(String(64), nullable=False)  # Only string available commonly for opposing starter
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    season_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    league_type_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    player_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False
+    )
+    player_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    pitcher_name: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )  # Only string available commonly for opposing starter
 
-    games = Column(Integer, default=0)
-    plate_appearances = Column(Integer, default=0)
-    at_bats = Column(Integer, default=0)
-    hits = Column(Integer, default=0)
-    home_runs = Column(Integer, default=0)
-    walks = Column(Integer, default=0)
-    strikeouts = Column(Integer, default=0)
+    games: Mapped[int | None] = mapped_column(Integer, default=0)
+    plate_appearances: Mapped[int | None] = mapped_column(Integer, default=0)
+    at_bats: Mapped[int | None] = mapped_column(Integer, default=0)
+    hits: Mapped[int | None] = mapped_column(Integer, default=0)
+    home_runs: Mapped[int | None] = mapped_column(Integer, default=0)
+    walks: Mapped[int | None] = mapped_column(Integer, default=0)
+    strikeouts: Mapped[int | None] = mapped_column(Integer, default=0)
 
-    avg = Column(Float)
-    obp = Column(Float)
-    slg = Column(Float)
-    ops = Column(Float)
+    avg: Mapped[float | None] = mapped_column(Float)
+    obp: Mapped[float | None] = mapped_column(Float)
+    slg: Mapped[float | None] = mapped_column(Float)
+    ops: Mapped[float | None] = mapped_column(Float)
 
 
 class MatchupBvP(Base, TimestampMixin):
@@ -180,30 +192,34 @@ class MatchupBvP(Base, TimestampMixin):
     __tablename__ = "matchup_bvp"
     __table_args__ = (UniqueConstraint("batter_id", "pitcher_id", name="uq_matchup_bvp"),)
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    batter_id = Column(Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True)
-    batter_name = Column(String(64))
-    pitcher_id = Column(Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True)
-    pitcher_name = Column(String(64))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    batter_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    batter_name: Mapped[str | None] = mapped_column(String(64))
+    pitcher_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    pitcher_name: Mapped[str | None] = mapped_column(String(64))
 
     # Aggregated Stats
-    plate_appearances = Column(Integer, default=0)
-    at_bats = Column(Integer, default=0)
-    hits = Column(Integer, default=0)
-    doubles = Column(Integer, default=0)
-    triples = Column(Integer, default=0)
-    home_runs = Column(Integer, default=0)
-    rbi = Column(Integer, default=0)
-    walks = Column(Integer, default=0)
-    hbp = Column(Integer, default=0)
-    strikeouts = Column(Integer, default=0)
-    sacrifice_flies = Column(Integer, default=0)
+    plate_appearances: Mapped[int | None] = mapped_column(Integer, default=0)
+    at_bats: Mapped[int | None] = mapped_column(Integer, default=0)
+    hits: Mapped[int | None] = mapped_column(Integer, default=0)
+    doubles: Mapped[int | None] = mapped_column(Integer, default=0)
+    triples: Mapped[int | None] = mapped_column(Integer, default=0)
+    home_runs: Mapped[int | None] = mapped_column(Integer, default=0)
+    rbi: Mapped[int | None] = mapped_column(Integer, default=0)
+    walks: Mapped[int | None] = mapped_column(Integer, default=0)
+    hbp: Mapped[int | None] = mapped_column(Integer, default=0)
+    strikeouts: Mapped[int | None] = mapped_column(Integer, default=0)
+    sacrifice_flies: Mapped[int | None] = mapped_column(Integer, default=0)
 
     # Derived
-    avg = Column(Float)
-    obp = Column(Float)
-    slg = Column(Float)
-    ops = Column(Float)
+    avg: Mapped[float | None] = mapped_column(Float)
+    obp: Mapped[float | None] = mapped_column(Float)
+    slg: Mapped[float | None] = mapped_column(Float)
+    ops: Mapped[float | None] = mapped_column(Float)
 
 
 class BatterSplit(Base, TimestampMixin):
@@ -212,23 +228,25 @@ class BatterSplit(Base, TimestampMixin):
     __tablename__ = "matchup_batter_splits"
     __table_args__ = (UniqueConstraint("player_id", "season_year", "split_type", name="uq_batter_split"),)
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    player_id = Column(Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True)
-    season_year = Column(Integer, nullable=False)
-    split_type = Column(String(20), nullable=False)  # 'RISP', 'LHP', 'RHP'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    player_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    season_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    split_type: Mapped[str] = mapped_column(String(20), nullable=False)  # 'RISP', 'LHP', 'RHP'
 
-    plate_appearances = Column(Integer, default=0)
-    at_bats = Column(Integer, default=0)
-    hits = Column(Integer, default=0)
-    home_runs = Column(Integer, default=0)
-    rbi = Column(Integer, default=0)
-    walks = Column(Integer, default=0)
-    strikeouts = Column(Integer, default=0)
+    plate_appearances: Mapped[int | None] = mapped_column(Integer, default=0)
+    at_bats: Mapped[int | None] = mapped_column(Integer, default=0)
+    hits: Mapped[int | None] = mapped_column(Integer, default=0)
+    home_runs: Mapped[int | None] = mapped_column(Integer, default=0)
+    rbi: Mapped[int | None] = mapped_column(Integer, default=0)
+    walks: Mapped[int | None] = mapped_column(Integer, default=0)
+    strikeouts: Mapped[int | None] = mapped_column(Integer, default=0)
 
-    avg = Column(Float)
-    obp = Column(Float)
-    slg = Column(Float)
-    ops = Column(Float)
+    avg: Mapped[float | None] = mapped_column(Float)
+    obp: Mapped[float | None] = mapped_column(Float)
+    slg: Mapped[float | None] = mapped_column(Float)
+    ops: Mapped[float | None] = mapped_column(Float)
 
 
 class PitcherSplit(Base, TimestampMixin):
@@ -237,20 +255,22 @@ class PitcherSplit(Base, TimestampMixin):
     __tablename__ = "matchup_pitcher_splits"
     __table_args__ = (UniqueConstraint("player_id", "season_year", "split_type", name="uq_pitcher_split"),)
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    player_id = Column(Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True)
-    season_year = Column(Integer, nullable=False)
-    split_type = Column(String(20), nullable=False)  # 'vsLHB', 'vsRHB', 'RISP'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    player_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    season_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    split_type: Mapped[str] = mapped_column(String(20), nullable=False)  # 'vsLHB', 'vsRHB', 'RISP'
 
-    batters_faced = Column(Integer, default=0)
-    innings_outs = Column(Integer, default=0)
-    hits_allowed = Column(Integer, default=0)
-    home_runs_allowed = Column(Integer, default=0)
-    walks_allowed = Column(Integer, default=0)
-    strikeouts = Column(Integer, default=0)
+    batters_faced: Mapped[int | None] = mapped_column(Integer, default=0)
+    innings_outs: Mapped[int | None] = mapped_column(Integer, default=0)
+    hits_allowed: Mapped[int | None] = mapped_column(Integer, default=0)
+    home_runs_allowed: Mapped[int | None] = mapped_column(Integer, default=0)
+    walks_allowed: Mapped[int | None] = mapped_column(Integer, default=0)
+    strikeouts: Mapped[int | None] = mapped_column(Integer, default=0)
 
-    avg_against = Column(Float)
-    whip = Column(Float)
+    avg_against: Mapped[float | None] = mapped_column(Float)
+    whip: Mapped[float | None] = mapped_column(Float)
 
 
 class BatterHomeAwaySplit(Base, TimestampMixin):
@@ -259,30 +279,32 @@ class BatterHomeAwaySplit(Base, TimestampMixin):
     __tablename__ = "matchup_batter_home_away"
     __table_args__ = (UniqueConstraint("player_id", "season_year", "location", name="uq_batter_home_away"),)
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    player_id = Column(Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True)
-    season_year = Column(Integer, nullable=False)
-    location = Column(String(4), nullable=False)  # 'HOME' or 'AWAY'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    player_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    season_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    location: Mapped[str] = mapped_column(String(4), nullable=False)  # 'HOME' or 'AWAY'
 
-    games = Column(Integer, default=0)
-    plate_appearances = Column(Integer, default=0)
-    at_bats = Column(Integer, default=0)
-    hits = Column(Integer, default=0)
-    doubles = Column(Integer, default=0)
-    triples = Column(Integer, default=0)
-    home_runs = Column(Integer, default=0)
-    rbi = Column(Integer, default=0)
-    walks = Column(Integer, default=0)
-    strikeouts = Column(Integer, default=0)
-    stolen_bases = Column(Integer, default=0)
-    caught_stealing = Column(Integer, default=0)
-    hbp = Column(Integer, default=0)
-    sacrifice_flies = Column(Integer, default=0)
+    games: Mapped[int | None] = mapped_column(Integer, default=0)
+    plate_appearances: Mapped[int | None] = mapped_column(Integer, default=0)
+    at_bats: Mapped[int | None] = mapped_column(Integer, default=0)
+    hits: Mapped[int | None] = mapped_column(Integer, default=0)
+    doubles: Mapped[int | None] = mapped_column(Integer, default=0)
+    triples: Mapped[int | None] = mapped_column(Integer, default=0)
+    home_runs: Mapped[int | None] = mapped_column(Integer, default=0)
+    rbi: Mapped[int | None] = mapped_column(Integer, default=0)
+    walks: Mapped[int | None] = mapped_column(Integer, default=0)
+    strikeouts: Mapped[int | None] = mapped_column(Integer, default=0)
+    stolen_bases: Mapped[int | None] = mapped_column(Integer, default=0)
+    caught_stealing: Mapped[int | None] = mapped_column(Integer, default=0)
+    hbp: Mapped[int | None] = mapped_column(Integer, default=0)
+    sacrifice_flies: Mapped[int | None] = mapped_column(Integer, default=0)
 
-    avg = Column(Float)
-    obp = Column(Float)
-    slg = Column(Float)
-    ops = Column(Float)
+    avg: Mapped[float | None] = mapped_column(Float)
+    obp: Mapped[float | None] = mapped_column(Float)
+    slg: Mapped[float | None] = mapped_column(Float)
+    ops: Mapped[float | None] = mapped_column(Float)
 
 
 class PitcherHomeAwaySplit(Base, TimestampMixin):
@@ -291,20 +313,22 @@ class PitcherHomeAwaySplit(Base, TimestampMixin):
     __tablename__ = "matchup_pitcher_home_away"
     __table_args__ = (UniqueConstraint("player_id", "season_year", "location", name="uq_pitcher_home_away"),)
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    player_id = Column(Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True)
-    season_year = Column(Integer, nullable=False)
-    location = Column(String(4), nullable=False)  # 'HOME' or 'AWAY'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    player_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("player_basic.player_id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    season_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    location: Mapped[str] = mapped_column(String(4), nullable=False)  # 'HOME' or 'AWAY'
 
-    games = Column(Integer, default=0)
-    innings_outs = Column(Integer, default=0)
-    hits_allowed = Column(Integer, default=0)
-    home_runs_allowed = Column(Integer, default=0)
-    walks_allowed = Column(Integer, default=0)
-    strikeouts = Column(Integer, default=0)
-    runs_allowed = Column(Integer, default=0)
-    earned_runs = Column(Integer, default=0)
+    games: Mapped[int | None] = mapped_column(Integer, default=0)
+    innings_outs: Mapped[int | None] = mapped_column(Integer, default=0)
+    hits_allowed: Mapped[int | None] = mapped_column(Integer, default=0)
+    home_runs_allowed: Mapped[int | None] = mapped_column(Integer, default=0)
+    walks_allowed: Mapped[int | None] = mapped_column(Integer, default=0)
+    strikeouts: Mapped[int | None] = mapped_column(Integer, default=0)
+    runs_allowed: Mapped[int | None] = mapped_column(Integer, default=0)
+    earned_runs: Mapped[int | None] = mapped_column(Integer, default=0)
 
-    era = Column(Float)
-    whip = Column(Float)
-    avg_against = Column(Float)
+    era: Mapped[float | None] = mapped_column(Float)
+    whip: Mapped[float | None] = mapped_column(Float)
+    avg_against: Mapped[float | None] = mapped_column(Float)
