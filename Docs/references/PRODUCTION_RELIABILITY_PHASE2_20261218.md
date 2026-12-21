@@ -194,7 +194,7 @@ curl -s localhost:8000/status  # build.git_sha
 
 | 수리 항목 | 문서상 기대 | 현재 실측 | 판정 |
 |---|---|---|---|
-| 올스타 시즌 행 (`YYYY006`, code 6) | 13행 | **1행** (202606) | 유실 |
+| 올스타 시즌 행 (`YYYY06`, code 6) | 13행 | **1행** (202606) | 유실 |
 | 올스타 RAG 청크 metadata | 190청크 전부 code 6 | 134청크 중 code 6 **26** (code 0 **108**) | 유실 |
 | 2024 볼넷 재수집 | 5,262 | **5,262** | 유지 |
 | 2026 사구 bbhp | 838 | **841** | 부분(-3 차이) |
@@ -281,6 +281,42 @@ PBP가 없는 포스트시즌 경기(`20261027HTSS0` … `20261108KTSS0`)로, �
 현재 닫을 수 없다(SOURCE_LIMITED).
 
 상태 원장 영향: 수리 후 `state check` = **MATCH**(역행 없음), `observe`로 generation 2 승격.
+
+### 5.9 올스타 수리 계획 (확정안, 드라이런 대기)
+
+현재 상태(2026-12-22 실측): code 6 시즌 행 **1**(`202606`) · EA/WE 경기 **13** 중 **12개가
+정규시즌(code 0)** · 2024/2025 올스타 경기 **없음** · 올스타 경기 RAG 청크 code 0 **108** /
+code 6 **26** · 의사 팀 시즌 행 선수 타격 11·투구 23, 팀 타격 9·투구 13.
+
+코드 대조로 확정한 계약(수정 전 계획안의 오류 포함):
+
+- **`season_id`는 `year * 100 + code` = `YYYY06`** (예: `202606`)이다.
+  `repair_season_classification`(L326·L410)과 `build_rag_index`(`_SEASON_ID_YEAR_MULTIPLIER=100`)가
+  같은 규약을 쓴다. 이전 계획안의 `YYYY006`은 12-07 문서의 낡은 서술이었고 **틀렸다**
+  (`src/utils/season_classification.py`의 주석도 함께 정정했다).
+- `repair_season_classification`은 이미 ALLSTAR를 인식한다(`_is_allstar_game`).
+- `backfill_rag_league_type_codes`는 **5개 game-scoped 소스만** 처리한다
+  (`GAME_SCOPED_SOURCES`). 나머지 `source_table`의 잔여 code 0은 별도 집계가 필요하다.
+- ALLSTAR는 `_INDEXED_SEASON_TYPE_CODES`에 없으므로 신규 재인덱싱 대상이 아니다
+  (기존 청크의 메타데이터만 정본 코드로 정합하는 정책 유지).
+
+단계(의존성 A → B → C → E, D는 별도):
+
+| 단계 | 범위 | 방법 | 검증 |
+|---|---|---|---|
+| A | 시즌행 12 + 경기 재지정 12 | `repair_season_classification --year Y --json` 우선, 안 되면 백업 있는 직접 SQL | code6 시즌 13, EA/WE 경기 전부 code6 |
+| B | RAG 메타 | `backfill_rag_league_type_codes`(5소스) + source_table별 잔여 code 0 집계 | 올스타 경기 청크 전부 code6 |
+| C | 의사 팀 시즌 행·오염 선수 행 | 현재 DB 기준 재도출 → 행 단위 백업 → 정리 → 팀 재집계 | 선수 PA == 팀 PA, 2026 게이트 PASS |
+| D | 2024/2025 2경기 + `20260711WEEA0` 상세 결손 | 크롤(원천 차단 시 SOURCE_LIMITED) | 경기·시즌행·청크 존재 |
+| E | 전체 | 회귀 팩·품질 게이트·**state 수리 지문 등록** | 재발 감지 가능 |
+
+A의 선행 확인: `SEASON_DATE_RULES`는 **2023–2026만** 보유한다. 따라서 2010–2019·2022는
+스크립트 dry-run이 "No complete season calendar"로 계획을 못 낼 가능성이 크고, 그 경우
+대안은 ① 역사 달력 규칙 추가(근거 데이터 필요) ② 백업 있는 직접 SQL 중 하나다.
+
+**현재 차단**: `DATABASE_URL`(`bega_prod_user`) 비밀번호 인증 실패. `READONLY_DB_URL`은
+접속되지만 `kbo_readonly`가 테이블 104개 중 0개만 읽을 수 있어 드라이런에 쓸 수 없다.
+자격증명 갱신 후 A·B 드라이런과 잔여 code 0 집계를 실행한다.
 
 ## 8. 복원 감지와 수리 원장 설계
 
