@@ -155,6 +155,44 @@ class TestPitchingPlanning:
         assert [u.row_id for u in plan.updates] == [1]
         assert plan.skipped == []
 
+    def test_null_outs_and_pitched_are_filled_from_game_rows(self, tmp_path: Path) -> None:
+        db = tmp_path / "nulls.db"
+        conn = _init_db(db)
+        conn.execute(
+            "INSERT INTO player_season_pitching VALUES (1, 100, 2001, 'REGULAR', 'KBO1', 'PROFILE', 'LG', NULL, NULL, NULL)",
+        )
+        conn.execute("INSERT INTO game_pitching_stats VALUES (1, '20010405A', 100, 12)")
+        conn.commit()
+        conn.close()
+
+        engine = create_engine(_url(db))
+        with engine.connect() as sa_conn:
+            plan = build_plan(sa_conn, domains=("pitching",))
+
+        assert len(plan.updates) == 1
+        assert plan.updates[0].stored_value is None
+        assert plan.updates[0].new_value == 12
+        assert plan.updates[0].new_innings_pitched == 4.0
+
+    def test_skips_when_syncing_would_lower_stored_innings_pitched(self, tmp_path: Path) -> None:
+        db = tmp_path / "lower_ip.db"
+        conn = _init_db(db)
+        # Stored IP implies 30 outs, but the game rows only sum to 10: raising
+        # innings_outs to 10 would lower innings_pitched from 10.0 to 3.3.
+        conn.execute(
+            "INSERT INTO player_season_pitching VALUES (1, 100, 2001, 'REGULAR', 'KBO1', 'CRAWLER', 'LG', 5, 10.0, NULL)",
+        )
+        conn.execute("INSERT INTO game_pitching_stats VALUES (1, '20010405A', 100, 10)")
+        conn.commit()
+        conn.close()
+
+        engine = create_engine(_url(db))
+        with engine.connect() as sa_conn:
+            plan = build_plan(sa_conn, domains=("pitching",))
+
+        assert plan.updates == []
+        assert [(s.player_id, s.reason) for s in plan.skipped] == [(100, "innings_pitched_exceeds_game_sum")]
+
     def test_multi_row_missing_row_and_duplicate_game_rows_are_skipped(self, tmp_path: Path) -> None:
         db = tmp_path / "skips.db"
         conn = _init_db(db)

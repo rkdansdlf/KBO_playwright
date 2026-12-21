@@ -15,6 +15,10 @@ Contract
   ``league = 'REGULAR'`` and ``level = 'KBO1'`` row. Multi-row player-seasons
   (ambiguous split) and missing season rows (requires separate approval to insert)
   are skipped and reported.
+* **Never lowers a stored figure**: when ``innings_pitched`` is present and
+  implies more outs than the game rows sum to, the row is skipped and reported
+  (``innings_pitched_exceeds_game_sum``) instead of raising ``innings_outs``
+  while lowering ``innings_pitched``.
 * **Fail-closed duplicate game guard**: if any ``(game_id, player_id)`` duplicate
   exists in the regular-season game rows for a player-season, that player-season
   is skipped and reported instead of summed.
@@ -72,6 +76,7 @@ KBO1_LEVEL = "KBO1"
 REGULAR_LEAGUE_TYPE_NAME = "정규시즌"
 EXCLUDED_GAME_STATUSES = ("CANCELLED", "NO_GAME")
 FLOAT_TOLERANCE = 1e-6
+OUTS_PER_INNING = 3
 
 
 @dataclass(frozen=True)
@@ -189,7 +194,7 @@ def outs_to_innings_pitched(outs: int) -> float:
     columns equal ``round(innings_outs / 3.0, 1)``, so a three-decimal value
     would be the odd one out even though it is arithmetically closer.
     """
-    return round(outs / 3.0, 1)
+    return round(outs / OUTS_PER_INNING, 1)
 
 
 def _is_unreconciled_pa(
@@ -348,6 +353,193 @@ def load_season_rows(
     return grouped
 
 
+def _missing_row_skip(domain: Domain, ev: GameEvidence) -> SkippedItem:
+    return SkippedItem(
+        domain=domain,
+        reason="missing_season_row",
+        player_id=ev.player_id,
+        season=ev.season,
+        row_ids=(),
+        sources=(),
+        stored_value=None,
+        game_sum=ev.game_sum,
+        game_rows=ev.game_rows,
+        duplicate_game_rows=ev.duplicate_game_rows,
+        detail="no REGULAR/KBO1 season row exists (row creation requires separate approval)",
+    )
+
+
+def _multi_row_skips(domain: Domain, ev: GameEvidence, rows: list[SeasonRowSnapshot]) -> list[SkippedItem]:
+    combined_stored = sum(r.stored_value or 0 for r in rows)
+    if combined_stored >= ev.game_sum:
+        return []
+    return [
+        SkippedItem(
+            domain=domain,
+            reason="multi_season_rows",
+            player_id=ev.player_id,
+            season=ev.season,
+            row_ids=tuple(r.row_id for r in rows),
+            sources=tuple(str(r.source or "") for r in rows),
+            stored_value=combined_stored,
+            game_sum=ev.game_sum,
+            game_rows=ev.game_rows,
+            duplicate_game_rows=ev.duplicate_game_rows,
+            detail=f"{len(rows)} REGULAR/KBO1 season rows exist; combined={combined_stored} < game_sum={ev.game_sum}",
+        ),
+    ]
+
+
+def _duplicate_rows_skip(domain: Domain, ev: GameEvidence, row: SeasonRowSnapshot) -> SkippedItem:
+    return SkippedItem(
+        domain=domain,
+        reason="duplicate_game_rows",
+        player_id=ev.player_id,
+        season=ev.season,
+        row_ids=(row.row_id,),
+        sources=(str(row.source or ""),),
+        stored_value=row.stored_value,
+        game_sum=ev.game_sum,
+        game_rows=ev.game_rows,
+        duplicate_game_rows=ev.duplicate_game_rows,
+        detail=(
+            f"fail-closed: {ev.game_rows} game rows across {ev.distinct_games} distinct games "
+            f"({ev.duplicate_game_rows} duplicate)"
+        ),
+    )
+
+
+def _innings_pitched_skip(ev: GameEvidence, row: SeasonRowSnapshot) -> SkippedItem | None:
+    if row.stored_innings_pitched is None:
+        return None
+    implied_outs = round(row.stored_innings_pitched * OUTS_PER_INNING)
+    if implied_outs <= ev.game_sum:
+        return None
+    return SkippedItem(
+        domain="pitching",
+        reason="innings_pitched_exceeds_game_sum",
+        player_id=ev.player_id,
+        season=ev.season,
+        row_ids=(row.row_id,),
+        sources=(str(row.source or ""),),
+        stored_value=row.stored_value,
+        game_sum=ev.game_sum,
+        game_rows=ev.game_rows,
+        duplicate_game_rows=0,
+        detail=(
+            f"stored innings_pitched={row.stored_innings_pitched!r} implies {implied_outs} outs "
+            f"> game_sum={ev.game_sum}; raising innings_outs would lower innings_pitched"
+        ),
+    )
+
+
+def _pa_regression_skip(ev: GameEvidence, row: SeasonRowSnapshot) -> SkippedItem | None:
+    unrec_before = _is_unreconciled_pa(
+        row.stored_value,
+        row.at_bats,
+        row.walks,
+        row.hbp,
+        row.sacrifice_hits,
+        row.sacrifice_flies,
+    )
+    unrec_after = _is_unreconciled_pa(
+        ev.game_sum,
+        row.at_bats,
+        row.walks,
+        row.hbp,
+        row.sacrifice_hits,
+        row.sacrifice_flies,
+    )
+    unacc_before = _is_unaccounted_pa(
+        row.season,
+        row.stored_value,
+        row.at_bats,
+        row.walks,
+        row.hbp,
+        row.sacrifice_hits,
+        row.sacrifice_flies,
+    )
+    unacc_after = _is_unaccounted_pa(
+        row.season,
+        ev.game_sum,
+        row.at_bats,
+        row.walks,
+        row.hbp,
+        row.sacrifice_hits,
+        row.sacrifice_flies,
+    )
+    comp_sum = (
+        (row.at_bats or 0) + (row.walks or 0) + (row.hbp or 0) + (row.sacrifice_hits or 0) + (row.sacrifice_flies or 0)
+    )
+    if unrec_after and not unrec_before:
+        return SkippedItem(
+            domain="batting",
+            reason="pa_regression_unreconciled",
+            player_id=ev.player_id,
+            season=ev.season,
+            row_ids=(row.row_id,),
+            sources=(str(row.source or ""),),
+            stored_value=row.stored_value,
+            game_sum=ev.game_sum,
+            game_rows=ev.game_rows,
+            duplicate_game_rows=0,
+            detail=(
+                f"PA {row.stored_value!r} -> {ev.game_sum} would newly fail unreconciled_pa "
+                f"(AB+BB+HBP+SH+SF={comp_sum})"
+            ),
+        )
+    if unacc_after and not unacc_before:
+        return SkippedItem(
+            domain="batting",
+            reason="pa_regression_unaccounted",
+            player_id=ev.player_id,
+            season=ev.season,
+            row_ids=(row.row_id,),
+            sources=(str(row.source or ""),),
+            stored_value=row.stored_value,
+            game_sum=ev.game_sum,
+            game_rows=ev.game_rows,
+            duplicate_game_rows=0,
+            detail=(
+                f"PA {row.stored_value!r} -> {ev.game_sum} would newly fail unaccounted_pa "
+                f"(AB+BB+HBP={comp_sum}, SH=SF=0)"
+            ),
+        )
+    return None
+
+
+def _build_update(
+    domain: Domain,
+    table: str,
+    column: str,
+    ev: GameEvidence,
+    row: SeasonRowSnapshot,
+    *,
+    sync_innings_pitched: bool,
+) -> PlannedUpdate:
+    new_ip = outs_to_innings_pitched(ev.game_sum) if (domain == "pitching" and sync_innings_pitched) else None
+    return PlannedUpdate(
+        domain=domain,
+        table=table,
+        column=column,
+        row_id=row.row_id,
+        player_id=row.player_id,
+        season=row.season,
+        source=row.source,
+        team_code=row.team_code,
+        stored_value=row.stored_value,
+        new_value=ev.game_sum,
+        game_rows=ev.game_rows,
+        stored_innings_pitched=row.stored_innings_pitched if domain == "pitching" else None,
+        new_innings_pitched=new_ip,
+        at_bats=row.at_bats,
+        walks=row.walks,
+        hbp=row.hbp,
+        sacrifice_hits=row.sacrifice_hits,
+        sacrifice_flies=row.sacrifice_flies,
+    )
+
+
 def plan_domain_updates(
     domain: Domain,
     evidence_by_key: dict[tuple[int, int], GameEvidence],
@@ -367,41 +559,11 @@ def plan_domain_updates(
         rows = season_rows_by_key.get(key, [])
 
         if not rows:
-            skipped.append(
-                SkippedItem(
-                    domain=domain,
-                    reason="missing_season_row",
-                    player_id=ev.player_id,
-                    season=ev.season,
-                    row_ids=(),
-                    sources=(),
-                    stored_value=None,
-                    game_sum=ev.game_sum,
-                    game_rows=ev.game_rows,
-                    duplicate_game_rows=ev.duplicate_game_rows,
-                    detail="no REGULAR/KBO1 season row exists (row creation requires separate approval)",
-                ),
-            )
+            skipped.append(_missing_row_skip(domain, ev))
             continue
 
         if len(rows) > 1:
-            combined_stored = sum(r.stored_value or 0 for r in rows)
-            if combined_stored < ev.game_sum:
-                skipped.append(
-                    SkippedItem(
-                        domain=domain,
-                        reason="multi_season_rows",
-                        player_id=ev.player_id,
-                        season=ev.season,
-                        row_ids=tuple(r.row_id for r in rows),
-                        sources=tuple(str(r.source or "") for r in rows),
-                        stored_value=combined_stored,
-                        game_sum=ev.game_sum,
-                        game_rows=ev.game_rows,
-                        duplicate_game_rows=ev.duplicate_game_rows,
-                        detail=f"{len(rows)} REGULAR/KBO1 season rows exist; combined={combined_stored} < game_sum={ev.game_sum}",
-                    ),
-                )
+            skipped.extend(_multi_row_skips(domain, ev, rows))
             continue
 
         row = rows[0]
@@ -410,131 +572,24 @@ def plan_domain_updates(
             continue
 
         if ev.duplicate_game_rows > 0:
-            skipped.append(
-                SkippedItem(
-                    domain=domain,
-                    reason="duplicate_game_rows",
-                    player_id=ev.player_id,
-                    season=ev.season,
-                    row_ids=(row.row_id,),
-                    sources=(str(row.source or ""),),
-                    stored_value=row.stored_value,
-                    game_sum=ev.game_sum,
-                    game_rows=ev.game_rows,
-                    duplicate_game_rows=ev.duplicate_game_rows,
-                    detail=(
-                        f"fail-closed: {ev.game_rows} game rows across {ev.distinct_games} distinct games "
-                        f"({ev.duplicate_game_rows} duplicate)"
-                    ),
-                ),
-            )
+            skipped.append(_duplicate_rows_skip(domain, ev, row))
             continue
 
-        if domain == "batting" and not allow_pa_regression:
-            unrec_before = _is_unreconciled_pa(
-                row.stored_value,
-                row.at_bats,
-                row.walks,
-                row.hbp,
-                row.sacrifice_hits,
-                row.sacrifice_flies,
-            )
-            unrec_after = _is_unreconciled_pa(
-                ev.game_sum,
-                row.at_bats,
-                row.walks,
-                row.hbp,
-                row.sacrifice_hits,
-                row.sacrifice_flies,
-            )
-            unacc_before = _is_unaccounted_pa(
-                row.season,
-                row.stored_value,
-                row.at_bats,
-                row.walks,
-                row.hbp,
-                row.sacrifice_hits,
-                row.sacrifice_flies,
-            )
-            unacc_after = _is_unaccounted_pa(
-                row.season,
-                ev.game_sum,
-                row.at_bats,
-                row.walks,
-                row.hbp,
-                row.sacrifice_hits,
-                row.sacrifice_flies,
-            )
-            comp_sum = (
-                (row.at_bats or 0)
-                + (row.walks or 0)
-                + (row.hbp or 0)
-                + (row.sacrifice_hits or 0)
-                + (row.sacrifice_flies or 0)
-            )
-            if unrec_after and not unrec_before:
-                skipped.append(
-                    SkippedItem(
-                        domain=domain,
-                        reason="pa_regression_unreconciled",
-                        player_id=ev.player_id,
-                        season=ev.season,
-                        row_ids=(row.row_id,),
-                        sources=(str(row.source or ""),),
-                        stored_value=row.stored_value,
-                        game_sum=ev.game_sum,
-                        game_rows=ev.game_rows,
-                        duplicate_game_rows=0,
-                        detail=(
-                            f"PA {row.stored_value!r} -> {ev.game_sum} would newly fail unreconciled_pa "
-                            f"(AB+BB+HBP+SH+SF={comp_sum})"
-                        ),
-                    ),
-                )
-                continue
-            if unacc_after and not unacc_before:
-                skipped.append(
-                    SkippedItem(
-                        domain=domain,
-                        reason="pa_regression_unaccounted",
-                        player_id=ev.player_id,
-                        season=ev.season,
-                        row_ids=(row.row_id,),
-                        sources=(str(row.source or ""),),
-                        stored_value=row.stored_value,
-                        game_sum=ev.game_sum,
-                        game_rows=ev.game_rows,
-                        duplicate_game_rows=0,
-                        detail=(
-                            f"PA {row.stored_value!r} -> {ev.game_sum} would newly fail unaccounted_pa "
-                            f"(AB+BB+HBP={comp_sum}, SH=SF=0)"
-                        ),
-                    ),
-                )
+        if domain == "pitching":
+            innings_skip = _innings_pitched_skip(ev, row)
+            if innings_skip is not None:
+                skipped.append(innings_skip)
                 continue
 
-        new_ip = outs_to_innings_pitched(ev.game_sum) if (domain == "pitching" and sync_innings_pitched) else None
+        pa_guard_applies = domain == "batting" and not allow_pa_regression
+        if pa_guard_applies:
+            pa_skip = _pa_regression_skip(ev, row)
+            if pa_skip is not None:
+                skipped.append(pa_skip)
+                continue
+
         updates.append(
-            PlannedUpdate(
-                domain=domain,
-                table=table,
-                column=column,
-                row_id=row.row_id,
-                player_id=row.player_id,
-                season=row.season,
-                source=row.source,
-                team_code=row.team_code,
-                stored_value=row.stored_value,
-                new_value=ev.game_sum,
-                game_rows=ev.game_rows,
-                stored_innings_pitched=row.stored_innings_pitched if domain == "pitching" else None,
-                new_innings_pitched=new_ip,
-                at_bats=row.at_bats,
-                walks=row.walks,
-                hbp=row.hbp,
-                sacrifice_hits=row.sacrifice_hits,
-                sacrifice_flies=row.sacrifice_flies,
-            ),
+            _build_update(domain, table, column, ev, row, sync_innings_pitched=sync_innings_pitched),
         )
 
     return BackfillPlan(updates=updates, skipped=skipped)
