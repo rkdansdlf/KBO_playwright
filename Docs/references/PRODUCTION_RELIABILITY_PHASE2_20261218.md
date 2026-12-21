@@ -314,9 +314,19 @@ A의 선행 확인: `SEASON_DATE_RULES`는 **2023–2026만** 보유한다. 따�
 스크립트 dry-run이 "No complete season calendar"로 계획을 못 낼 가능성이 크고, 그 경우
 대안은 ① 역사 달력 규칙 추가(근거 데이터 필요) ② 백업 있는 직접 SQL 중 하나다.
 
-**현재 차단**: `DATABASE_URL`(`bega_prod_user`) 비밀번호 인증 실패. `READONLY_DB_URL`은
-접속되지만 `kbo_readonly`가 테이블 104개 중 0개만 읽을 수 있어 드라이런에 쓸 수 없다.
-자격증명 갱신 후 A·B 드라이런과 잔여 code 0 집계를 실행한다.
+실측 갱신 (2026-12-22, 자격증명 복구 후):
+
+- `YYYY06`(year*100+6) 시즌 id 12개는 **충돌 없음**. `202606` 선례는 `start_date`/`end_date`가 NULL이다.
+- `repair_season_classification --year 2010 --json` → **"No complete season calendar for 2010"**.
+  `SEASON_DATE_RULES`는 2023–2026만 보유한다. 따라서 A는 12-07 선례대로 **백업 있는 직접 SQL**로
+  수행한다(시즌행 12개, start/end NULL, `game.season_id` 재지정 12경기).
+- B 드라이런: **pending 0** (A 적용 전에는 경기와 청크가 모두 code 0이라 일치한다). A 이후에
+  `backfill_rag_league_type_codes`가 5개 소스의 code 0 청크를 대상으로 잡는다.
+- 올스타 경기 RAG 청크 분포(code 0 / code 6): `game` 11/1 · `game_lineups` 18/0 ·
+  `game_inning_scores` 9/0 · `game_play_by_play` 43/12 · `game_highlights` 0/14 ·
+  `game_summary` 32/0 · `game_metadata` 3/0 · `game_flow_summary` 3/0.
+  합계 **code 0 = 119 · code 6 = 27**. 5개 game-scoped 소스 밖의 레거시 38청크는
+  별도 메타데이터 갱신이 필요하다.
 
 ## 8. 복원 감지와 수리 원장 설계
 
