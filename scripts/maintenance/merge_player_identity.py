@@ -126,6 +126,14 @@ GAME_LEVEL_TABLES = frozenset({"game_pitching_stats", "player_game_pitching"})
 #: A modern decision line at or below this total is treated as incomplete.
 INCOMPLETE_DECISION_TOTAL = 3
 
+#: Single-season caps for decision columns; above these the value is a snapshot.
+SEASON_DECISION_CAPS = {
+    "wins": IMPOSSIBLE_SEASON_WINS,
+    "losses": IMPOSSIBLE_SEASON_LOSSES,
+    "saves": 50,
+    "holds": 60,
+}
+
 #: Season pitching columns compared against the game-level sum before choosing a side.
 SEASON_COUNTING_COLUMNS = frozenset(
     {
@@ -274,12 +282,7 @@ def choose_collision_value(
         # A career snapshot must not survive just because the legacy side is partial.
         return legacy_value
     if column in DECISION_COLUMNS:
-        if table in GAME_LEVEL_TABLES and legacy_value > MAX_DECISION_PER_GAME:
-            # One appearance cannot hold nine wins; that value is a season snapshot.
-            return modern_value
-        if modern_value == 0 and legacy_value != 0:
-            return legacy_value
-        return modern_value
+        return _choose_decision_value(table, column, legacy_value, modern_value)
     if table == "player_season_pitching" and column in SEASON_COUNTING_COLUMNS:
         return _choose_counting_value(
             column,
@@ -290,6 +293,23 @@ def choose_collision_value(
             legacy_partial=legacy_partial,
             legacy_innings=legacy_innings,
         )
+    return modern_value
+
+
+def _choose_decision_value(table: str, column: str, legacy_value: Any, modern_value: Any) -> Any:
+    """Choose one win/loss/save/hold value, refusing impossible season snapshots."""
+    if table in GAME_LEVEL_TABLES and legacy_value > MAX_DECISION_PER_GAME:
+        # One appearance cannot hold nine wins; that value is a season snapshot.
+        return modern_value
+    cap = SEASON_DECISION_CAPS.get(column)
+    if cap is not None and table not in GAME_LEVEL_TABLES:
+        if legacy_value > cap:
+            # 64 saves is not a season; never import an impossible official value.
+            return modern_value
+        if modern_value is not None and modern_value > cap:
+            return legacy_value
+    if modern_value == 0 and legacy_value != 0:
+        return legacy_value
     return modern_value
 
 
@@ -313,6 +333,16 @@ def _choose_counting_value(
     if usable:
         modern_matches = modern_value in usable
         legacy_matches = legacy_value in usable
+        modern_sum_ip = sums.get("innings_outs")
+        if (
+            modern_matches
+            and legacy_innings is not None
+            and modern_sum_ip is not None
+            and modern_sum_ip < legacy_innings
+        ):
+            # The recorded appearances are a subset of the official profile, so a
+            # "match" only proves the modern fragment agrees with itself.
+            modern_matches = False
         if modern_matches and not legacy_matches:
             return modern_value
         if legacy_matches and not modern_matches:

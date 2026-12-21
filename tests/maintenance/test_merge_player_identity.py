@@ -454,6 +454,26 @@ def test_official_win_loss_survives_a_nonzero_modern_line(tmp_path: Path, monkey
     assert _count(url, "SELECT losses FROM player_season_pitching WHERE player_id=64021 AND season=2017") == 6
 
 
+def test_a_full_legacy_profile_beats_a_modern_fragment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    url = _merge_db(
+        tmp_path,
+        extra_sql=(
+            (
+                "INSERT INTO player_game_pitching (id, player_id, game_id, innings_outs) "
+                "VALUES (20, 64021, '20110101LTHH0', 12)"
+            ),
+            """
+            INSERT INTO player_season_pitching VALUES
+            (41, 1784, 2011, 'REGULAR', 'KBO1', 'LT', 'PROFILE', 24, 173, 0, 0, 0, 0, 0, 0, 0, NULL, 1, 4, 0, 0),
+            (42, 64021, 2011, 'REGULAR', 'KBO1', 'LT', 'AGGREGATED', 2, 12, 0, 0, 0, 0, 0, 0, 0, NULL, 1, 4, 0, 0)
+            """,
+        ),
+    )
+    monkeypatch.setenv("KBO_ALLOW_PLAYER_MERGE", "1")
+    assert merge_main(["--database-url", url, "--legacy-id", "1784", "--modern-id", "64021", "--apply"]) == 0
+    assert _count(url, "SELECT innings_outs FROM player_season_pitching WHERE player_id=64021 AND season=2011") == 173
+
+
 def test_a_game_row_decision_snapshot_is_not_copied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     url = _merge_db(
         tmp_path,
@@ -646,6 +666,37 @@ class TestChoicePolicy:
 
     def test_an_empty_legacy_line_keeps_modern(self) -> None:
         assert choose_decision_pair(0, 0, 5, 5) == (5, 5)
+
+    def test_a_modern_match_is_not_credible_when_the_games_are_a_subset(self) -> None:
+        assert (
+            choose_collision_value(
+                "player_season_pitching",
+                "innings_outs",
+                173,
+                12,
+                sums={"innings_outs": 12},
+                legacy_partial=False,
+                legacy_innings=173,
+            )
+            == 173
+        )
+        assert (
+            choose_collision_value(
+                "player_season_pitching",
+                "innings_outs",
+                173,
+                12,
+                sums={"innings_outs": 12},
+                legacy_partial=False,
+                legacy_innings=None,
+            )
+            == 12
+        )
+
+    def test_impossible_season_saves_are_not_imported(self) -> None:
+        assert choose_collision_value("player_season_pitching", "saves", 64, 0, sums={}, legacy_partial=False) == 0
+        assert choose_collision_value("player_season_pitching", "saves", 40, 0, sums={}, legacy_partial=False) == 40
+        assert choose_collision_value("player_season_pitching", "saves", 40, 64, sums={}, legacy_partial=False) == 40
 
     def test_games_matching_the_game_count_keeps_modern(self) -> None:
         assert (
