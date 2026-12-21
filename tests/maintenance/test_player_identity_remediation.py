@@ -176,3 +176,62 @@ def test_register_unknown_player_refuses_surrogate_when_official_exists() -> Non
         assert session.query(PlayerBasic).count() == 3
     finally:
         session.close()
+
+
+def test_merge_skips_pair_whose_legacy_row_has_identity_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A legacy row with identity history is skipped whole: no re-point, no delete."""
+    url, _path = _merge_db(tmp_path)
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE players (id INTEGER PRIMARY KEY, player_basic_id INTEGER)"))
+        conn.execute(text("INSERT INTO players VALUES (1, 1001)"))
+        conn.execute(text("INSERT INTO player_identities VALUES (1, 1)"))
+    monkeypatch.setenv("KBO_ALLOW_PLAYER_MERGE", "1")
+
+    assert merge_main(["--database-url", url, "--apply", "--output-dir", str(tmp_path / "audit")]) == 0
+
+    # Skipped: the legacy row keeps its stats and its registry row.
+    assert _count(url, "SELECT count(*) FROM player_season_pitching WHERE player_id=1001") == 1
+    assert _count(url, "SELECT count(*) FROM player_basic WHERE player_id=1001") == 1
+    assert _count(url, "SELECT count(*) FROM players WHERE player_basic_id=1001") == 1
+
+
+def test_merge_deletes_players_row_before_player_basic_and_backs_it_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """players.player_basic_id is RESTRICT, so the registry row goes first -- and is backed up."""
+    url, _path = _merge_db(tmp_path)
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE players (id INTEGER PRIMARY KEY, player_basic_id INTEGER)"))
+        conn.execute(text("INSERT INTO players VALUES (1, 1001)"))
+    monkeypatch.setenv("KBO_ALLOW_PLAYER_MERGE", "1")
+    out_dir = tmp_path / "audit"
+
+    assert merge_main(["--database-url", url, "--apply", "--output-dir", str(out_dir)]) == 0
+
+    assert _count(url, "SELECT count(*) FROM players WHERE player_basic_id=1001") == 0
+    assert _count(url, "SELECT count(*) FROM player_basic WHERE player_id=1001") == 0
+    backups = sorted(out_dir.glob("player_merge_backup_*_players.json"))
+    assert backups, "the deleted players row must be in the rollback manifest"
+
+
+def test_active_specs_read_the_real_player_column_and_keys(tmp_path: Path) -> None:
+    """player_movements points at player_basic_id, and season keys include team_code when present."""
+    from scripts.maintenance.merge_duplicate_players import _active_table_specs
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'spec.db'}")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE player_movements (id INTEGER PRIMARY KEY, player_basic_id INTEGER)"))
+        conn.execute(
+            text(
+                "CREATE TABLE player_season_batting "
+                "(id INTEGER PRIMARY KEY, player_id INTEGER, season INTEGER, league TEXT, level TEXT, team_code TEXT)"
+            )
+        )
+        specs = {table: (column, keys) for table, column, keys in _active_table_specs(conn)}
+
+    assert specs["player_movements"] == ("player_basic_id", [])
+    assert specs["player_season_batting"] == ("player_id", ["season", "league", "level", "team_code"])
