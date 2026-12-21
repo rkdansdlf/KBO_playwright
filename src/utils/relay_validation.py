@@ -316,7 +316,7 @@ def cross_validate_with_box_score(
         side = row.team_side  # "away" or "home"
         inn = row.inning
         db_runs = row.runs or 0
-        pbp_runs = pbp_innings.get(side, {}).get(inn, 0)  # type: ignore[call-overload]
+        pbp_runs = pbp_innings.get(side, {}).get(inn, 0)
         if db_runs != pbp_runs:
             return False, (f"inning_score_mismatch_{side}_inning_{inn}: box_score={db_runs}_pbp={pbp_runs}")
 

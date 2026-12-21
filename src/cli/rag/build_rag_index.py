@@ -1011,6 +1011,9 @@ def _build_batting_chunk(
     """Build one rich RAG payload for a ``PlayerSeasonBatting`` record."""
     player_id = getattr(batting, "player_id", None)
     season = getattr(batting, "season", None)
+    if player_id is None or season is None:
+        message = "player_season_batting row without player_id/season cannot have a stable source id"
+        raise ValueError(message)
     team_code = getattr(batting, "team_code", None)
     league = getattr(batting, "league", None)
     context = _resolve_season_context(batting, player, team_names)
@@ -1264,6 +1267,9 @@ def _build_pitching_chunk(
     """Build one rich RAG payload for a ``PlayerSeasonPitching`` record."""
     player_id = getattr(pitching, "player_id", None)
     season = getattr(pitching, "season", None)
+    if player_id is None or season is None:
+        message = "player_season_pitching row without player_id/season cannot have a stable source id"
+        raise ValueError(message)
     team_code = getattr(pitching, "team_code", None)
     league = getattr(pitching, "league", None)
     context = _resolve_season_context(pitching, player, team_names)
@@ -2651,7 +2657,7 @@ def _load_vector_content_hashes(vector_session: Session, source_table: str) -> f
         .where(RagChunkVector.content_hash.is_not(None))
         .distinct()
     )
-    return frozenset(vector_session.execute(statement).scalars().all())
+    return frozenset(hash_ for hash_ in vector_session.execute(statement).scalars().all() if hash_ is not None)
 
 
 def _load_vector_states(vector_session: Session, source_table: str | None) -> dict[tuple[str, str], RagIndexState]:
@@ -2731,18 +2737,20 @@ def _embedding_fingerprint_for_service(embedding_service: object) -> str | None:
 
 def _load_presence_sets(selection: IncrementalSelectionOptions) -> tuple[frozenset[str] | None, frozenset | None]:
     """Load the content hashes and play identities the vector store already holds, when requested."""
-    if selection.content_presence and (selection.vector_session is None or selection.source_table is None):
+    if not (selection.content_presence or selection.play_presence):
+        return None, None
+    # Read the attributes once: mypy narrows a local, not an attribute, so the
+    # guard below would otherwise not narrow the arguments that follow it.
+    vector_session = selection.vector_session
+    source_table = selection.source_table
+    if vector_session is None or source_table is None:
         message = "content presence needs a vector session and a single source table"
         raise ValueError(message)
     present_content_hashes = (
-        _load_vector_content_hashes(selection.vector_session, selection.source_table)
-        if selection.content_presence
-        else None
+        _load_vector_content_hashes(vector_session, source_table) if selection.content_presence else None
     )
     present_play_identities = (
-        _load_vector_play_identities(selection.vector_session, selection.source_table)
-        if selection.play_presence
-        else None
+        _load_vector_play_identities(vector_session, source_table) if selection.play_presence else None
     )
     return present_content_hashes, present_play_identities
 

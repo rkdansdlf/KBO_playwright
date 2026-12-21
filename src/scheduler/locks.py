@@ -597,15 +597,25 @@ def _scheduler_job_lock(
 class _MetricSample(Protocol):
     """One labelled sample from a Prometheus counter family."""
 
-    name: str
-    labels: Mapping[str, str]
-    value: float
+    # Read-only properties, not plain attributes: a writable attribute makes the
+    # protocol invariant, and ``prometheus_client`` declares ``labels`` as a
+    # ``dict`` -- a protocol asking for ``Mapping`` would then reject the very
+    # type it is meant to describe.
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def labels(self) -> Mapping[str, str]: ...
+
+    @property
+    def value(self) -> float: ...
 
 
 class _MetricFamily(Protocol):
     """A Prometheus metric family carrying labelled samples."""
 
-    samples: Iterable[_MetricSample]
+    @property
+    def samples(self) -> Iterable[_MetricSample]: ...
 
 
 def _collect_skip_events(

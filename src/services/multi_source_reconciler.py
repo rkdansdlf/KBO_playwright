@@ -168,7 +168,7 @@ class MultiSourceReconciler:
         if not qr or qr.status != "PENDING":
             return False
 
-        raw = qr.raw_payload if isinstance(qr.raw_payload, dict) else json.loads(qr.raw_payload)  # type: ignore[arg-type]
+        raw = qr.raw_payload if isinstance(qr.raw_payload, dict) else json.loads(qr.raw_payload)
         rule_id = qr.rule_id
 
         # Auto-healing for Batting hits > AB discrepancy
@@ -192,7 +192,7 @@ class MultiSourceReconciler:
                         confidence=0.95,
                     ),
                 )
-                qr.status = "RECONCILED"  # type: ignore[assignment]
+                qr.status = "RECONCILED"
                 session.flush()
                 return True
 

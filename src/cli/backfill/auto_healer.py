@@ -360,7 +360,7 @@ def _pending_recovery_candidates(
     retry_ids: list[str] | None = None,
     prune_missing: bool = False,
 ) -> tuple[set[str], list[Game]]:
-    recovery_mgr.initialize_run(  # type: ignore[misc]
+    recovery_mgr.initialize_run(
         "default_healer_run",
         [game.game_id for game in all_found],
         retry_ids=retry_ids,
@@ -616,16 +616,16 @@ async def _run_recovery(
             ),
         )
         for game in recovery_candidates:
-            item = collection_result.items.get(game.game_id)  # type: ignore[call-overload]
+            item = collection_result.items.get(game.game_id)
             outcome = _apply_heal_outcome(
                 game.game_id,
-                item,  # type: ignore[arg-type]
+                item,
                 allow_historical=allow_historical,
                 previous_status=game.game_status,
             )
             results[outcome] = results.get(outcome, 0) + 1
             if outcome == "completed":
-                recovery_mgr.mark_completed(game.game_id)  # type: ignore[arg-type]
+                recovery_mgr.mark_completed(game.game_id)
             elif outcome == "unresolved":
                 recovery_mgr.mark_failed(game.game_id, item.failure_reason if item else "unknown")  # type: ignore[arg-type]
 

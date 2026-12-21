@@ -233,6 +233,31 @@ def _mypy_runs() -> bool:
     return probe.returncode == 0 and "mypy" in (probe.stdout or "").lower()
 
 
+def classify_mypy_result(returncode: int, output: str) -> tuple[int, list[str]]:
+    """Interpret one mypy run against the scoped allowlist.
+
+    mypy exits 0 on success, 1 when it found errors and 2 when it could not
+    check anything (bad configuration, missing plugin, unreadable file). Only
+    the middle one is allowed to be "errors elsewhere, none in the certified
+    files": treating 2 as success is how a broken config made this gate report
+    "198 files clean" while mypy never ran.
+
+    Args:
+        returncode: The mypy process exit code.
+        output: Combined stdout and stderr.
+
+    Returns:
+        ``(gate_exit_code, attributed_errors)``.
+
+    """
+    attributed = [line for line in output.splitlines() if line.startswith(SCOPED_FILES) and "error:" in line]
+    if attributed:
+        return 1, attributed
+    if returncode not in (0, 1):
+        return 2, []
+    return 0, []
+
+
 def main() -> int:
     """Run mypy on scoped files and fail on any attributed error."""
     repo_root = Path(__file__).resolve().parents[1]
@@ -254,11 +279,18 @@ def main() -> int:
         check=False,
     )
     output = (proc.stdout or "") + (proc.stderr or "")
-    attributed = [line for line in output.splitlines() if line.startswith(SCOPED_FILES) and "error:" in line]
-    if attributed:
+    exit_code, attributed = classify_mypy_result(proc.returncode, output)
+    if exit_code == 1:
         sys.stdout.write("\n".join(attributed) + "\n")
         sys.stdout.write(f"scoped mypy gate: {len(attributed)} error(s) in certified files\n")
         return 1
+    if exit_code == 2:
+        sys.stderr.write(output.strip() + "\n")
+        sys.stderr.write(
+            f"scoped mypy gate: mypy exited {proc.returncode} without checking the certified files "
+            "(configuration error). Nothing was verified.\n"
+        )
+        return 2
     sys.stdout.write(f"scoped mypy gate: {len(SCOPED_FILES)} files clean\n")
     return 0
 

@@ -190,7 +190,7 @@ def _apply_dispatch_debug_patch() -> None:
         logger.debug("[PLAYWRIGHT-PATCH] Debug dispatch hook unavailable for this Playwright version.")
         return
 
-    original_dispatch = connection.dispatch
+    original_dispatch = connection.dispatch  # type: ignore[attr-defined]
 
     def _patched_dispatch(self: object, msg: Any) -> None:  # noqa: ANN401
         try:
@@ -202,7 +202,7 @@ def _apply_dispatch_debug_patch() -> None:
             )
             raise
 
-    connection.dispatch = _patched_dispatch  # type: ignore[method-assign]
+    connection.dispatch = _patched_dispatch  # type: ignore[attr-defined]
     logger.info("[PLAYWRIGHT-PATCH] Connection.dispatch successfully patched for debugging.")
 
 

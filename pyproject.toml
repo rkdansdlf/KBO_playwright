@@ -661,7 +661,6 @@ exclude_also = [
 
 [tool.mypy]
 python_version = "3.14"
-plugins = ["sqlalchemy.ext.mypy.plugin"]
 warn_unused_ignores = true
 ignore_missing_imports = true
 files = [

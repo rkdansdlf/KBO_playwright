@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -102,7 +103,7 @@ def is_oracle_vector_backend() -> bool:
         return False
 
 
-def _store_identity(engine: Engine | None) -> tuple[str | None, str | None, int | None, str | None]:
+def _store_identity(engine: Engine | Connection | None) -> tuple[str | None, str | None, int | None, str | None]:
     """Return the URL parts that decide whether two engines reach one database.
 
     The driver is deliberately excluded: ``postgresql+psycopg2`` and
@@ -114,11 +115,13 @@ def _store_identity(engine: Engine | None) -> tuple[str | None, str | None, int 
     """
     if engine is None:
         return (None, None, None, None)
-    url = engine.url
+    # A Connection has no ``url`` of its own; it reaches the database through
+    # its engine, and a caller holding a Session's bind may hold either.
+    url = engine.engine.url if isinstance(engine, Connection) else engine.url
     return (url.get_backend_name(), url.host, url.port, url.database)
 
 
-def vector_store_shares_database_with(engine: Engine | None) -> bool:
+def vector_store_shares_database_with(engine: Engine | Connection | None) -> bool:
     """Return whether ``PGVECTOR_URL`` reaches the same database as ``engine``.
 
     The dense index is a separate pgvector store in the paired deployment, but

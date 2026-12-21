@@ -179,12 +179,15 @@ def _install_oracle_json_compiler() -> None:
         def visit_JSON(self: Any, type_: Any, **kw: Any) -> str:  # noqa: ANN401, ARG001, N802
             return "CLOB"
 
-        OracleTypeCompiler.visit_JSON = visit_JSON  # type: ignore[attr-defined]
+        # ``setattr`` rather than ``OracleTypeCompiler.visit_JSON = ...``: mypy
+        # rejects assigning to a method, and this is a deliberate monkey patch of
+        # a third-party compiler, not a typo in our own class.
+        setattr(OracleTypeCompiler, "visit_JSON", visit_JSON)  # noqa: B010
 
         def visit_TIME(self: Any, type_: Any, **kw: Any) -> str:  # noqa: ANN401, ARG001, N802
             return "VARCHAR2(8 CHAR)"
 
-        OracleTypeCompiler.visit_TIME = visit_TIME  # type: ignore[method-assign]
+        setattr(OracleTypeCompiler, "visit_TIME", visit_TIME)  # noqa: B010
     except ImportError:
         pass
 
@@ -329,8 +332,11 @@ def _create_oracle_engine(
         **extra_kwargs,
     )
     if hasattr(eng, "dialect"):
-        eng.dialect._json_serializer = json.dumps  # type: ignore[attr-defined]  # noqa: SLF001
-        eng.dialect._json_deserializer = _custom_json_deserializer  # type: ignore[attr-defined]  # noqa: SLF001
+        # Dynamic attributes of a third-party dialect object: ``setattr`` states
+        # that plainly, while attribute assignment would claim the dialect
+        # declares them.
+        setattr(eng.dialect, "_json_serializer", json.dumps)  # noqa: B010
+        setattr(eng.dialect, "_json_deserializer", _custom_json_deserializer)  # noqa: B010
     return eng
 
 

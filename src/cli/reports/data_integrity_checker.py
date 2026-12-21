@@ -96,7 +96,10 @@ def _is_oracle_session(session: Session) -> bool:
     return getattr(dialect, "name", None) == "oracle"
 
 
-def _primary_game_predicate(session: Session, column: ColumnElement[bool]) -> ColumnElement[bool]:
+def _primary_game_predicate(
+    session: Session,
+    column: ColumnElement[bool] | InstrumentedAttribute[bool],
+) -> ColumnElement[bool]:
     """Build a cross-dialect predicate for the Oracle NUMBER-backed flag."""
     if _is_oracle_session(session):
         return column == 1
@@ -223,7 +226,7 @@ def check_all_terminal_status(session: Session, target: date) -> CheckResult:
     non_terminal = []
     for game in games:
         status = game.game_status
-        if not is_terminal_status(status) and status != GAME_STATUS_UNRESOLVED:  # type: ignore[arg-type]
+        if not is_terminal_status(status) and status != GAME_STATUS_UNRESOLVED:
             non_terminal.append(
                 {
                     "game_id": game.game_id,
@@ -903,7 +906,7 @@ def check_game_season_id(session: Session, target: date) -> CheckResult:
     )
 
 
-def _season_classification_violations(target: date, codes: list[tuple[str, int | None]]) -> dict[str, list[str]]:
+def _season_classification_violations(target: date, codes: Sequence[tuple[str, int | None]]) -> dict[str, list[str]]:
     """Return season-type violations for the played games of one date.
 
     The rules only use facts that survive rain-outs: an exhibition window, the

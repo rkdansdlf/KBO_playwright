@@ -377,12 +377,12 @@ class PreviewCrawler(BasePlaywrightCrawler):
 
         try:
             response = await self.policy.run_with_retry_async(
-                page.request.post,  # type: ignore[arg-type]
+                page.request.post,
                 url,
                 form=form,
                 headers=headers,
             )
-            if response.ok:  # type: ignore[attr-defined]
+            if response.ok:
                 payload = PreviewCrawler._coerce_api_payload(await response.json())
                 if isinstance(payload, (dict, list)):
                     return payload

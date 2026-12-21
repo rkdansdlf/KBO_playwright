@@ -30,7 +30,7 @@ from sqlalchemy import (
     String,
     create_engine,
 )
-from sqlalchemy.orm import Session, declarative_base, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from src.crawlers.pbp_crawler import PBPCrawler
 from src.crawlers.relay_crawler import RelayCrawler
@@ -56,8 +56,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Dedicated base for recovery checkpoints and revision ledger tables
-CheckpointBase = declarative_base()
+
+# Dedicated base for recovery checkpoints and revision ledger tables. A class
+# rather than ``declarative_base()`` so it can be used as a base class in
+# annotations (mypy rejects a variable in that position).
+class CheckpointBase(DeclarativeBase):
+    """Base for the relay checkpoint and revision ledger tables."""
+
 
 CORRECTION_TARGET_EVENT_SEQ = 3
 DEFAULT_REVISION_ID = "REV-20240930-EV03-01"
@@ -690,12 +695,12 @@ class SealedSnapshotRelayPipeline:
                 }
 
             # 2. Update GameEvent
-            ev3.description = target_revised_desc  # type: ignore[assignment]
-            ev3.result_code = target_revised_code  # type: ignore[assignment]
+            ev3.description = target_revised_desc
+            ev3.result_code = target_revised_code
 
             # 3. Synchronize GamePlayByPlay via semantic provider_log_id link
-            pbp_row.play_description = target_revised_desc  # type: ignore[assignment]
-            pbp_row.result = target_revised_code  # type: ignore[assignment]
+            pbp_row.play_description = target_revised_desc
+            pbp_row.result = target_revised_code
             matched_provider_log_id = pbp_row.provider_log_id or ev3.provider_log_id
 
             # 4. Insert permanent RelayRevisionRecord with preimage & provider_log_id binding

@@ -284,7 +284,7 @@ def format_pbp_recovery_report(
 
 
 def log_dag_stage_failures(
-    results: dict[str, object],
+    results: Mapping[str, object],
     *,
     step_outcomes: Mapping[str, StepOutcome] | None = None,
     log: logging.Logger = logger,

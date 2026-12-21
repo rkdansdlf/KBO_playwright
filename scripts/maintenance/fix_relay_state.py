@@ -356,7 +356,7 @@ def fix_unclassified_events(
             }
 
         for row in rows:
-            row.event_type = "noise"  # type: ignore[assignment]
+            row.event_type = "noise"
         session.commit()
         logger.info(f"  {affected_count}개 행의 event_type을 'noise'로 변경했습니다.")
 

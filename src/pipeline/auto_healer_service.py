@@ -90,7 +90,7 @@ class AutoHealerService:
 
         home_sum = (
             sum(
-                inn.runs
+                (inn.runs or 0)
                 for inn in self.session.execute(
                     select(GameInningScore).where(
                         GameInningScore.game_id == game_id,
@@ -105,7 +105,7 @@ class AutoHealerService:
 
         away_sum = (
             sum(
-                inn.runs
+                (inn.runs or 0)
                 for inn in self.session.execute(
                     select(GameInningScore).where(
                         GameInningScore.game_id == game_id,
@@ -121,8 +121,8 @@ class AutoHealerService:
         old_home = game.home_score
         old_away = game.away_score
 
-        game.home_score = home_sum  # type: ignore[assignment]
-        game.away_score = away_sum  # type: ignore[assignment]
+        game.home_score = home_sum
+        game.away_score = away_sum
         self.session.flush()
 
         return HealingActionSummary(

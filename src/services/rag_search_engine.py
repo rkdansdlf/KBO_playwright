@@ -317,9 +317,9 @@ class RagSearchEngine:
 
     @staticmethod
     def _apply_postgresql_filters(
-        stmt: Select[tuple[RagChunk]],
+        stmt: Select[RagChunk],
         filters: dict[str, Any],
-    ) -> Select[tuple[RagChunk]]:
+    ) -> Select[RagChunk]:
         """Apply first-class filters while preserving legacy metadata fallbacks."""
         column_filters = {
             "team_id": RagChunk.team_id,

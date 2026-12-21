@@ -207,7 +207,7 @@ class TeamState:
 def _group_games_by_date(games: list[Game]) -> dict[date, list[Game]]:
     games_by_date: dict[date, list[Game]] = defaultdict(list)
     for game in games:
-        games_by_date[game.game_date].append(game)  # type: ignore[index]
+        games_by_date[game.game_date].append(game)
     return games_by_date
 
 
@@ -244,8 +244,8 @@ def _apply_game_to_standings(game: Game, teams: dict[str, TeamState], game_date:
                 is_win=True,
                 is_loss=False,
                 is_draw=False,
-                runs_for=home_score,  # type: ignore[arg-type]
-                runs_against=away_score,  # type: ignore[arg-type]
+                runs_for=home_score,
+                runs_against=away_score,
                 is_home=True,
                 game_date=game_date,
             ),
@@ -255,8 +255,8 @@ def _apply_game_to_standings(game: Game, teams: dict[str, TeamState], game_date:
                 is_win=False,
                 is_loss=True,
                 is_draw=False,
-                runs_for=away_score,  # type: ignore[arg-type]
-                runs_against=home_score,  # type: ignore[arg-type]
+                runs_for=away_score,
+                runs_against=home_score,
                 is_home=False,
                 game_date=game_date,
             ),
@@ -267,8 +267,8 @@ def _apply_game_to_standings(game: Game, teams: dict[str, TeamState], game_date:
                 is_win=False,
                 is_loss=True,
                 is_draw=False,
-                runs_for=home_score,  # type: ignore[arg-type]
-                runs_against=away_score,  # type: ignore[arg-type]
+                runs_for=home_score,
+                runs_against=away_score,
                 is_home=True,
                 game_date=game_date,
             ),
@@ -278,8 +278,8 @@ def _apply_game_to_standings(game: Game, teams: dict[str, TeamState], game_date:
                 is_win=True,
                 is_loss=False,
                 is_draw=False,
-                runs_for=away_score,  # type: ignore[arg-type]
-                runs_against=home_score,  # type: ignore[arg-type]
+                runs_for=away_score,
+                runs_against=home_score,
                 is_home=False,
                 game_date=game_date,
             ),
@@ -290,8 +290,8 @@ def _apply_game_to_standings(game: Game, teams: dict[str, TeamState], game_date:
                 is_win=False,
                 is_loss=False,
                 is_draw=True,
-                runs_for=home_score,  # type: ignore[arg-type]
-                runs_against=away_score,  # type: ignore[arg-type]
+                runs_for=home_score,
+                runs_against=away_score,
                 is_home=True,
                 game_date=game_date,
             ),
@@ -301,8 +301,8 @@ def _apply_game_to_standings(game: Game, teams: dict[str, TeamState], game_date:
                 is_win=False,
                 is_loss=False,
                 is_draw=True,
-                runs_for=away_score,  # type: ignore[arg-type]
-                runs_against=home_score,  # type: ignore[arg-type]
+                runs_for=away_score,
+                runs_against=home_score,
                 is_home=False,
                 game_date=game_date,
             ),

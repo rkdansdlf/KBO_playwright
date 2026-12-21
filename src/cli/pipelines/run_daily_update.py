@@ -160,7 +160,7 @@ from src.utils.sentry import init_sentry
 from src.utils.team_codes import normalize_kbo_game_id
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from src.pipeline.dag import PipelineDAG
 
@@ -1047,7 +1047,7 @@ def _finalize_run_update(ctx: _RunContext) -> dict[str, Any]:
 
 
 def _log_dag_stage_failures(
-    results: dict[str, object],
+    results: Mapping[str, object],
     *,
     step_outcomes: Mapping[str, StepOutcome] | None = None,
 ) -> None:
@@ -1078,11 +1078,19 @@ def _build_daily_update_dag(ctx: _RunContext) -> PipelineDAG:
         ("step_12_content_history", _step_12_content_history, {"step_10_7_enrichment"}),
         ("step_14_tomorrow_preview", _step_14_tomorrow_preview, {"step_12_content_history"}),
     )
+
+    def _bind_step(
+        step: Callable[[_RunContext], Awaitable[StepOutcome]],
+    ) -> Callable[[dict[str, Any]], Awaitable[StepOutcome]]:
+        """Bind one step and the run context into a DAG task callable."""
+
+        async def _run(_context: dict[str, Any]) -> StepOutcome:
+            return await step(ctx)
+
+        return _run
+
     for task_id, step_fn, deps in steps:
-        if deps is None:
-            dag.add_task(task_id, lambda _c, fn=step_fn: fn(ctx), allow_failure=True)
-        else:
-            dag.add_task(task_id, lambda _c, fn=step_fn: fn(ctx), dependencies=deps, allow_failure=True)
+        dag.add_task(task_id, _bind_step(step_fn), dependencies=deps, allow_failure=True)
     return dag
 
 

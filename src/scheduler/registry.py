@@ -200,7 +200,7 @@ def _dispatch_single_run(args: argparse.Namespace) -> bool:
     return False
 
 
-def job_specs(trigger_cls: type[CronTrigger]) -> list[tuple[object, object, str, str, int]]:
+def job_specs(trigger_cls: type[CronTrigger]) -> list[tuple[Callable[..., object], CronTrigger, str, str, int]]:
     """Return every scheduled job as data, so the schedule can be read.
 
     Extracted from the registration loop for one reason: the schedule is a
@@ -219,7 +219,7 @@ def job_specs(trigger_cls: type[CronTrigger]) -> list[tuple[object, object, str,
         ``(callable, trigger, job_id, name, misfire_grace_seconds)`` tuples.
 
     """
-    specs: list[tuple[object, object, str, str, int]] = [
+    specs: list[tuple[Callable[..., object], CronTrigger, str, str, int]] = [
         (
             selector_drift_sentinel_job,
             trigger_cls(hour=5, minute=40),

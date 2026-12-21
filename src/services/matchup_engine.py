@@ -170,10 +170,10 @@ class MatchupEngine:
             ),
             cast("int", existing.plate_appearances),
         )
-        existing.avg = avg  # type: ignore[assignment]
-        existing.obp = obp  # type: ignore[assignment]
-        existing.slg = slg  # type: ignore[assignment]
-        existing.ops = ops  # type: ignore[assignment]
+        existing.avg = avg
+        existing.obp = obp
+        existing.slg = slg
+        existing.ops = ops
 
     def _add_new_bvp(self, session: Session, batter_id: int, pitcher_id: int, stats: dict[str, Any]) -> None:
         avg, obp, slg, ops = self._calc_rate_stats(

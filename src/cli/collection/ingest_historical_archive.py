@@ -103,11 +103,11 @@ class HistoricalArchiveIngestor:
             existing_game = self.session.execute(select(Game).where(Game.game_id == g["game_id"])).scalar_one_or_none()
             if existing_game:
                 existing_game.game_date = parsed_date  # type: ignore[assignment]
-                existing_game.away_team = g.get("away_team")  # type: ignore[assignment]
-                existing_game.home_team = g.get("home_team")  # type: ignore[assignment]
-                existing_game.away_score = g.get("away_score")  # type: ignore[assignment]
-                existing_game.home_score = g.get("home_score")  # type: ignore[assignment]
-                existing_game.stadium = g.get("stadium")  # type: ignore[assignment]
+                existing_game.away_team = g.get("away_team")
+                existing_game.home_team = g.get("home_team")
+                existing_game.away_score = g.get("away_score")
+                existing_game.home_score = g.get("home_score")
+                existing_game.stadium = g.get("stadium")
                 existing_game.game_status = g.get("game_status", "COMPLETED")
             else:
                 self.session.add(
@@ -127,7 +127,7 @@ class HistoricalArchiveIngestor:
                 select(GameMetadata).where(GameMetadata.game_id == g["game_id"])
             ).scalar_one_or_none()
             if existing_meta:
-                existing_meta.source_payload = source_payload  # type: ignore[assignment]
+                existing_meta.source_payload = source_payload
             else:
                 self.session.add(
                     GameMetadata(
