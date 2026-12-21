@@ -30,7 +30,7 @@
 
 | 대상 | 상태 | 측정 |
 |---|---|---|
-| API `/status` build SHA | `dab9bce9` — origin/main보다 **58커밋 뒤** (ANN 질의 형태 수정 `ad951eed` 누락) | 2026-12-21 (변화 없음) |
+| API `/status` build SHA | `dab9bce9` — origin/main보다 **90커밋 뒤** (12-18에는 58; ANN 질의 형태 수정 `ad951eed` 누락) | 2026-12-21 (변화 없음) |
 | 스케줄러 실행 SHA | **UNKNOWN / BLOCKED** — 이 Mac에 docker·SSH 없음 | 2026-12-21 |
 | Docker 이미지 레이블·실행 컨테이너 | **BLOCKED** — 호스트 콘솔 필요 | 2026-12-21 |
 | 스케줄러 활동 | `crawl_execution_runs` 최신 런 2026-12-17 16:29 UTC (12-18 감사) | 2026-12-18 |
@@ -48,7 +48,7 @@
 | RAG census | orphan 0 · collision 10키/21행 · safe rekey 1 · unsafe 8,959 (판정 아님) | 2026-12-21 |
 | DLQ | pending 0 · exhausted 0 · retrying 0 · ignored 881 · resolved 44 | 2026-12-21 |
 | 인시던트 | 전체 70 · **OPEN 27** · ACK 1 · RECOVERED 42 | 2026-12-21 |
-| 신선도 게이트 | 12-18: exit 1 — `missing_start_time` 다수 | 재측정 진행 중 |
+| 신선도 게이트 | 12-18: exit 1 — 10개 범주 실패(`missing_review_wpa` 19,254 · `untrusted_relay` 9,072 · `missing_events` 7,321 · `missing_start_time` 3,684 · `missing_scores` 1,939 …). 12-21 등가 SQL 확인: 3,683/1,939/5,626으로 사실상 불변. 전체 게이트 재실행은 80분 무출력으로 중단(동시 리팩터링 중단 포함) | 12-21 |
 | 공백 보고 | 12-18: STALE 소스 약 20개 | 재측정 진행 중 |
 
 추세 메모: 12-18 → 12-21에 `rag_chunks` +8, `deleted` +24, 투구 불가능 결정 34→37,

@@ -86,7 +86,7 @@
 
 ### 4.1 58커밋 차이의 성질
 
-`dab9bce9`는 origin/main의 조상임을 `merge-base --is-ancestor`로 확인했다. 차이의 구성:
+`dab9bce9`는 origin/main의 조상임을 `merge-base --is-ancestor`로 확인했다. (2026-12-22 재확인 시점에는 origin/main보다 **90커밋 뒤**다.) 차이의 구성:
 deps 10 · docs 다수 · RAG 수정·기능 다수 · maintenance 도구 3 · season writer 2 · data-quality 3.
 
 가려진 것 중 배포에 민감한 항목:
@@ -149,7 +149,7 @@ curl -s localhost:8000/status  # build.git_sha
 | RAG postings 게이트 | `--require-postings` exit **0** | 정상 |
 | RAG census | orphan 0 · collision 10키/21행 · unsafe 8,959 (판정 아님) | 정보 |
 | 공백 보고 | STALE 소스 약 20개 | 기존 |
-| 신선도 게이트 | exit **1** — `missing_start_time` (다수), 다른 범주 0 | FAIL |
+| 신선도 게이트 | exit **1** — 19,534경기 범위에서 `missing_review_wpa` 19,254 · `untrusted_relay` 9,072 · `missing_events` 7,321 · `missing_starting_pitchers` 5,671 · `missing_pitching_stats` 5,634 · `missing_lineups` 5,627 · `missing_inning_scores` 5,625 · `missing_start_time` 3,684 · `missing_scores` 1,939 · `missing_pitching_starters` 7 | FAIL |
 | 마이그레이션 | max 73, `--check` 0 | 정상 |
 | 데이터 규모 | DB 17 GB, `rag_chunks` 380,766 (10 GB), `game` 26,525 | 기록 |
 
