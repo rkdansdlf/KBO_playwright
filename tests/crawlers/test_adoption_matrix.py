@@ -18,14 +18,27 @@ import pytest
 SRC_CRAWLERS = Path(__file__).resolve().parents[2] / "src" / "crawlers"
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 
+from src.crawlers.adoption_attribution import (
+    Attribution,
+    attribution_of,
+    upstream_dependents_of,
+    _asked_crawler_to_save,
+    _hands_rows_to_a_writer,
+    upstream_reader_files,
+)
 from src.crawlers.adoption_matrix import (
-    _HTTP_BASES,
-    _PLAYWRIGHT_BASES,
+    AdoptionMatrix,
+    advise_row,
+    build_matrix,
+    render_markdown,
+    scan_module,
+    verify_priority_order,
+    verify_row,
+)
+from src.crawlers.adoption_model import (
     DECLARED,
     PRIORITY_ORDER,
     REPLAY_HANDLERS,
-    AdoptionMatrix,
-    Attribution,
     CrawlerRow,
     DesignFacts,
     EmptySemantics,
@@ -33,28 +46,21 @@ from src.crawlers.adoption_matrix import (
     Granularity,
     ModuleFacts,
     Transport,
-    advise_row,
-    attribution_of,
-    upstream_dependents_of,
-    build_matrix,
+    transports_of,
+)
+from src.crawlers.adoption_scanning import (
+    _HTTP_BASES,
+    _PLAYWRIGHT_BASES,
     _imports_page_outcome_vocabulary,
     _looks_like_outcome_value,
     _model_class_names,
     _reaches_httpx_itself,
     _imported_model_names,
     _parse_or_none,
-    _asked_crawler_to_save,
     _crawler_instances,
-    _hands_rows_to_a_writer,
     _is_write_call,
     _produced_names,
     discover_modules,
-    render_markdown,
-    scan_module,
-    transports_of,
-    upstream_reader_files,
-    verify_priority_order,
-    verify_row,
     written_models,
 )
 
@@ -504,8 +510,8 @@ class TestADelegatedWriteIsFollowedOneHopFurther:
 
     def test_the_coordinating_writer_names_no_table_of_its_own(self) -> None:
         """If this stops being true the hop below is no longer what saves it."""
-        from src.crawlers.adoption_matrix import _function_body as lookup
-        from src.crawlers.adoption_matrix import _models_in_write_body, _with_local_helpers
+        from src.crawlers.adoption_scanning import _function_body as lookup
+        from src.crawlers.adoption_scanning import _models_in_write_body, _with_local_helpers
 
         writer = Path(__file__).resolve().parents[2] / "src" / "services" / "pregame_context_writer.py"
         definition = lookup(writer, "save_preview_contexts")
