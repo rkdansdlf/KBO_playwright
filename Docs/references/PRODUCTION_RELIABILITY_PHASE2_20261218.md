@@ -267,6 +267,21 @@ curl -s localhost:8000/status  # build.git_sha
 - 2015는 19명 중 11명이 두 시즌행(MANUAL_RECALC + PROFILE)을 가져 행 선택·중복 문제가 실제로 섞여 있다.
 - 동시 수리 때문에 게이트의 cumulative 값이 현재 저장값과 다르다(예: 70608 266 vs 272) — 수치는 이동 스냅샷이다.
 
+### 5.8 승인된 수리 적용 (2026-12-22)
+
+운영자 승인 후 두 쓰기를 수행했고, 각각 백업 → 적용 → **별도 연결 검증** 순서로 닫았다.
+
+| 작업 | 백업 (sha256) | 적용 | 별도 연결 검증 |
+|---|---|---|---|
+| ④ 2026-08-20 선발투수 5경기 | `game_pitchers_20260820_pre_20261221T172824Z.csv` 5행 `55701ddb…` | `backfill_starting_pitchers_from_stats --start-date 2026-08-20 --end-date 2026-08-20` → games=5, away=5, home=5 | 5/5 경기 모두 `game_pitching_stats`의 `is_starting` 선수와 일치 |
+| 28경기 릴레이 재검증 | `game_validation_metrics_pre_20261221T172824Z.csv` 12,243행 `e2e0f296…` | `seed_relay_validation_metrics --season 2026` | 12,243 → 12,274행(+31), 기존 game_id 전부 보존, 2026 verified 787 / unverified 9 |
+
+효과: 2026 완료 경기 중 신뢰 불가 validation을 가진 경기가 **37 → 9**로 줄었다. 남은 9경기는
+PBP가 없는 포스트시즌 경기(`20261027HTSS0` … `20261108KTSS0`)로, 원천 접근 제한 때문에
+현재 닫을 수 없다(SOURCE_LIMITED).
+
+상태 원장 영향: 수리 후 `state check` = **MATCH**(역행 없음), `observe`로 generation 2 승격.
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)

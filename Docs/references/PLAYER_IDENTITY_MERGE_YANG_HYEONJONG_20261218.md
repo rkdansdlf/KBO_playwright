@@ -165,3 +165,11 @@ KBO_ALLOW_PLAYER_MERGE=1 ./venv/bin/python -m scripts.maintenance.merge_player_i
 - **새 발견 (후속)**: 2007 KIA 타격 `id=2741`에 ACTIVE 청크가 둘입니다 — `1114030`(구규약 `id=2741`, 163자, `indexed_at` NULL)과 `1624290`(현행 `77637_2007_KIA_REGULAR`, 483자). `content_hash`가 달라 단순 중복이 아니므로 임의 폐기하지 않고 `RAG_IDENTITY_PHASE_B_PLAN.md`의 재키 작업으로 넘깁니다.
 - **전수 진단 (같은 날, 읽기 전용)**: `players` 7,718행 중 **4,240행(55%)에 신원 행이 없습니다**(ACTIVE 2,038/4,969, RETIRED 2,202/2,749). 기존 신원 3,797행 중 3,796행이 primary라 "일부만 primary" 문제가 아니라 "신원 자체가 없음"입니다. 같은 이름인데 일부만 신원이 있는 **동명이인 혼재 그룹은 1,241개 이름 / 3,419행**으로, 양현종은 그중 하나입니다. `(name, birth_date)` 중복 `players` 행은 8그룹/16행뿐이라 대량 중복이 주원인은 아니며, birth_date가 NULL인 레거시 행이 동일인 판정을 어렵게 합니다. 결과: `data/repair_backups/identity_gap_diagnostics.json`.
 - **백필은 별도 계획**: 4,240행 일괄 INSERT는 동일인 판정 규칙(이름+생년+팀 이력, NULL 생년 처리) 없이 하면 동명이인을 잘못 묶습니다. `player_identities`에 `(player_id, is_primary)` 불변식도 아직 없습니다.
+
+## 현행 KBO ID 구간 신원 백필 (2026-12-22)
+
+- **대상 판정 (읽기 전용)**: 신원 없는 4,240행의 `player_basic_id` 구간 분포는 레거시 `<10,000` **1,712**, 현행 `10,000~899,999` **1,886**, 슈도 `>=900,000` **641**입니다. 현행 구간은 `players.player_basic_id` 공유 0건, 동일 이름+생년 중복 2건, 생년 NULL 23건이라 실질적으로 서로 다른 선수입니다.
+- **적용**: `player_basic_id BETWEEN 10000 AND 899999` 로 제한해 **1,886행**을 `player_identities`에 추가했습니다(`notes='backfill_modern_kbo_20261222'`, `is_primary=TRUE`). `WHERE NOT EXISTS` 가드로 재실행은 0행입니다. 백업: `data/repair_backups/identity_backfill_modern_20261222.json`. 롤백: `DELETE FROM player_identities WHERE notes = 'backfill_modern_kbo_20261222';`.
+- **결과**: 신원 없는 선수가 4,239 → **2,353**(ACTIVE 951 · RETIRED 1,402)으로 줄었고 현행 구간 누락은 0입니다.
+- **주의 — 동명이인 지표는 개선되지 않았습니다**: 부분 커버리지를 세는 "혼재 그룹"은 1,240 → 1,645개 이름, "정확히 한 명만 식별되는 그룹"은 1,097 → 1,360으로 **오히려 늘었습니다**. 아무도 식별되지 않던 그룹에 한 명이 생겼기 때문이며, 이 지표는 위험도가 아니라 부분 커버리지를 잽니다. 이름 기반 단일 매칭 위험은 남은 레거시·슈도 행을 정리해야 줄어듭니다.
+- **레거시 쌍 triage (읽기 전용, 1,706쌍)**: 전부 `Track_C_has_rag_active`입니다(도메인 참조 4,344행, ACTIVE RAG 청크 3,944건, `player_identities` 참조 0). **참조가 0인 고아 스텁 쌍은 없으므로 일괄 삭제 대상은 0건**이고, 병합(값 충돌 시 `merge_player_identity`)과 RAG 폐기 절차가 필요합니다.
