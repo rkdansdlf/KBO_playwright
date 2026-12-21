@@ -216,10 +216,10 @@ def _run_cloud_sync(ctx: dict[str, Any]) -> StageExecutionResult:
                 records_processed=0,
                 error_message="Cloud sync disabled by feature flag (enable_oci_sync=False)",
             )
-        # NOTE: OciSyncEngine requires explicit sqlite/oracle connections and
-        # exposes run_full_sync (no sync_incremental); wiring live Oracle sync
-        # into this stage is a pending product decision. Report SKIPPED instead
-        # of crashing with TypeError when both sync flags are force-enabled.
+        # The Oracle ADB write path (OciSyncEngine and the sync engine behind it)
+        # was removed; the operational store is PostgreSQL. This stage stays a
+        # SKIPPED placeholder rather than pretending a sync happened, and it no
+        # longer names an engine that does not exist.
         return StageExecutionResult(
             stage_id="cloud_sync",
             status=StageExecutionStatus.SKIPPED,
