@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import inspect, text
 
+from src.db.sql_identifier import UnsafeIdentifierError, quote_identifier
 from src.utils.durable_json import (
     DurableJsonError,
     FileLock,
@@ -76,7 +77,6 @@ LEDGER_ENV_VAR = "KBO_STATE_LEDGER_PATH"
 ENVIRONMENT_ENV_VAR = "KBO_STATE_ENVIRONMENT"
 DEFAULT_LEDGER_ROOT = Path(__file__).resolve().parents[2] / "data" / "state_ledger"
 MAX_HISTORY_ENTRIES = 100
-_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 VERDICT_MATCH = "MATCH"
 VERDICT_ROLLBACK = "ROLLBACK_SUSPECTED"
@@ -388,10 +388,11 @@ def ledger_path_for(database: str, root: Path | None = None) -> Path:
 
 def _quoted(identifier: str) -> str:
     """Quote a SQL identifier after validating it is a plain name."""
-    if not _IDENTIFIER_RE.match(identifier):
+    try:
+        return quote_identifier(identifier)
+    except UnsafeIdentifierError as exc:
         msg = f"unsafe SQL identifier {identifier!r}"
-        raise LedgerError(msg)
-    return f'"{identifier}"'
+        raise LedgerError(msg) from exc
 
 
 def _scalar(value: object) -> object:

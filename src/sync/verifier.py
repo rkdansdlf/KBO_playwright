@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.db.sql_identifier import quote_identifier
 from src.sync.dto import ConsistencyCheckItem, SyncVerificationReport
 from src.sync.table_dag import TABLE_REGISTRY, TableMeta
 
@@ -32,7 +33,7 @@ class SyncConsistencyVerifier:
     def get_sqlite_row_count(self, table_name: str) -> int:
         """Get the total row count for a table in SQLite."""
         try:
-            cursor = self.sqlite_conn.execute(f"SELECT COUNT(1) FROM {table_name}")  # noqa: S608
+            cursor = self.sqlite_conn.execute(f"SELECT COUNT(1) FROM {quote_identifier(table_name)}")  # noqa: S608 - quoted identifier
             row = cursor.fetchone()
             return int(row[0]) if row else 0
         except sqlite3.Error, ValueError, TypeError:
@@ -44,7 +45,7 @@ class SyncConsistencyVerifier:
             return 0
         try:
             with self.oracle_engine.connect() as conn:
-                res = conn.execute(text(f"SELECT COUNT(1) FROM {table_name}"))  # noqa: S608
+                res = conn.execute(text(f"SELECT COUNT(1) FROM {quote_identifier(table_name)}"))  # noqa: S608 - quoted identifier
                 row = res.fetchone()
                 return int(row[0]) if row else 0
         except SQLAlchemyError, ValueError, TypeError:

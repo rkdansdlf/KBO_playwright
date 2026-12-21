@@ -41,6 +41,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.config.env_loader import load_project_env
+from src.db.sql_identifier import quote_identifier
 from src.sync.checkpoint import CheckpointManager
 from src.sync.oracle_writer import TABLE_COL_OVERRIDE, TABLE_OVERRIDE, OracleWriter
 from src.sync.table_dag import TABLE_REGISTRY, SyncStrategy
@@ -256,14 +257,14 @@ class SqliteToOciSynchronizer:
                 where_clauses.append(f'"{meta.timestamp_col}" >= ?')
                 params.append(time_str)
 
-        sql = f'SELECT * FROM "{table}"'  # noqa: S608
+        sql = f"SELECT * FROM {quote_identifier(table)}"  # noqa: S608 - quoted identifier
         if where_clauses:
             sql += f" WHERE {' AND '.join(where_clauses)}"
 
         if meta.natural_keys:
             valid_keys = [k for k in meta.natural_keys if k in sq_cols]
             if valid_keys:
-                key_order = ", ".join(f'"{k}"' for k in valid_keys)
+                key_order = ", ".join(quote_identifier(k) for k in valid_keys)
                 sql += f" ORDER BY {key_order}"
 
         return sql, params
@@ -665,7 +666,7 @@ class SqliteToOciSynchronizer:
                     "status": "MISSING_SOURCE_TABLE",
                 }
                 continue
-            sq_count = self.sq_conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]  # noqa: S608
+            sq_count = self.sq_conn.execute(f"SELECT COUNT(*) FROM {quote_identifier(table)}").fetchone()[0]  # noqa: S608 - quoted identifier
             try:
                 oci_count = writer.count_table(table)
                 diff = sq_count - oci_count

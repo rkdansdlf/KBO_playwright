@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from sqlalchemy.engine.interfaces import DBAPICursor
 
 from src.db.engine import create_engine_for_url
+from src.db.sql_identifier import quote_identifier, validate_identifier
 
 _KST = ZoneInfo("Asia/Seoul")
 logger = logging.getLogger(__name__)
@@ -219,13 +220,13 @@ class OracleWriter:
                 {"t": table.upper(), "s": "DISABLED" if enable else "ENABLED"},
             ).fetchall()
             for (name,) in rows:
-                conn.execute(text(f"ALTER TRIGGER {name} {action}"))
+                conn.execute(text(f"ALTER TRIGGER {quote_identifier(name)} {action}"))
             return len(rows)
 
     def truncate_table(self, table: str) -> None:
         """Truncate the specified table in Oracle."""
         with self.engine.begin() as conn:
-            conn.execute(text(f'TRUNCATE TABLE "{table.upper()}"'))
+            conn.execute(text(f"TRUNCATE TABLE {quote_identifier(table.upper())}"))
 
     def count_table(self, table: str) -> int:
         """Count total rows in the specified table.
@@ -234,7 +235,7 @@ class OracleWriter:
         Raises query exceptions on failure instead of silently returning 0.
         """
         with self.engine.connect() as conn:
-            cnt = conn.execute(text(f'SELECT COUNT(*) FROM "{table.upper()}"')).scalar()  # noqa: S608
+            cnt = conn.execute(text(f"SELECT COUNT(*) FROM {quote_identifier(table.upper())}")).scalar()  # noqa: S608 - quoted identifier
             return int(cnt or 0)
 
     def convert_value(self, value: object, oci_type: str, char_limit: int | None = None) -> object:
@@ -271,9 +272,14 @@ class OracleWriter:
         if row_count < 1:
             message = "row_count must be positive"
             raise ValueError(message)
-        table_upper = table.upper()
-        cols_upper = [column_names.get(c.upper(), c.upper()) if column_names else c.upper() for c in columns]
-        pks_upper = [column_names.get(p.upper(), p.upper()) if column_names else p.upper() for p in pk_columns]
+        quoted_table = quote_identifier(table.upper())
+        cols_upper = [
+            validate_identifier(column_names.get(c.upper(), c.upper()) if column_names else c.upper()) for c in columns
+        ]
+        pks_upper = [
+            validate_identifier(column_names.get(p.upper(), p.upper()) if column_names else p.upper())
+            for p in pk_columns
+        ]
 
         using_rows = []
         for row_index in range(row_count):
@@ -290,25 +296,27 @@ class OracleWriter:
                 )
                 for column_index, column in enumerate(cols_upper)
             ]
-            using_cols = ", ".join(f'{expression} AS "{column}"' for expression, column in bind_columns)
-            using_rows.append(f"SELECT {using_cols} FROM DUAL")  # noqa: S608
+            using_cols = ", ".join(f"{expression} AS {quote_identifier(column)}" for expression, column in bind_columns)
+            using_rows.append(f"SELECT {using_cols} FROM DUAL")  # noqa: S608 - quoted identifiers
         using_clause = f"({' UNION ALL '.join(using_rows)})"
 
         on_clause = " AND ".join(
-            f'(t."{pk}" = s."{pk}" OR (t."{pk}" IS NULL AND s."{pk}" IS NULL))' for pk in pks_upper
+            f"(t.{quote_identifier(pk)} = s.{quote_identifier(pk)} "
+            f"OR (t.{quote_identifier(pk)} IS NULL AND s.{quote_identifier(pk)} IS NULL))"
+            for pk in pks_upper
         )
 
         update_cols = [c for c in cols_upper if c not in pks_upper]
         matched_clause = ""
         if update_cols:
-            update_set = ", ".join(f't."{c}" = s."{c}"' for c in update_cols)
+            update_set = ", ".join(f"t.{quote_identifier(c)} = s.{quote_identifier(c)}" for c in update_cols)
             matched_clause = f"WHEN MATCHED THEN UPDATE SET {update_set}"
 
-        insert_cols = ", ".join(f'"{c}"' for c in cols_upper)
-        insert_vals = ", ".join(f's."{c}"' for c in cols_upper)
-        not_matched_clause = f"WHEN NOT MATCHED THEN INSERT ({insert_cols}) VALUES ({insert_vals})"  # noqa: S608
+        insert_cols = ", ".join(quote_identifier(c) for c in cols_upper)
+        insert_vals = ", ".join(f"s.{quote_identifier(c)}" for c in cols_upper)
+        not_matched_clause = f"WHEN NOT MATCHED THEN INSERT ({insert_cols}) VALUES ({insert_vals})"  # noqa: S608 - quoted identifiers
 
-        parts = [f'MERGE INTO "{table_upper}" t USING {using_clause} s ON ({on_clause})']
+        parts = [f"MERGE INTO {quoted_table} t USING {using_clause} s ON ({on_clause})"]
         if matched_clause:
             parts.append(matched_clause)
         parts.append(not_matched_clause)
@@ -369,10 +377,12 @@ class OracleWriter:
 
     def build_insert_sql(self, table: str, columns: list[str], column_names: dict[str, str] | None = None) -> str:
         """Build standard INSERT INTO SQL."""
-        table_upper = table.upper()
-        cols_upper = [f'"{column_names.get(c.upper(), c.upper()) if column_names else c.upper()}"' for c in columns]
+        quoted_table = quote_identifier(table.upper())
+        cols_upper = [
+            quote_identifier(column_names.get(c.upper(), c.upper()) if column_names else c.upper()) for c in columns
+        ]
         binds = [f":c{i}" for i in range(len(columns))]
-        return f'INSERT INTO "{table_upper}" ({", ".join(cols_upper)}) VALUES ({", ".join(binds)})'  # noqa: S608
+        return f"INSERT INTO {quoted_table} ({', '.join(cols_upper)}) VALUES ({', '.join(binds)})"  # noqa: S608 - quoted identifiers
 
     def _execute_insert_batch(
         self,
@@ -499,19 +509,20 @@ class OracleWriter:
             if suffix_match is None:
                 return
             sequence_name = f"KBO_AI_SQ_{suffix_match.group(1)}"
+            quoted_sequence = quote_identifier(sequence_name)
             max_id = connection.execute(
-                text(f'SELECT NVL(MAX("ID"), 0) FROM "{table.upper()}"'),  # noqa: S608
+                text(f'SELECT NVL(MAX("ID"), 0) FROM {quote_identifier(table.upper())}'),  # noqa: S608 - quoted identifier
             ).scalar()
             if max_id is None:
                 return
 
-            current_value = connection.exec_driver_sql(f'SELECT "{sequence_name}".NEXTVAL FROM dual').scalar()  # noqa: S608
+            current_value = connection.exec_driver_sql(f"SELECT {quoted_sequence}.NEXTVAL FROM dual").scalar()  # noqa: S608 - quoted identifier
             if current_value is None or int(current_value) > int(max_id):
                 return
             increment = int(max_id) + 1 - int(current_value)
-            connection.exec_driver_sql(f'ALTER SEQUENCE "{sequence_name}" INCREMENT BY {increment}')
-            connection.exec_driver_sql(f'SELECT "{sequence_name}".NEXTVAL FROM dual').scalar()  # noqa: S608
-            connection.exec_driver_sql(f'ALTER SEQUENCE "{sequence_name}" INCREMENT BY 1')
+            connection.exec_driver_sql(f"ALTER SEQUENCE {quoted_sequence} INCREMENT BY {int(increment)}")
+            connection.exec_driver_sql(f"SELECT {quoted_sequence}.NEXTVAL FROM dual").scalar()  # noqa: S608 - quoted identifier
+            connection.exec_driver_sql(f"ALTER SEQUENCE {quoted_sequence} INCREMENT BY 1")
             logger.debug("Aligned %s past explicit source ID %s", sequence_name, max_id)
 
     def rollback(self) -> None:

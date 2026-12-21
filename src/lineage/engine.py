@@ -12,6 +12,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.db.engine import Engine, get_db_session
+from src.db.sql_identifier import quote_identifier
 from src.lineage.models import (
     GameLineageReport,
     LineageAuditReport,
@@ -85,8 +86,9 @@ class LineageEngine:
 
     def _audit_table_census(self, conn: Connection, table_name: str, season: int | None = None) -> TableLineageCensus:
         """Audit single database table lineage census and relational provenance."""
+        quoted_table = quote_identifier(table_name)
         try:
-            conn.execute(text(f"SELECT 1 FROM {table_name} LIMIT 1"))  # noqa: S608
+            conn.execute(text(f"SELECT 1 FROM {quoted_table} LIMIT 1"))  # noqa: S608 - quoted identifier
         except SQLAlchemyError:
             return TableLineageCensus(
                 table_name=table_name,
@@ -113,7 +115,7 @@ class LineageEngine:
 
         total_rows = (
             conn.execute(
-                text(f"SELECT COUNT(*) FROM {table_name} {season_filter}"),  # noqa: S608
+                text(f"SELECT COUNT(*) FROM {quoted_table} {season_filter}"),  # noqa: S608 - quoted identifier
                 params,
             ).scalar()
             or 0
@@ -126,10 +128,10 @@ class LineageEngine:
         # Foreign Key / Provenance Relational Invariants
         if table_name in {"game_batting_stats", "game_pitching_stats", "game_play_by_play", "game_lineups"}:
             orphan_sql = f"""
-                SELECT COUNT(*) FROM {table_name} c
+                SELECT COUNT(*) FROM {quoted_table} c
                 LEFT JOIN game g ON c.game_id = g.game_id
                 WHERE g.game_id IS NULL {("AND c.game_id LIKE :season || '%'") if season else ""}
-            """  # noqa: S608
+            """  # noqa: S608 - quoted identifier
             orphans = conn.execute(text(orphan_sql), params).scalar() or 0
             broken_rows = orphans
             traceable_rows = max(eligible_rows - broken_rows, 0)

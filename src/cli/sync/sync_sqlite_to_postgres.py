@@ -56,6 +56,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.config.env_loader import load_project_env
+from src.db.sql_identifier import UnsafeIdentifierError, quote_identifier, quote_identifiers, validate_identifier
 from src.sync.table_dag import TABLE_REGISTRY, TableMeta
 
 if TYPE_CHECKING:
@@ -315,13 +316,13 @@ def plan_action(source_count: int, target_count: int) -> str:
 
 def _source_columns(connection: sqlite3.Connection, table: str) -> list[str]:
     """List column names of a SQLite source table."""
-    rows = connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+    rows = connection.execute(f"PRAGMA table_info({quote_identifier(table)})").fetchall()
     return [str(row[1]) for row in rows]
 
 
 def _count_sqlite(connection: sqlite3.Connection, table: str) -> int:
     """Count rows of a SQLite source table."""
-    row = connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()  # noqa: S608
+    row = connection.execute(f"SELECT COUNT(*) FROM {quote_identifier(table)}").fetchone()  # noqa: S608 - quoted identifier
     return int(row[0]) if row else 0
 
 
@@ -334,7 +335,7 @@ def _table_names(connection: sqlite3.Connection) -> set[str]:
 def _has_rowid(connection: sqlite3.Connection, table: str) -> bool:
     """Check whether a SQLite table exposes the rowid pseudo-column."""
     try:
-        connection.execute(f'SELECT rowid FROM "{table}" LIMIT 0').fetchone()  # noqa: S608
+        connection.execute(f"SELECT rowid FROM {quote_identifier(table)} LIMIT 0").fetchone()  # noqa: S608 - quoted identifier
     except sqlite3.Error:
         return False
     return True
@@ -342,7 +343,7 @@ def _has_rowid(connection: sqlite3.Connection, table: str) -> bool:
 
 def _count_target(connection: Connection, table: str) -> int:
     """Count rows of a target table."""
-    result = connection.execute(text(f'SELECT COUNT(*) FROM "{table}"'))  # noqa: S608
+    result = connection.execute(text(f"SELECT COUNT(*) FROM {quote_identifier(table)}"))  # noqa: S608 - quoted identifier
     return int(result.scalar() or 0)
 
 
@@ -353,7 +354,7 @@ def stream_source_rows(
     batch_size: int,
 ) -> Iterator[list[dict[str, Any]]]:
     """Stream source rows in batches ordered by rowid when available."""
-    quoted_cols = ", ".join(f'"{name}"' for name in columns)
+    quoted_cols = quote_identifiers(columns)
     with sqlite3.connect(f"file:{source_path}?mode=ro", uri=True) as connection:
         if _has_rowid(connection, table):
             yield from _stream_by_rowid(connection, table, quoted_cols, columns, batch_size)
@@ -372,7 +373,7 @@ def _stream_by_rowid(
     last_rowid = 0
     while True:
         cursor = connection.execute(
-            f'SELECT rowid, {quoted_cols} FROM "{table}" '  # noqa: S608
+            f"SELECT rowid, {quoted_cols} FROM {quote_identifier(table)} "  # noqa: S608 - quoted identifier
             "WHERE rowid > ? ORDER BY rowid LIMIT ?",
             (last_rowid, batch_size),
         )
@@ -394,7 +395,7 @@ def _stream_by_offset(
     offset = 0
     while True:
         cursor = connection.execute(
-            f'SELECT {quoted_cols} FROM "{table}" LIMIT ? OFFSET ?',  # noqa: S608
+            f"SELECT {quoted_cols} FROM {quote_identifier(table)} LIMIT ? OFFSET ?",  # noqa: S608 - quoted identifier
             (batch_size, offset),
         )
         rows = cursor.fetchall()
@@ -513,15 +514,16 @@ def _load_batches_pg(request: TableTransferRequest, pairs: list[tuple[str, str]]
 
     skipped = 0
     name = request.target_table.name
+    quoted_name = quote_identifier(name)
     raw_conn = request.target_engine.raw_connection()
     try:
         cursor = raw_conn.cursor()
         try:
             if action == "RELOAD":
-                cursor.execute(f'DELETE FROM "{name}"')  # noqa: S608
+                cursor.execute(f"DELETE FROM {quoted_name}")  # noqa: S608 - quoted identifier
                 raw_conn.commit()
-            quoted_cols = ", ".join(f'"{target_name}"' for _, target_name in pairs)
-            stmt = f'INSERT INTO "{name}" ({quoted_cols}) VALUES %s ON CONFLICT DO NOTHING'  # noqa: S608
+            quoted_cols = quote_identifiers(target_name for _, target_name in pairs)
+            stmt = f"INSERT INTO {quoted_name} ({quoted_cols}) VALUES %s ON CONFLICT DO NOTHING"  # noqa: S608 - quoted identifier
             source_names = [source_name for source_name, _ in pairs]
             batches = stream_source_rows(request.source_path, name, source_names, request.batch_size)
             for batch_index, batch in enumerate(batches, start=1):
@@ -553,7 +555,7 @@ def _load_batches_generic(request: TableTransferRequest, pairs: list[tuple[str, 
     name = request.target_table.name
     if action == "RELOAD":
         with request.target_engine.begin() as target_conn:
-            target_conn.execute(text(f'DELETE FROM "{name}"'))  # noqa: S608
+            target_conn.execute(text(f"DELETE FROM {quote_identifier(name)}"))  # noqa: S608 - quoted identifier
     insert_stmt = request.target_table.insert()
     source_names = [source_name for source_name, _ in pairs]
     for batch_index, batch in enumerate(
@@ -649,14 +651,16 @@ def reset_sequences(target_engine: Engine) -> int:
         for (seq_name,) in seq_rows:
             table_guess = seq_name.replace("_id_seq", "").replace("_seq", "")
             try:
+                validate_identifier(seq_name)
+                validate_identifier(table_guess)
                 if inspect(connection).has_table(table_guess):
                     stmt = text(
-                        f"SELECT setval('{seq_name}', "  # noqa: S608
-                        f'COALESCE((SELECT MAX(id) FROM "{table_guess}"), 0) + 1, false)'
+                        "SELECT setval(CAST(:sequence_name AS regclass), "  # noqa: S608 - quoted identifier
+                        f"COALESCE((SELECT MAX(id) FROM {quote_identifier(table_guess)}), 0) + 1, false)"
                     )
-                    connection.execute(stmt)
+                    connection.execute(stmt, {"sequence_name": seq_name})
                     reset += 1
-            except SQLAlchemyError:
+            except SQLAlchemyError, UnsafeIdentifierError:
                 logger.warning("Skipping sequence reset for %s", seq_name)
     return reset
 

@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.db.sql_identifier import quote_identifier
 from src.sync.checkpoint import CheckpointManager
 from src.sync.dto import (
     SyncEngineConfig,
@@ -129,10 +130,11 @@ class OciSyncEngine:
             # Check rows newer than checkpoint
             if table_meta.timestamp_col:
                 ts_str = cp.last_synced_at.strftime("%Y-%m-%d %H:%M:%S")
-                cursor = self.sqlite_conn.execute(
-                    f"SELECT COUNT(1) FROM {t_name} WHERE {table_meta.timestamp_col} > ?",  # noqa: S608
-                    (ts_str,),
+                count_sql = (
+                    f"SELECT COUNT(1) FROM {quote_identifier(t_name)} "  # noqa: S608 - quoted identifiers
+                    f"WHERE {quote_identifier(table_meta.timestamp_col)} > ?"
                 )
+                cursor = self.sqlite_conn.execute(count_sql, (ts_str,))
                 row = cursor.fetchone()
                 dirty_count = int(row[0]) if row else 0
                 return SyncTablePlan(
@@ -198,7 +200,7 @@ class OciSyncEngine:
         # Real Execution via OracleWriter
         try:
             cursor = self.sqlite_conn.cursor()
-            cursor.execute(f"SELECT * FROM {t_name}")  # noqa: S608
+            cursor.execute(f"SELECT * FROM {quote_identifier(t_name)}")  # noqa: S608 - quoted identifier
             col_names = [d[0] for d in cursor.description] if cursor.description else []
             rows = cursor.fetchall()
             row_dicts = [dict(zip(col_names, r, strict=False)) for r in rows]
