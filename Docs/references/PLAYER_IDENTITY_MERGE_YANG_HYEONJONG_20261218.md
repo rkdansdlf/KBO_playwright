@@ -148,6 +148,7 @@ KBO_ALLOW_PLAYER_MERGE=1 ./venv/bin/python -m scripts.maintenance.merge_player_i
 - **LT 팀 투구 재계산**: 팀 행이 `4,351아웃·855실점·782자책·1,174K`로 선수 합계와 일치합니다. KH·NC는 이미 일치해 쓰지 않았습니다.
 - **RAG 재인덱싱**: 변경된 4개 시즌 청크(`64051`·`68529`·`69974`·`78536` 2020)를 갱신했습니다(백업: `data/repair_backups/player_2020_batch_rag_reindex_20261221T164332Z.json`; 4/4 ACTIVE·1536차원·양수 norm·`content_tsv` 존재).
 - **55370/entity_053 종결**: `PlayerIdResolver.resolve_id`는 `team_code`가 없으면 `None`을 반환하는 설계 계약이므로 identity 행 추가로는 모호성이 해소되지 않습니다. 라우팅 `entity_053`은 `AMBIGUOUS` 유지, 파일·DB 변경 없음.
+- **2020 `source` 정책(2026-12-22)**: 값이 일치하는 279쌍은 `source`만 다릅니다(현재 분포 `MANUAL_RECALC` 302·`PROFILE` 42·`AGGREGATED` 3, 페이로드는 전부 `AGGREGATED`). 일괄 재라벨링은 실제로 재작성하지 않은 값의 출처를 바꾸는 것이라 하지 않았습니다. 재적용 dry-run은 `0행 / 0컬럼 / 다운그레이드 8 스킵 / meta 286 보존`으로 **멱등**입니다.
 - 2020 전체 재산출(나머지 282명, `source` 전환 포함)은 여전히 별도 티켓입니다.
 - **2020 77637 단일 행 보정**: `scripts/maintenance/repair_pitcher_season_single_row.py`(신규)로 `player_season_pitching.id=471956`의 14개 컬럼을 공식 집계 페이로드로 UPDATE했습니다(`31G·31GS·517아웃·172.3이닝·99실점·90자책·149K·64볼넷·746TBF`). `source=MANUAL_RECALC`와 `team_code=KIA`는 보존했습니다. 백업: `data/repair_backups/player_season_pitching_77637_2020_id471956_20261221T232702Z.json`. 적용 중 병행 세션이 이닝 480→517을 먼저 고쳐(14:24:06) 그 컬럼은 diff에서 빠졌고, PK + pre-image 가드 UPDATE는 1행만 갱신한 뒤 별도 연결에서 `G=31 outs=517 RA=99 ER=90 SO=149 W-L=3-6`을 검증했습니다.
 - **KIA 2020 팀 투구**: 선수 시즌 합계가 팀 행과 이미 정확히 일치했습니다(3,728아웃·889실점·815자책·1,178K). `recalc_team_stats --season 2020 --team-id KIA --pitching-only --dry-run`의 변경도 0이라 팀 쓰기는 생략했습니다.
