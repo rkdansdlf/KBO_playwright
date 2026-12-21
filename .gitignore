@@ -53,6 +53,18 @@ bench_*.py
 verify_dim*.py
 test_db_conn.py
 test_nemotron.py
+# One-off analysis/scratch artifacts at repo root. These were committed once
+# (root cleanup, 2026-12-21) and must not come back.
+/_tmp_*.py
+/_check_schema*.py
+/.commit_msg.txt
+/d4_*
+/d4-*
+/run_d4_sql.py
+/inspect_result.py
+/compare_nemotron_embed.py
+# Local backup copies of config/scripts (e.g. docker-compose.*.bak_20261021)
+*.bak_*
 # Secret backups
 .env.bak_*
 # Test runtime databases

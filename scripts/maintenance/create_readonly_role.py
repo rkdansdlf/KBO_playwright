@@ -2,8 +2,8 @@
 
 Why this exists
 ---------------
-Analysis scripts (``d4_check_final.py`` and its siblings) read ``DATABASE_URL``
-from ``.env``. That URL holds ``bega_prod_user``, which can write. A reporting
+Analysis scripts (formerly ``d4_check_final.py`` and its siblings, removed as
+one-off root artifacts) read ``DATABASE_URL`` from ``.env``. That URL holds ``bega_prod_user``, which can write. A reporting
 script pointed at a writable account is one typo away from a production write,
 and the mistake is invisible: the script succeeds either way.
 
