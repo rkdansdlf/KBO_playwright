@@ -29,5 +29,5 @@
 ## 남은 것
 
 1. `walks_allowed`·`home_runs_allowed`의 원천 확보.
-2. pseudo ID → 실제 KBO ID 매핑(원천 필요).
+2. pseudo ID는 2026-12-22에 `76430`으로 병합 완료했습니다(`PLAYER_IDENTITY_MERGE_KIM_TAEHYUK_20261222.md`).
 3. 시즌 세이브/홀드 등 나머지 스냅샷 컬럼과 2021~2025 시즌 행은 이번 범위 밖입니다(경기 행 없음).
