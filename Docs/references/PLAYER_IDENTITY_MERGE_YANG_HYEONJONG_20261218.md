@@ -138,6 +138,9 @@ KBO_ALLOW_PLAYER_MERGE=1 ./venv/bin/python -m scripts.maintenance.merge_player_i
 
 ## 실행 (2026-12-21)
 
-- **2020 재산출**: `recalc_player_stats --season 2020 --pitching-only --dry-run` 결과 **287명**이 재작성 대상입니다. 범위가 넓어 전체 적용은 보류했습니다. 77637 공식 집계 페이로드는 `31G·517아웃·99실점·90자책·3-6·149K`로 두 경기 테이블 합계와 일치합니다. 필요한 경우 이 단일 행 + KIA 팀 행만 보정하는 좁은 안을 별도 승인으로 실행해야 합니다.
+- **2020 재산출**: `recalc_player_stats --season 2020 --pitching-only --dry-run` 결과 **287명**이 재작성 대상입니다. 범위가 넓어 전체 적용은 보류하고(별도 티켓), 아래 좁은 보정만 수행했습니다.
+- **2020 77637 단일 행 보정**: `scripts/maintenance/repair_pitcher_season_single_row.py`(신규)로 `player_season_pitching.id=471956`의 14개 컬럼을 공식 집계 페이로드로 UPDATE했습니다(`31G·31GS·517아웃·172.3이닝·99실점·90자책·149K·64볼넷·746TBF`). `source=MANUAL_RECALC`와 `team_code=KIA`는 보존했습니다. 백업: `data/repair_backups/player_season_pitching_77637_2020_id471956_20261221T232702Z.json`. 적용 중 병행 세션이 이닝 480→517을 먼저 고쳐(14:24:06) 그 컬럼은 diff에서 빠졌고, PK + pre-image 가드 UPDATE는 1행만 갱신한 뒤 별도 연결에서 `G=31 outs=517 RA=99 ER=90 SO=149 W-L=3-6`을 검증했습니다.
+- **KIA 2020 팀 투구**: 선수 시즌 합계가 팀 행과 이미 정확히 일치했습니다(3,728아웃·889실점·815자책·1,178K). `recalc_team_stats --season 2020 --team-id KIA --pitching-only --dry-run`의 변경도 0이라 팀 쓰기는 생략했습니다.
+- **2020 RAG 청크**: `77637_2020_KIA_REGULAR` 1건 재인덱싱(백업: `data/repair_backups/player_77637_2020_rag_reindex_20261221T142822Z.json`). 결과 `ACTIVE`·`vector_dims=1536`·`vector_norm=10.25`·`content_tsv` 753자, 스모크 질의 `양현종 2020 성적`에서 **1위**. `rag_chunk_terms`는 Oracle 전용 경로(`_term_index_enabled`가 oracle dialect에서만 참)라 PostgreSQL에서 0행이 정상이며, PG sparse는 `content_tsv`/GIN이 담당합니다.
 - **벤치마크 골든**: `rag_golden_benchmark_dataset.json`의 3632 참조 7곳(5개 엔트리: `kbobench_factoid_006`·`comp_034`·`comp_040`·`slang_126`, `player_id` 필드 포함)을 77637로 교체했습니다. 교체 대상 청크 3종(`77637_2026_KIA_REGULAR`·`77637_2024_KIA_REGULAR`·`player_basic:77637`)은 모두 ACTIVE·임베딩 보유를 확인했습니다.
 - **plan-first 전환**: `merge_player_identity._execute`가 전 테이블 계획을 먼저 세운 뒤 적용하도록 `_TablePlan`으로 분리했습니다. dry-run과 apply의 `modern_updates`가 동일함을 고정하는 회귀 테스트를 추가했습니다(도구 테스트 30건, `tests/maintenance` 77 passed).
