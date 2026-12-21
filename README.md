@@ -46,9 +46,6 @@ python3 -m src.cli.crawl_futures --season 2025 --concurrency 3
 # Schema migrations for whichever database DATABASE_URL points at
 python3 -m src.cli.apply_postgres_migrations
 python3 -m src.cli.apply_oracle_migrations
-python3 -m src.cli.sync_sqlite_to_oci \
-  --source-url "sqlite:///./data/kbo_dev.db" \
-  --target-url "$DATABASE_URL" --dry-run
 
 # Quality gates
 python3 -m src.cli.quality_gate_check --year 2025

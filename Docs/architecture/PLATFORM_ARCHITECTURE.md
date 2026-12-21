@@ -106,9 +106,6 @@ python3 -m src.cli.kbo seed --season 2026 --games-per-team 5 --json
 
 # 9. Anomaly Detection
 python3 -m src.cli.kbo detect --sensitivity medium --json
-
-# 10. OCI Cloud Lake Synchronization
-python3 -m src.cli.kbo sync --apply --mode incremental --verify
 ```
 
 ---

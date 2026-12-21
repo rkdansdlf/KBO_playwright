@@ -1,36 +1,20 @@
-"""Database Synchronization and Cloud Data Lake Package for SQLite to Oracle ADB."""
+"""Shared table metadata for the SQLite synchronization paths.
+
+The Oracle ADB writer and its orchestration engine were removed: the
+operational store is PostgreSQL and the remaining Oracle surface is the
+migration chain and the read-only connection probe
+(``migrations/oracle/``, ``src/cli/sync/apply_oracle_migrations.py``).
+``table_dag`` stays because the PostgreSQL sync uses the same table registry.
+"""
 
 from __future__ import annotations
 
-from src.sync.checkpoint import CheckpointManager, SyncCheckpoint
-from src.sync.dto import (
-    ConsistencyCheckItem,
-    SyncExecutionMode,
-    SyncRunSummary,
-    SyncTablePlan,
-    SyncVerificationReport,
-    TableSyncResult,
-)
-from src.sync.oracle_writer import OracleWriter
-from src.sync.sync_engine import OciSyncEngine
 from src.sync.table_dag import TABLE_META_BY_NAME, TABLE_REGISTRY, SyncStrategy, TableMeta, get_tables_by_level
-from src.sync.verifier import SyncConsistencyVerifier
 
 __all__ = [
     "TABLE_META_BY_NAME",
     "TABLE_REGISTRY",
-    "CheckpointManager",
-    "ConsistencyCheckItem",
-    "OciSyncEngine",
-    "OracleWriter",
-    "SyncCheckpoint",
-    "SyncConsistencyVerifier",
-    "SyncExecutionMode",
-    "SyncRunSummary",
     "SyncStrategy",
-    "SyncTablePlan",
-    "SyncVerificationReport",
     "TableMeta",
-    "TableSyncResult",
     "get_tables_by_level",
 ]

@@ -33,7 +33,6 @@ GUARD_TARGETS = [
     "src.cli.calculate_rankings.rebuild_rankings",
     "src.services.quality_hub.QualityHub.run_full_audit",
     "src.config.manager.ConfigManager.get_feature_flag",
-    "src.sync.sync_engine.OciSyncEngine",
     "src.notifications.dispatcher.NotificationDispatcher.dispatch",
     "src.services.bulk_loader.BulkChunkLoader",
 ]
@@ -151,7 +150,6 @@ def test_enabled_happy_path_reaches_sync(monkeypatch) -> None:
 
 def test_quality_fail_verdict_blocks_downstream(monkeypatch) -> None:
     """A QualityHub FAIL verdict (not exception) blocks sync and notification."""
-    mock_sync_cls = MagicMock()
     mock_notify = MagicMock(return_value=MagicMock(is_delivered=True))
     report = _execute_daily(
         _daily_ctx(),
@@ -161,7 +159,6 @@ def test_quality_fail_verdict_blocks_downstream(monkeypatch) -> None:
                 "src.services.quality_hub.QualityHub.run_full_audit",
                 return_value=MagicMock(overall_status="FAIL"),
             ),
-            patch("src.sync.sync_engine.OciSyncEngine", new=mock_sync_cls),
             patch(
                 "src.notifications.dispatcher.NotificationDispatcher.dispatch",
                 new=mock_notify,
@@ -172,7 +169,6 @@ def test_quality_fail_verdict_blocks_downstream(monkeypatch) -> None:
     assert by_id["quality_gate"].status == StageExecutionStatus.FAILED
     assert by_id["cloud_sync"].status == StageExecutionStatus.SKIPPED
     assert by_id["notification"].status == StageExecutionStatus.SKIPPED
-    mock_sync_cls.assert_not_called()
     mock_notify.assert_not_called()
     assert report.overall_status in ("FAILED", "PARTIAL_FAILURE")
 

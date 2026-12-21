@@ -73,18 +73,6 @@ python3 -m src.cli.apply_oracle_migrations --check
 # 기본 데이터 시드 (팀, 시즌, 데이터소스)
 python3 -m scripts.maintenance.seed_data
 
-# 로컬 SQLite → Oracle 초기 적재 미리보기
-python3 -m src.cli.sync_sqlite_to_oci \
-    --source-url "sqlite:///./data/kbo_dev.db" \
-    --target-url "$DATABASE_URL" \
-    --mode full --dry-run --json
-
-# 검증된 SQLite 데이터를 Oracle에 적재
-python3 -m src.cli.sync_sqlite_to_oci \
-    --source-url "sqlite:///./data/kbo_dev.db" \
-    --target-url "$DATABASE_URL" \
-    --mode full --apply --json
-
 # 로컬 SQLite schema 생성이 필요한 경우
 python3 -c "from src.db.engine import init_db; init_db()"
 ```
@@ -97,12 +85,6 @@ python3 -c "from src.db.engine import init_db; init_db()"
 ```bash
 # SQLite 무결성 검사
 python3 -m src.cli.sqlite_integrity_guard --database-url "sqlite:///./data/kbo_dev.db"
-
-# SQLite → Oracle 적재 대상과 row count 확인
-python3 -m src.cli.sync_sqlite_to_oci \
-    --source-url "sqlite:///./data/kbo_dev.db" \
-    --target-url "$DATABASE_URL" \
-    --mode full --dry-run --json
 ```
 
 ### 데이터 검증

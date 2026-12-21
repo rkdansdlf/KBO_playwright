@@ -23,23 +23,6 @@ RAG dense embeddings live in the canonical `rag_chunks.embedding` column: a pgve
 legacy JSON one, so the model refuses the Oracle dialect outright
 (`OracleEmbeddingColumnUnsupportedError`) until the Oracle chain is renamed to match.
 
-### Oracle Initial Load
-Run the schema bootstrap and a read-only preview before writing the verified
-SQLite source into a new Oracle database:
-
-```bash
-python3 -m src.cli.apply_oracle_migrations
-python3 -m src.cli.sync_sqlite_to_oci \
-  --source-url "sqlite:///./data/kbo_dev.db" \
-  --target-url "$DATABASE_URL" --mode full --dry-run --json
-python3 -m src.cli.data_quality_regression_pack \
-  --database-url "sqlite:///./data/kbo_dev.db" --json
-```
-
-Only run the initial-load command with `--apply` after the preview and source
-quality checks pass. Keep the old Oracle database read-only until the new
-database passes the post-load row-count and integrity checks.
-
 ## 2. Manual Data Recovery
 
 If a specific day fails to crawl or has data inconsistencies:

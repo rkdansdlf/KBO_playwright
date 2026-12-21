@@ -19,7 +19,7 @@ This repository is a Playwright-based KBO data crawler with a two-track pipeline
   - `migrations/oracle/` is the longer and older chain (65 migrations, numbered up to `076`) against PostgreSQL's 13 (up to `059`).
   - `src/models/rag_chunk.py` maps the canonical dense column `rag_chunks.embedding` to PostgreSQL's pgvector `Vector(1536)` and to JSON on SQLite. The Oracle dialect is **refused outright** (`OracleEmbeddingColumnUnsupportedError`) because Oracle's physical `EMBEDDING` column is the legacy JSON one, not the native vector column — a silent write there would corrupt the vector index.
   - `.github/workflows/oci_connection_probe.yml` still exercises Oracle via `OCI_DB_URL`. The weekly live acceptance is `live_db_verification.yml`: it runs **read-only** against PostgreSQL over Tailscale (`scripts/verification/verify_live_postgres.py`). Oracle live verification is retired with the Oracle phase-out.
-  - `src/cli/sync/sync_sqlite_to_oci.py` is a legacy loader, not the primary path.
+  - The Oracle ADB write path (writer, sync engine, verifier, CDC daemon, `kbo sync`) has been removed: only the migration chain and the connectivity probe remain.
   - `src/orchestration/master.py` carries a note that its live Oracle sync stage is **unwired**; the DAG does not depend on it.
 - **`kbo migrate --dialect` is required, not defaulted** (`6137a8f8`): a bare `kbo migrate` stops at argparse (exit 2) instead of inspecting the wrong chain. Pass `--dialect postgresql` explicitly. Earlier revisions of this file recorded an `oracle` default — the flag became required, so that footgun no longer exists.
 - **Do not** describe a PostgreSQL production write as SQLite-lock protected, and do not reintroduce `OCI_DB_URL` as a primary URL.
@@ -122,7 +122,6 @@ Agents should apply the repository's crawler-oriented skill set automatically; t
 - `python3 -m src.cli.apply_postgres_migrations --check`: Check PostgreSQL migrations without writing (non-zero exit while anything is pending).
 - `python3 -m src.cli.apply_oracle_migrations`: Legacy Oracle chain (`migrations/oracle/`). Required only for the residual Oracle paths listed in the Database Contract, not for the operational database.
 - `python3 -m src.cli.apply_oracle_migrations --check`: Check Oracle migrations without writing.
-- `python3 -m src.cli.sync.sync_sqlite_to_oci --source-url sqlite:///./data/kbo_dev.db --target-url "$DATABASE_URL" --dry-run`: Legacy SQLite→Oracle loader preview. Not the primary path.
 - `python3 -m src.cli.kbo dlq status|stats|list|show [--json]`: Read-only crawl dead-letter inspection (`list` filters: `--status`, `--crawler`, `--error-code`, `--limit`).
 - `python3 -m src.cli.kbo dlq retry|requeue|ignore <dlq_id> [--reason R] [--apply]`: Guarded DLQ lifecycle actions; requires `--apply` **and** `KBO_ALLOW_DLQ_MUTATION=1` (exit 3 on denial, exit 2 on invalid state).
 - `python3 -m src.cli.kbo crawl replay --run-id <RUN-ID> [--apply]`: Replay one past crawl execution run. Read-only unless `--apply` + `KBO_ALLOW_CRAWL_REPLAY=1`.
@@ -147,7 +146,7 @@ These modules are operational or diagnostic entrypoints that are less frequently
 | Repair / backfill | `audit_completeness_2009_2025`, `auto_healer`, `backfill_advanced_stats`, `backfill_pregame_previews`, `backfill_starting_pitchers_from_stats`, `fix_player_names`, `link_award_player_ids`, `rebuild_relay_events`, `reconcile_postgame`, `regenerate_game_stories`, `regenerate_review_summaries`, `repair_game_stats`, `recovery_pipeline`, `retry_daily_failures` |
 | Calculations | `calculate_matchups`, `calculate_rankings`, `calculate_sabermetrics`, `calculate_standings`, `monthly_team_audit` |
 | Monitoring / reports | `check_data_status`, `crawler_live_smoke`, `crawler_selector_gate`, `dashboard_report`, `data_quality_report`, `db_healthcheck`, `health_check`, `historical_coverage_report`, `monitor_data_freshness`, `morning_pbp_report`, `quality_dashboard`, `smart_polling_gate`, `data_integrity_checker` |
-| Analysis / sync utilities | `analyze_data`, `diagnose_coach_pitching`, `discover_historical_players`, `fetch_kbo_pbp`, `ingest_mock_game_html`, `ingest_schedule_html`, `seed_relay_validation_metrics`, `sync_pregame_previews`, `sync_sqlite_to_oci`, `verify_chunk_quality`, `load_text_relay` |
+| Analysis / sync utilities | `analyze_data`, `diagnose_coach_pitching`, `discover_historical_players`, `fetch_kbo_pbp`, `ingest_mock_game_html`, `ingest_schedule_html`, `seed_relay_validation_metrics`, `sync_pregame_previews`, `verify_chunk_quality`, `load_text_relay` |
 | Data reliability | `dlq` (read-only `status`/`stats`/`list`/`show`), `dlq_operator` (guarded `retry`/`requeue`/`ignore`), `crawl_replay`, `snapshot_replay`, `snapshot_validate` |
 | Notification operations | `incidents` (read-only `list`/`show`/`deliveries list`/`deliveries stats`), `incidents_operator` (guarded `ack`/`resolve`) |
 
