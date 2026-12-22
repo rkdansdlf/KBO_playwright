@@ -53,30 +53,42 @@ A second class stored season innings/PA *below* the sum of the game rows.
 
 ## All-Star game stats are not merged into regular-season rows (2026-12-23)
 
-**Status**: Investigated, no contamination found, no repair made.
+**Status**: Investigated; no regular-season stat contamination found, no
+season-stat repair made.
 
 ### What was asked
-Whether an All-Star game (EA/WE) line was summed into a player's
+Whether an All-Star game (`EA`/`WE`) line was summed into a player's
 regular-season `player_season_*` row, which would justify subtracting it.
 
 ### What was measured
-- **No EA/WE season rows exist** in any of the four season tables, so there is
-  no dedicated all-star row to subtract from. 13 all-star games exist in `game`
-  (2010-2026).
-- Every regular-season row of a player who appeared in an all-star game was
-  classified against the regular-season game sum. **Exact all-star contamination
-  was 0 rows** (stored - regular equal to the all-star line for games, PA/outs,
-  AB/ER and hits/SO together). Batting: 90 clean, 172 review. Pitching: 62
-  clean, 119 review.
-- A second pass on the 25 rows whose outs/PA difference happened to equal the
-  all-star line found **games delta = 0 while the all-star appearance is 1** in
-  every row: the season `games` does not include the all-star game. The innings
-  match is a coincidence -- a one-inning gap is common and an all-star
-  appearance is almost always one inning.
+- **No `EA`/`WE` season rows exist today** in `player_season_batting`,
+  `player_season_pitching`, `team_season_batting` or `team_season_pitching`:
+  0 rows for `TRIM(team_code/team_id) IN ('EA','WE')`, for the upper-cased form,
+  for a `LIKE '%EA%'/'%WE%'` probe, and for `canonical_team_code` (13 All-Star
+  games exist in `game`, 2010-2026). An earlier check on 2026-12-22 recorded
+  11/23/9/13. That figure is not reproducible under any of those filters now and
+  is kept as a dated observation, not as a count of rows removed since. The RAG
+  index still holds ACTIVE chunks keyed to EA/WE player-season identities
+  (14 batting, 24 pitching); of those player-seasons 11 now exist under a real
+  team code and 27 have no season row left, so the rows were re-keyed or removed
+  at different times rather than missed by a filter.
+- Every `league = 'REGULAR'` row of a player who appeared in an All-Star game
+  was classified against the regular-season game sum. **Exact All-Star
+  contamination was 0 rows** (`stored - regular` matching the All-Star line
+  across games, PA/outs, AB/ER and hits/SO together). Batting: 90 clean, 172
+  review. Pitching: 62 clean, 119 review.
+- A second pass looked at the 25 rows whose PA/outs difference happened to
+  equal the All-Star line (batting 4, pitching 21). In every one of them
+  **`games` delta = 0 while the All-Star appearance is 1**: season `games`
+  does not include the All-Star game. The numeric match is a coincidence -- a
+  one-inning game-sum gap matches a typical one-inning All-Star outing, and a
+  small PA gap matches an All-Star plate appearance.
 
 ### Conclusion
-No automatic subtraction; the all-star hypothesis is closed. The remaining
-differences belong to the season-row vs game-sum gap documented above.
+Do not apply automatic All-Star subtraction; the All-Star contamination
+hypothesis is closed. Remaining deltas belong to the pre-existing season-row vs
+game-sum gap documented in the pitching section above and in
+`H07-SEASON-TOTALS-RECONCILIATION` below.
 
 ---
 
