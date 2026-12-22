@@ -34,7 +34,15 @@
 - `team_events` 충돌 3행(legacy 56·57·58)은 **같은 내용 해시**를 가진 3개 복사본입니다. 하나를 자연 키로 재키하고 2개를 폐기하면 정리되지만, 이는 명시적 판단이 필요한 충돌 해소입니다.
 - 안전하게 자동 적용할 수 있는 것은 **1건 재키**뿐입니다.
 
-## 결정
+## 실행 결과 (2026-12-23)
 
-- **쓰기 없음.** 계획 문서 §5의 apply 차단 조건(샘플 감사·교차 저장소 검증)이 유지됩니다.
-- 다음 승인이 있다면: ① `team_events` 1건 재키, ② 3개 동일 복사본 중 1개 유지·2개 lifecycle 폐기, ③ 재센서스로 collision 0 확인.
+승인된 3단계를 실행했습니다. 백업: `data/repair_backups/team_events_phase_b_20261222T165227Z.json` (4청크).
+
+- 재키 2건(가드: PK + 기존 키 + content hash + ACTIVE, 대상 키 부재 확인):
+  - `1637677`: `55` → `team_OB_fan_participation_2026-10-29 15:00:00_12ed229fa0d9d7fa`
+  - `1637678`: `56` → `team_HH_promotion_2026-11-02 15:00:00_03763196783d1b79`
+- 동일 복사본 2건 lifecycle 폐기: `team_events:57`, `team_events:58` → `DELETED`.
+
+**재센서스**: `safe_rekey_candidates 0`(달성). collision은 **1키/3행**으로 남지만 내역은 `1637678` ACTIVE 1건(정본) + `1637679`·`1637680` DELETED 2건이고 세 행의 content hash가 동일합니다. 활성 충돌은 해소됐고 남은 2행은 삭제된 사본입니다.
+
+**collision 수치가 0이 아닌 이유**: 센서스는 legacy 행을 상태와 무관하게 자연 키로 묶으므로 DELETED 사본도 충돌 행으로 셉니다. 수치를 0으로 만들려면 DELETED 행의 hard purge가 필요한데, lifecycle 계약상 DELETED는 종착 상태이고 삭제 범위를 넓히지 않는다는 원칙에 따라 **purge하지 않았습니다**.
