@@ -41,3 +41,23 @@
 | Oracle 거부 로직을 지워 pgvector 컬럼에 잘못 쓰는 경로가 생김 | 6단계는 마이그레이션 체인 실측 후에만 |
 | 병행 세션과 파일 충돌 | 단계별 소규모 커밋, 자기 파일만 `git add` |
 | 삭제한 도구를 외부 스크립트가 호출 | 호출 참조 0 확인 후 삭제 |
+
+## 진행 결과 (2026-12-23)
+
+| # | 결과 | 커밋 |
+|---|---|---|
+| 1 | 완료. `RAG_CHUNK_TERMS` postings 색인·갱신·검색·감사 게이트·야간 잡 제거. `migrations/oracle/068~072` 는 유지하고 `test_migration_inventory` 의 알려진 예외에 등재 | `4cd18aa7` |
+| 2 | 완료. `OracleDenseRetriever`→`DenseVectorRetriever`(`dense_vector.py`), `oracle_vector_search_repository` 삭제, 서비스·평가 CLI의 Oracle 분기 제거 | `0c0fb37a` |
+| 3 | 1단계에서 함께 완료(`rag_search_engine` 의 `_oracle_candidates`·`_uses_oracle`·`oracle_ranked_candidates`) | `4cd18aa7` |
+| 4 | 완료. `audit_rag_index`·`propagate_rag_index`·`reconcile_rag_stores`·`plan_rag_rebuild` 분기 제거, `migrate_vectors_to_pgvector` 삭제 | `9899ae8b` |
+| 5 | 완료. `build_rag_index.py` 의 Oracle 언급 51 → 0 (가드·대상 해석·세션/스키마·문구) | `dc11f930` |
+| 6 | **유지 결정.** `src/cli/sync/apply_oracle_migrations.py:115` 가 Oracle 엔진에 `Base.metadata.create_all` 을 실행한다. 그래서 `models/rag_chunk.py` 의 dialect 거부, `db/types.py` 의 호환 타입, `db/engine.py` 의 타입 컴파일러 패치, `db/sql_statements.py` 는 마이그레이션·프로브 경로의 필수 요소이며 제거 대상이 아니다 | — |
+
+### 남은 Oracle 표면 (RAG·모델 밖)
+
+`src/` 의 Oracle 언급은 524 → 282 로 줄었고, 남은 것의 성격은 다음과 같다.
+
+- **마이그레이션/프로브 필수**: `db/engine.py`(Oracle 엔진 생성·타입 컴파일러), `models/rag_chunk.py`, `db/types.py`, `db/sql_statements.py`, `cli/sync/apply_oracle_migrations.py`, `cli/sync/apply_postgres_migrations.py`.
+- **Oracle 저장소가 전제된 RAG 단일 저장소 헬퍼**: `services/rag_index_propagation.py`, `rag_vector_migration.py`, `rag_vector_backfill.py`, `db/vector_engine.py`(`is_oracle_vector_backend`), `services/hybrid_retriever.py`, `rag_search_engine.py`(상수 이름).
+- **dialect 분기 잔재**: `crawlers/fielding_stats_crawler.py`·`baserunning_stats_crawler.py`(`_save_*_oracle`), `notifications/incident.py`(Oracle MERGE), `validators/quality_gate.py`(`_is_oracle`), `db/drift_detector.py`, `services/staging_identity.py`(SYS_CONTEXT), `repositories/oracle_upsert.py`.
+- **Oracle DB와 무관**: `formulas/dual_path.py`(독립 참조 구현), `validators/golden_game_oracle.py`(정답 오라클).
