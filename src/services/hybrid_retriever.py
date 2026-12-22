@@ -20,7 +20,6 @@ from src.utils.kbo_entity_extractor import extract_kbo_entities
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
-    from src.repositories.oracle_vector_search_repository import OracleVectorSearchRepository
     from src.repositories.vector_search_repository import VectorSearchRepository
 
 logger = logging.getLogger(__name__)
@@ -41,12 +40,8 @@ class EmbeddingProvider(Protocol):
         """Return one embedding for a query string."""
 
 
-def _dense_repository() -> VectorSearchRepository | OracleVectorSearchRepository:
+def _dense_repository() -> VectorSearchRepository:
     """Build the repository for the configured dense backend."""
-    if is_oracle_vector_backend():
-        from src.repositories.oracle_vector_search_repository import OracleVectorSearchRepository
-
-        return OracleVectorSearchRepository()
     from src.repositories.vector_search_repository import VectorSearchRepository
 
     return VectorSearchRepository()
