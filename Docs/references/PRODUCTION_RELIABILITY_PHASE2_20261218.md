@@ -692,6 +692,25 @@ vs 게임 17승). 정재훈 2007은 basic2 원천 없이는 닫히지 않는다(
 - 단순 프랜차이즈 일치만으로는 **36쌍을 은퇴 가능**으로 판정한다. 그러나 기존 분석은 증거 없는 **36쌍을 HOLD**하고 32쌍만 은퇴했다. 즉 이 규칙은 더 공격적이며, 그대로 쓰면 안 된다.
 - 결론: 32쌍 목록·분기 스크립트 없이 은퇴를 결정하지 않는다. 재분류는 검토용 후보표로만 쓴다.
 
+### 5.28 32쌍 산출물 입수 결과 (2026-12-22, 읽기 전용)
+
+다른 프로젝트 체크아웃에서 결정 CSV를 찾았다:
+`KBO_platform/bega_AI/reports/cross_team_duplicate_decisions.csv` (77행).
+
+- **결정 분포**: `REVIEW_REQUIRED` **73** · `KEEP_BOTH_TRADE` **4** · RETIRE 결정 **0**.
+- 유지 4쌍: 데이비슨 2026(KH/NC) · 하주석 2026(HH/KIA) · **이승호 2001(LG/SSG)** · 이형범 2026(HH/KIA).
+  이승호 2001이 두 팀 경기로 인정돼 §5.21의 착시 판정과 일치한다.
+- evidence bucket: `same_franchise` **36** · `multi_game_team` 37 · `one_game_team` 4.
+- `same_franchise` 36쌍은 실제 선수가 아니라 **합성 플레이스홀더**다:
+  `타자대표_YYYY`/`투수대표_YYYY`, 1983–2000, 전부 `DB→OB`, 통계 `EXACT`, RAG 청크 각 1(총 36).
+- `rag_action`은 전부 `NONE`이고, 은퇴 실행 백업 디렉터리(`reports/cross_team_retire`)도 없다 →
+  **은퇴는 아직 한 건도 실행되지 않았다**.
+- "32쌍"은 이 CSV에 기록된 결정이 아니다. `36 − 4 = 32`라는 재구성은 그럴듯하지만 증명되지 않았다.
+
+결론: 32쌍을 실행하려면 (1) 은퇴 대상 집합을 승인하고 (2) 결정을 CSV에 기록한 뒤
+(3) bega_AI의 `retire_cross_team_duplicates.py`를 그 프로젝트의 DB URL로 실행해야 한다.
+이는 KBO_playwright 밖의 저장소·DB이므로 명시적 지시 없이 수정하지 않는다.
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
