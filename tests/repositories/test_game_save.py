@@ -21,14 +21,16 @@ from src.models.game import (
 from src.models.player import PlayerBasic, PlayerSeasonBatting
 from src.models.season import KboSeason
 from src.models.team import Team
-from src.repositories.game_save import (
+from src.repositories.game_save_pregame import (
+    _apply_pregame_game_fields,
     _clean_pregame_text,
     _extract_existing_preview_payload,
+    _resolve_pregame_starter,
+)
+from src.repositories.game_save import (
     _get_or_create_game,
     _parse_detail_game_date,
-    _resolve_pregame_starter,
     _apply_snapshot_status_and_winner,
-    _apply_pregame_game_fields,
     _validate_inning_score_consistency,
     get_games_by_date,
     resolve_canonical_game_id,

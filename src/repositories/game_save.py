@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
@@ -45,7 +44,6 @@ from src.repositories.game_helpers import (
     _coerce_int,
     _ensure_player_basic_stubs,
     _extract_players_from_text,
-    _json_dumps,
     _new_strict_player_resolver,
     _normalize_player_id,
     _prepare_player_rows,
@@ -67,6 +65,13 @@ from src.repositories.game_save_models import (
     _build_detail_evidence_projection,
     _has_full_detail_payload,
 )
+from src.repositories.game_save_pregame import (
+    _apply_pregame_game_fields,
+    _load_existing_preview_payload,
+    _replace_prepared_lineup_side,
+    _resolve_pregame_starter,
+    _upsert_pregame_summary,
+)
 from src.repositories.game_save_snapshot import (
     _apply_snapshot_game_fields,
     _apply_snapshot_status_and_winner,
@@ -78,10 +83,8 @@ from src.repositories.game_season_resolution import (
 from src.services.game_write_contract import GameWriteContract, GameWriteSource
 from src.utils.date_helpers import parse_date_str
 from src.utils.game_status import (
-    GAME_STATUS_SCHEDULED,
     GameStatusEvidence,
     derive_stable_game_status,
-    is_live_status,
     is_terminal_status,
     normalize_game_status,
 )
@@ -115,44 +118,6 @@ def get_games_by_date(target_date: str, session: Session | None = None) -> list[
         return []
 
     return session.query(Game).filter(Game.game_date == dt).all()
-
-
-def _clean_pregame_text(value: object) -> str:
-    if value is None:
-        return ""
-    return str(value).strip()
-
-
-def _extract_existing_preview_payload(summary: GameSummary | None) -> dict[str, Any]:
-    if not summary or not summary.detail_text:
-        return {}
-    try:
-        payload = json.loads(summary.detail_text)
-    except TypeError, json.JSONDecodeError:
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
-def _resolve_pregame_starter(
-    preview_data: dict[str, Any],
-    game: Game,
-    existing_payload: dict[str, Any],
-    side: str,
-) -> tuple[str, object | None]:
-    starter_key = f"{side}_starter"
-    starter_id_key = f"{side}_starter_id"
-    pitcher_attr = f"{side}_pitcher"
-
-    raw_starter = _clean_pregame_text(preview_data.get(starter_key))
-    existing_game_starter = _clean_pregame_text(getattr(game, pitcher_attr, None))
-    existing_payload_starter = _clean_pregame_text(existing_payload.get(starter_key))
-    resolved_starter = raw_starter or existing_game_starter or existing_payload_starter
-
-    resolved_starter_id = preview_data.get(starter_id_key)
-    if not resolved_starter_id and existing_payload_starter and existing_payload_starter == resolved_starter:
-        resolved_starter_id = existing_payload.get(starter_id_key)
-
-    return resolved_starter, resolved_starter_id
 
 
 def resolve_canonical_game_id(game_id: str, session: Session | None = None) -> str | None:
@@ -1259,37 +1224,6 @@ def _apply_pregame_payload(
     )
 
 
-def _load_existing_preview_payload(session: Session, game_id: str) -> dict[str, Any]:
-    existing_preview_summary = (
-        session.query(GameSummary)
-        .filter(
-            GameSummary.game_id == game_id,
-            GameSummary.summary_type == "프리뷰",
-            GameSummary.player_name.is_(None),
-        )
-        .one_or_none()
-    )
-    return _extract_existing_preview_payload(existing_preview_summary)
-
-
-def _apply_pregame_game_fields(
-    game: Game,
-    preview_data: dict[str, Any],
-    input_data: PregameGameFieldInput,
-) -> None:
-    game.game_date = input_data.game_date
-    game.away_team = input_data.away_code or game.away_team
-    game.home_team = input_data.home_code or game.home_team
-    game.stadium = preview_data.get("stadium") or game.stadium
-    if input_data.away_starter:
-        game.away_pitcher = input_data.away_starter
-    if input_data.home_starter:
-        game.home_pitcher = input_data.home_starter
-    if not is_terminal_status(game.game_status) and not is_live_status(game.game_status):
-        game.game_status = GAME_STATUS_SCHEDULED
-    _apply_game_team_identity(game, input_data.game_date.year)
-
-
 def _upsert_pregame_metadata(
     session: Session,
     game_id: str,
@@ -1329,47 +1263,3 @@ def _replace_pregame_lineups(
     prepared_lineups = _prepare_player_rows(ctx.game_id, "game_lineups", away_rows + home_rows)
     _replace_prepared_lineup_side(session, ctx.game_id, "away", prepared_lineups)
     _replace_prepared_lineup_side(session, ctx.game_id, "home", prepared_lineups)
-
-
-def _replace_prepared_lineup_side(
-    session: Session,
-    game_id: str,
-    team_side: str,
-    prepared_lineups: list[dict[str, Any]],
-) -> None:
-    side_rows = [row for row in prepared_lineups if row.get("team_side") == team_side]
-    if side_rows:
-        _replace_records_for_side(session, RecordKey(GameLineup, game_id, team_side), side_rows)
-
-
-def _upsert_pregame_summary(
-    session: Session,
-    preview_data: dict[str, Any],
-    game_id: str,
-    game_date_str: str,
-    starters: StartersInfo,
-) -> None:
-    preview_payload = {
-        "game_id": game_id,
-        "game_date": game_date_str,
-        "stadium": preview_data.get("stadium"),
-        "start_time": preview_data.get("start_time"),
-        "away_team_name": preview_data.get("away_team_name"),
-        "home_team_name": preview_data.get("home_team_name"),
-        "away_starter": starters.away_starter,
-        "away_starter_id": starters.away_starter_id,
-        "home_starter": starters.home_starter,
-        "home_starter_id": starters.home_starter_id,
-        "start_pitcher_announced": starters.start_pitcher_announced,
-        "lineup_announced": preview_data.get("lineup_announced"),
-        "away_lineup": preview_data.get("away_lineup") or [],
-        "home_lineup": preview_data.get("home_lineup") or [],
-    }
-    _upsert_game_summary_entry(
-        session,
-        GameSummaryEntry(
-            game_id=game_id,
-            summary_type="프리뷰",
-            detail_text=_json_dumps(preview_payload),
-        ),
-    )
