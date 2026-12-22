@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 from src.db.engine import get_rag_index_session
 from src.db.vector_engine import (
     get_vector_session,
-    is_oracle_vector_backend,
     is_pgvector_available,
     shares_operational_database,
 )
@@ -136,12 +135,6 @@ def _combine_index_definitions(
 
 def _audit_stores() -> tuple[IndexConsistencyReport, list[tuple[str, str]] | None]:
     """Query stores according to backend topology."""
-    if is_oracle_vector_backend():
-        with get_rag_index_session() as primary_session:
-            return (
-                audit_single_store_session(primary_session),
-                _read_valid_index_definitions(primary_session),
-            )
     if shares_operational_database():
         # One database holding one ``rag_chunks`` table: load it once.
         with get_rag_index_session() as primary_session:
@@ -179,8 +172,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if not is_pgvector_available() and not is_oracle_vector_backend():
-        payload = {"consistent": False, "error": "pgvector is unavailable; Oracle VECTOR backend is also unavailable"}
+    if not is_pgvector_available():
+        payload = {"consistent": False, "error": "pgvector is unavailable"}
         rendered = json.dumps(payload, ensure_ascii=False) if args.as_json else str(payload["error"])
         sys.stdout.write(rendered + "\n")
         return EXIT_STORE_UNREACHABLE

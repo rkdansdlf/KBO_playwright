@@ -73,7 +73,6 @@ def _oracle_audit_context(report):
 def _colocated_audit_context(report):
     return (
         patch("src.cli.audit_rag_index.is_pgvector_available", return_value=True),
-        patch("src.cli.audit_rag_index.is_oracle_vector_backend", return_value=False),
         patch("src.cli.audit_rag_index.shares_operational_database", return_value=True),
         patch("src.cli.audit_rag_index.get_rag_index_session"),
         patch("src.cli.audit_rag_index.get_vector_session"),
@@ -94,11 +93,10 @@ def test_audit_reads_a_colocated_store_once_instead_of_comparing_it_with_itself(
     with (
         patches[0],
         patches[1],
-        patches[2],
-        patches[3] as primary,
-        patches[4] as vector,
-        patches[5] as single,
-        patches[6] as paired,
+        patches[2] as primary,
+        patches[3] as vector,
+        patches[4] as single,
+        patches[5] as paired,
     ):
         primary.return_value.__enter__.return_value = MagicMock()
         assert main(["--json"]) == 0
