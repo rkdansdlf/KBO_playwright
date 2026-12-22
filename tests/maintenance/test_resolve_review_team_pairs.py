@@ -116,7 +116,7 @@ class TestThePlan:
         plan = _plan(db)
 
         assert plan.entries == []
-        assert [held[3] for held in plan.held] == ["no single franchise"]
+        assert [held.reason for held in plan.held] == ["no single franchise"]
 
     def test_a_consistent_canonical_fill_is_planned(self, tmp_path):
         db = _db(tmp_path)

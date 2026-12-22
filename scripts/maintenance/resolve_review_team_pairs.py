@@ -56,9 +56,12 @@ from sqlalchemy import create_engine, text
 
 from scripts.maintenance.audit_multi_row_player_seasons import (
     ACTION_TEAM,
+    Acceptance,
+    SeasonRow,
     _row_signature,
     build_audit,
     load_season_rows,
+    write_acceptances,
 )
 from src.constants import KST
 from src.services.rag_index_identity import (
@@ -105,11 +108,22 @@ class PairEntry:
 
 
 @dataclass(frozen=True)
+class HeldPair:
+    """One pair the rules do not resolve, kept for a later decision."""
+
+    domain: str
+    player_id: int
+    season: int
+    reason: str
+    rows: tuple[SeasonRow, ...]
+
+
+@dataclass(frozen=True)
 class PairPlan:
     """The ordered writes of one run, plus what was held back."""
 
     entries: list[PairEntry]
-    held: list[tuple[str, int, int, str]]
+    held: list[HeldPair]
 
     def digest(self) -> str:
         payload = [
@@ -279,14 +293,22 @@ def build_pair_plan(
 
     stored = _load_rows(conn, audit)
     entries: list[PairEntry] = []
-    held: list[tuple[str, int, int, str]] = []
+    held: list[HeldPair] = []
     for pair in groups.values():
         rows = sorted(pair, key=lambda item: item.rank)
         outcome = _plan_pair(conn, rows, stored, current_codes)
         if isinstance(outcome, PairEntry):
             entries.append(outcome)
         else:
-            held.append((rows[0].domain, rows[0].row.player_id, rows[0].row.season, outcome))
+            held.append(
+                HeldPair(
+                    domain=rows[0].domain,
+                    player_id=rows[0].row.player_id,
+                    season=rows[0].row.season,
+                    reason=outcome,
+                    rows=tuple(item.row for item in rows),
+                ),
+            )
     entries.sort(key=lambda entry: (entry.domain, entry.player_id, entry.season))
     return PairPlan(entries=entries, held=held)
 
@@ -421,8 +443,8 @@ def _report(plan: PairPlan) -> None:
         )
         if entry.refused_fills:
             sys.stdout.write(f"    refused identity fill(s): {entry.refused_fills}\n")
-    for domain, player_id, season, reason in plan.held:
-        sys.stdout.write(f"  [hold] {domain} player={player_id} season={season}: {reason}\n")
+    for held in plan.held:
+        sys.stdout.write(f"  [hold] {held.domain} player={held.player_id} season={held.season}: {held.reason}\n")
 
 
 def _write(
@@ -451,21 +473,36 @@ def _write(
     return 0
 
 
+def record_keep_both(plan: PairPlan, path: Path) -> int:
+    """Write the held two-row pairs as keep-both acceptances."""
+    acceptances = [
+        Acceptance.for_pair(held.domain, list(held.rows), "different franchises: both rows kept")
+        for held in plan.held
+        if len(held.rows) == 2
+    ]
+    write_acceptances(acceptances, path)
+    sys.stdout.write(f"recorded {len(acceptances)} keep-both pair(s) in {path}\n")
+    return len(acceptances)
+
+
 def _run(
     conn: Connection,
     *,
     domains: tuple[str, ...],
     apply: bool,
     backup_dir: Path,
+    record: Path | None = None,
 ) -> int:
     if conn.dialect.name == "postgresql":
         conn.execute(text("SET TRANSACTION READ ONLY" if not apply else "SET LOCAL statement_timeout = '1800s'"))
     current_codes = load_current_codes(conn)
     plan = build_pair_plan(conn, domains=domains, current_codes=current_codes)
     _report(plan)
+    if record is not None:
+        record_keep_both(plan, record)
 
     if not apply:
-        sys.stdout.write("dry run: nothing written (pass --apply with the guards to write)\n")
+        sys.stdout.write("dry run: no database writes (pass --apply with the guards to write)\n")
         return 0
     if plan.chunk_count and os.getenv(RAG_GUARD_ENV) != "1":
         sys.stdout.write(
@@ -485,6 +522,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--domain", choices=("all", "pitching", "batting"), default="all")
     parser.add_argument("--apply", action="store_true", help=f"Write. Requires {GUARD_ENV}=1.")
     parser.add_argument("--backup-dir", type=Path, default=DEFAULT_BACKUP_DIR)
+    parser.add_argument("--record-keep-both", type=Path, default=None, help="Write the held pairs as keep-both CSV.")
     args = parser.parse_args(argv)
 
     database_url = args.database_url or os.getenv("DATABASE_URL")
@@ -497,7 +535,13 @@ def main(argv: list[str] | None = None) -> int:
     domains = ("pitching", "batting") if args.domain == "all" else (args.domain,)
     engine = create_engine(database_url)
     with engine.connect() as conn:
-        code = _run(conn, domains=domains, apply=args.apply, backup_dir=args.backup_dir)
+        code = _run(
+            conn,
+            domains=domains,
+            apply=args.apply,
+            backup_dir=args.backup_dir,
+            record=args.record_keep_both,
+        )
         if not args.apply:
             conn.rollback()
         return code

@@ -24,8 +24,19 @@ Rules
   - ``REVIEW_VALUES`` -- the rows disagree on at least one compared column.
   - ``REVIEW_TEAM`` -- a row's raw team label disagrees with its canonical code,
     or the same stat signature appears under two team keys in one season.
+  - ``KEEP_BOTH`` -- a ``REVIEW_TEAM`` pair an operator confirmed as two real rows
+    (see *Accepted pairs* below).
   Only ``RETIRE_DUPLICATE`` is ever a candidate for an automated retire, and
   this tool writes nothing: it produces the review CSV.
+
+Accepted pairs
+--------------
+A pair can be confirmed as "keep both" (two teams really played this player in
+one season). The acceptance is a CSV row keyed by the two row ids and a
+signature digest, so it stops applying the moment any compared value, team
+label or row id changes -- an acceptance never hides a later edit. Use
+``--accepted PATH`` to load one; ``scripts.maintenance.resolve_review_team_pairs
+--record-keep-both PATH`` writes the pairs it held.
 
 Usage
 -----
@@ -36,15 +47,19 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import json
 import os
 import sys
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import create_engine, text
 
+from src.constants import KST
 from src.validators.quality_gate import CUMULATIVE_SOURCE_PRIORITY
 
 if TYPE_CHECKING:
@@ -82,6 +97,7 @@ COMPARED_COLUMNS: dict[str, tuple[str, ...]] = {
 ACTION_RETIRE = "RETIRE_DUPLICATE"
 ACTION_VALUES = "REVIEW_VALUES"
 ACTION_TEAM = "REVIEW_TEAM"
+ACTION_KEEP_BOTH = "KEEP_BOTH"
 
 _SOURCE_RANK = {source: rank for rank, source in enumerate(CUMULATIVE_SOURCE_PRIORITY)}
 
@@ -167,6 +183,133 @@ CSV_HEADER = [
     "action",
     "detail",
 ]
+
+ACCEPTANCE_HEADER = [
+    "domain",
+    "player_id",
+    "season",
+    "row_ids",
+    "teams",
+    "signature_sha256",
+    "reason",
+    "decided_at",
+]
+
+
+@dataclass(frozen=True)
+class Acceptance:
+    """One operator-confirmed keep-both pair, bound to the current row state."""
+
+    domain: str
+    player_id: int
+    season: int
+    row_ids: tuple[int, int]
+    teams: str
+    signature_sha256: str
+    reason: str
+    decided_at: str = ""
+
+    @classmethod
+    def for_pair(cls, domain: str, rows: list[SeasonRow], reason: str) -> Acceptance:
+        """Build the acceptance for one two-row pair."""
+        first, second = sorted(row.row_id for row in rows)
+        return cls(
+            domain=domain,
+            player_id=rows[0].player_id,
+            season=rows[0].season,
+            row_ids=(first, second),
+            teams="|".join(sorted({row.team for row in rows if row.team})),
+            signature_sha256=pair_digest(domain, rows),
+            reason=reason,
+            decided_at=datetime.now(KST).isoformat(timespec="seconds"),
+        )
+
+    @property
+    def key(self) -> tuple[str, int, int, tuple[int, ...]]:
+        """Return the lookup key shared with :func:`load_acceptances`."""
+        return (self.domain, self.player_id, self.season, self.row_ids)
+
+
+def pair_digest(domain: str, rows: list[SeasonRow]) -> str:
+    """Hash everything an acceptance vouches for, so any edit expires it."""
+    payload = {
+        "domain": domain,
+        "player_id": rows[0].player_id,
+        "season": rows[0].season,
+        "rows": sorted(
+            (
+                row.row_id,
+                row.team_code or "",
+                row.canonical_team_code or "",
+                [row.values.get(column) for column in COMPARED_COLUMNS[domain]],
+            )
+            for row in rows
+        ),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def write_acceptances(acceptances: list[Acceptance], path: Path) -> None:
+    """Persist keep-both acceptances as CSV."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(ACCEPTANCE_HEADER)
+        for item in acceptances:
+            writer.writerow(
+                [
+                    item.domain,
+                    item.player_id,
+                    item.season,
+                    "-".join(str(row_id) for row_id in item.row_ids),
+                    item.teams,
+                    item.signature_sha256,
+                    item.reason,
+                    item.decided_at,
+                ],
+            )
+
+
+def load_acceptances(path: Path | None) -> dict[tuple[str, int, int, tuple[int, ...]], str]:
+    """Read keep-both acceptances, keyed by pair identity."""
+    if path is None or not path.exists():
+        return {}
+    with path.open(encoding="utf-8") as handle:
+        return {
+            (
+                row["domain"],
+                int(row["player_id"]),
+                int(row["season"]),
+                tuple(sorted(int(part) for part in row["row_ids"].split("-"))),
+            ): row["signature_sha256"]
+            for row in csv.DictReader(handle)
+        }
+
+
+def annotate_accepted(
+    audit: list[AuditRow],
+    acceptances: dict[tuple[str, int, int, tuple[int, ...]], str],
+) -> list[AuditRow]:
+    """Mark accepted pairs ``KEEP_BOTH`` while their digest still matches."""
+    if not acceptances:
+        return audit
+    by_player: dict[tuple[str, int, int], list[AuditRow]] = defaultdict(list)
+    for item in audit:
+        by_player[(item.domain, item.row.player_id, item.row.season)].append(item)
+
+    accepted: set[int] = set()
+    for (domain, player_id, season), items in by_player.items():
+        clusters: dict[tuple[Any, ...], list[SeasonRow]] = defaultdict(list)
+        for item in items:
+            clusters[_row_signature(item.row)].append(item.row)
+        for rows in clusters.values():
+            if len(rows) != 2:
+                continue
+            row_ids = tuple(sorted(row.row_id for row in rows))
+            digest = acceptances.get((domain, player_id, season, row_ids))
+            if digest is not None and digest == pair_digest(domain, rows):
+                accepted.update(row_ids)
+    return [replace(item, action=ACTION_KEEP_BOTH) if item.row.row_id in accepted else item for item in audit]
 
 
 def load_season_rows(conn: Connection, domain: str) -> list[SeasonRow]:
@@ -295,17 +438,18 @@ def write_audit_csv(audit: list[AuditRow], output: Path) -> None:
             writer.writerow(item.as_csv())
 
 
-def _run(conn: Connection, *, domains: tuple[str, ...], output: Path | None) -> int:
+def _run(conn: Connection, *, domains: tuple[str, ...], output: Path | None, accepted: Path | None) -> int:
     if conn.dialect.name == "postgresql":
         conn.execute(text("SET TRANSACTION READ ONLY"))
     audit: list[AuditRow] = []
     for domain in domains:
         audit.extend(build_audit(load_season_rows(conn, domain)))
+    audit = annotate_accepted(audit, load_acceptances(accepted))
 
     actions = Counter(item.action for item in audit)
     groups = len({(item.domain, item.row.player_id, item.row.season, item.group_team) for item in audit})
     sys.stdout.write(f"{groups} multi-row group(s), {len(audit)} row(s)\n")
-    for action in (ACTION_RETIRE, ACTION_VALUES, ACTION_TEAM):
+    for action in (ACTION_RETIRE, ACTION_VALUES, ACTION_TEAM, ACTION_KEEP_BOTH):
         sys.stdout.write(f"  {action}: {actions[action]} row(s)\n")
     if output is not None:
         write_audit_csv(audit, output)
@@ -319,6 +463,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--database-url", default=None, help="Defaults to DATABASE_URL.")
     parser.add_argument("--domain", choices=("all", "pitching", "batting"), default="all")
     parser.add_argument("--output", type=Path, default=None, help="Write the review rows as CSV.")
+    parser.add_argument("--accepted", type=Path, default=None, help="Keep-both acceptance CSV.")
     args = parser.parse_args(argv)
 
     database_url = args.database_url or os.getenv("DATABASE_URL")
@@ -328,7 +473,7 @@ def main(argv: list[str] | None = None) -> int:
 
     engine = create_engine(database_url)
     with engine.connect() as conn:
-        return _run(conn, domains=domains, output=args.output)
+        return _run(conn, domains=domains, output=args.output, accepted=args.accepted)
 
 
 if __name__ == "__main__":

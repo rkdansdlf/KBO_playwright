@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import csv
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 from sqlalchemy import create_engine
 
 from scripts.maintenance.audit_multi_row_player_seasons import (
+    ACTION_KEEP_BOTH,
     ACTION_RETIRE,
     ACTION_TEAM,
     ACTION_VALUES,
     CSV_HEADER,
+    Acceptance,
     build_audit,
     load_season_rows,
     main,
+    write_acceptances,
 )
 
 SCHEMA = """
@@ -72,6 +76,26 @@ def _audit(db: Path):
         return build_audit(load_season_rows(conn, "pitching"))
 
 
+def _accept(db: Path, path: Path, row_ids: tuple[int, int] | None = None) -> None:
+    engine = create_engine(f"sqlite:///{db}")
+    with engine.connect() as conn:
+        rows = list(load_season_rows(conn, "pitching"))
+    acceptance = Acceptance.for_pair("pitching", rows, "two teams really played")
+    if row_ids is not None:
+        acceptance = replace(acceptance, row_ids=row_ids)
+    write_acceptances([acceptance], path)
+
+
+def _review(db: Path, accepted: Path | None = None) -> list[dict[str, str]]:
+    output = db.with_name("review.csv")
+    argv = ["--database-url", f"sqlite:///{db}", "--output", str(output)]
+    if accepted is not None:
+        argv += ["--accepted", str(accepted)]
+    assert main(argv) == 0
+    with output.open(encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
 class TestClassification:
     def test_identical_rows_are_a_retire_candidate_with_the_gate_winner(self, tmp_path):
         db = _db(tmp_path)
@@ -125,6 +149,54 @@ class TestClassification:
         _add(db, 2, level="FUTURES")
 
         assert _audit(db) == []
+
+
+class TestAcceptances:
+    def test_an_accepted_pair_is_marked_keep_both(self, tmp_path):
+        db = _db(tmp_path)
+        _add(db, 1, team="KIA")
+        _add(db, 2, team="NC")
+        accepted = tmp_path / "accepted.csv"
+        _accept(db, accepted)
+
+        rows = _review(db, accepted)
+
+        assert {row["action"] for row in rows} == {ACTION_KEEP_BOTH}
+
+    def test_an_acceptance_expires_when_a_compared_value_changes(self, tmp_path):
+        db = _db(tmp_path)
+        _add(db, 1, team="KIA")
+        _add(db, 2, team="NC")
+        accepted = tmp_path / "accepted.csv"
+        _accept(db, accepted)
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE player_season_pitching SET canonical_team_code = 'KIA' WHERE id = 1")
+        conn.commit()
+        conn.close()
+
+        rows = _review(db, accepted)
+
+        assert {row["action"] for row in rows} == {ACTION_TEAM}
+
+    def test_an_acceptance_for_another_pair_does_not_apply(self, tmp_path):
+        db = _db(tmp_path)
+        _add(db, 1, team="KIA")
+        _add(db, 2, team="NC")
+        accepted = tmp_path / "accepted.csv"
+        _accept(db, accepted, row_ids=(1, 3))
+
+        rows = _review(db, accepted)
+
+        assert {row["action"] for row in rows} == {ACTION_TEAM}
+
+    def test_without_the_file_the_summary_is_unchanged(self, tmp_path, capsys):
+        db = _db(tmp_path)
+        _add(db, 1, team="KIA")
+        _add(db, 2, team="NC")
+
+        _review(db)
+
+        assert "KEEP_BOTH: 0 row(s)" in capsys.readouterr().out
 
 
 class TestOutput:
