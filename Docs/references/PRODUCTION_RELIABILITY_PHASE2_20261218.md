@@ -342,8 +342,10 @@ A의 선행 확인: `SEASON_DATE_RULES`는 **2023–2026만** 보유한다. 따�
   백업 `data/repair_backups/rag_league_codes_20261222T125433.csv`.
 - 적용 후 5개 game-scoped 소스는 전부 code6(108청크): game 12 · highlights 14 · inning 9 ·
   lineups 18 · pbp 55.
-- **잔여 레거시 38청크**(스크립트 범위 밖, 별도 승인 대기): `game_summary` 32 ·
-  `game_metadata` 3 · `game_flow_summary` 3 (전부 code 0).
+- **잔여 레거시 38청크**(스크립트 범위 밖) → 2026-12-22 승인 후 갱신 완료:
+  `game_summary` 32 · `game_metadata` 3 · `game_flow_summary` 3.
+  백업 `rag_allstar_legacy_pre_20261222T070239Z.csv` sha256 `82a640b5…`, 가드 UPDATE rowcount 38.
+  별도 연결 검증: **올스타 경기 청크 146건 전부 code 6, code 0 = 0**.
 
 ## 8. 복원 감지와 수리 원장 설계
 
