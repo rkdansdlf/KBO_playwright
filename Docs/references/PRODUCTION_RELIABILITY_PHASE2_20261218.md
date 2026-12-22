@@ -380,6 +380,20 @@ C의 자동 확정 가능분만 적용했다.
   ③ 현 상태 수용. 별도 결정이 필요하다.
 - `team_season_batting`/`team_season_pitching`의 EA/WE 행 22개도 아직 남아 있다.
 
+### 5.13 2026 팀 재집계 (2026-12-22)
+
+- 근거: `recalc_team_stats`는 선수 시즌 행에서 팀을 집계하므로, 먼저 드라이런으로 2026에
+  EA/WE 의사 팀이 계획되지 않음을 확인했다(21팀 행). 역사 시즌은 EA/WE 선수 행이 남아
+  있어 같은 조치를 바로 적용할 수 없다.
+- 백업: `team_season_batting_2026_pre_recalc_20261222T080426Z.csv`(11행) sha256 `0d426517…`,
+  `team_season_pitching_2026_pre_recalc_20261222T080426Z.csv`(10행) sha256 `0c4da09e…`.
+- 적용: `recalc_team_stats --season 2026 --type all --save` (팀 타격·투구 upsert, exit 0).
+- 결과: `quality_gate_check --year 2026` **전 항목 PASSED (exit 0)**.
+  이전 team_batting 9 · team_pitching 2 mismatch → **0**.
+- 회귀 팩(`--year 2026`): 실패 2건은 2026 범위 밖/동시 수리 영향이며 재집계로 인한 신규
+  실패는 없다. `game_duplicate_identifiers` 1건(`20150708HTNX0`)은 병행 세션이 12-21에
+  만든 `game_id_aliases` 작업의 결과로, 이 작업과 무관해 건드리지 않았다.
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
