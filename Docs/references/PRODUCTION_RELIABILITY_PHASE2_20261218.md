@@ -394,6 +394,25 @@ C의 자동 확정 가능분만 적용했다.
   실패는 없다. `game_duplicate_identifiers` 1건(`20150708HTNX0`)은 병행 세션이 12-21에
   만든 `game_id_aliases` 작업의 결과로, 이 작업과 무관해 건드리지 않았다.
 
+### 5.14 역사 시즌 의사 팀 정리·재집계 (2026-12-22)
+
+- 드라이런으로 `recalc_team_stats`가 EA/WE를 제외하지 않음을 확인(선수 행에서 팀을 집계) →
+  팀 행만 지우면 재생성되므로 **의사 팀 선수 행을 먼저 정리**했다.
+- 백업(sha256): `player_season_batting_pseudo_pre_…`(8행) `5652ee05…` ·
+  `player_season_pitching_pseudo_pre_…`(16행) `fd0dbd69…` ·
+  `team_season_batting_pseudo_pre_…`(9행) `7de362ad…` ·
+  `team_season_pitching_pseudo_pre_…`(13행) `f3a61f25…` ·
+  `team_season_batting_seasons_pre_recalc_…`(157행) `2519ea69…` ·
+  `team_season_pitching_seasons_pre_recalc_…`(174행) `c92aa21a…`.
+- 삭제: 의사 팀 행 46개(선수 24 · 팀 22). 15개 시즌(2010–2019·2022–2026) 재집계, 전부 exit 0.
+- 품질 게이트 전후: **12시즌 개선 · 2시즌 동일 · 1시즌만 악화**.
+  - 2026은 이미 전 항목 PASSED.
+  - 2018은 `team_pitching` 1 → `batting` 2. 그 2건은 `Missing cumulative record`이며
+    대상 선수(63248·77927)는 정규시즌에 각 14·5회 출전했으나 전부 0 PA(대수비·대주자)다.
+    삭제 전의 올스타 전용 행도 정규 기록이 아니었으므로 데이터 손실은 아니고,
+    누적 행 부재를 게이트가 표시한 것이다.
+- EA/WE 행 잔여: **0**.
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
