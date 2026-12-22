@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -57,6 +56,21 @@ from src.repositories.game_helpers import (
     _upsert_metadata,
     _validate_inning_score_consistency,
 )
+from src.repositories.game_save_models import (
+    DetailEvidenceContext,
+    DetailSaveContext,
+    PregameContext,
+    PregameGameFieldInput,
+    PregameLineupContext,
+    SnapshotContext,
+    StartersInfo,
+    _build_detail_evidence_projection,
+    _has_full_detail_payload,
+)
+from src.repositories.game_save_snapshot import (
+    _apply_snapshot_game_fields,
+    _apply_snapshot_status_and_winner,
+)
 from src.repositories.game_season_resolution import (
     _resolve_game_season_id,
     _resolve_schedule_season_id,
@@ -81,153 +95,6 @@ logger = logging.getLogger(__name__)
 GAME_SAVE_EXCEPTIONS = (SQLAlchemyError, ValueError, TypeError, OSError, RuntimeError)
 GAME_DETAIL_PARSER_VERSION = "game-detail-parser-v1"
 GAME_DETAIL_NORMALIZATION_VERSION = "game-detail-normalized-v1"
-
-
-@dataclass(frozen=True)
-class DetailSaveContext:
-    """DetailSaveContext class."""
-
-    game_id: str
-    game_date: date
-    source: GameWriteSource
-    write_contract: GameWriteContract | None
-
-
-@dataclass(frozen=True)
-class DetailEvidenceContext:
-    """Context required to record detail-source evidence."""
-
-    session: Session
-    game_data: dict[str, Any]
-    detail: DetailSaveContext
-    inning_rows: list[dict[str, Any]]
-    summary_rows: list[dict[str, Any]]
-    allow_partial: bool
-    source_crawler: str
-
-
-@dataclass(frozen=True)
-class SnapshotContext:
-    """SnapshotContext class."""
-
-    game_data: dict[str, Any]
-    game_date: date
-    metadata: dict[str, Any]
-    away_info: dict[str, Any]
-    home_info: dict[str, Any]
-    pitchers: dict[str, Any]
-    status: str | None
-
-
-def _has_full_detail_payload(
-    hitters: dict[str, list[dict[str, Any]]],
-    pitchers: dict[str, list[dict[str, Any]]],
-) -> bool:
-    """Return whether both teams have hitter and pitcher rows."""
-    return all(bool(rows.get(side)) for rows in (hitters, pitchers) for side in ("away", "home"))
-
-
-def _build_detail_evidence_projection(
-    game_data: dict[str, Any],
-    game_id: str,
-    game_date: date,
-    inning_rows: list[dict[str, Any]],
-    summary_rows: list[dict[str, Any]],
-) -> dict[str, object]:
-    """Build the normalized projection used for source-to-DB comparison."""
-    teams = game_data.get("teams", {}) or {}
-    away_info = teams.get("away", {}) or {}
-    home_info = teams.get("home", {}) or {}
-    hitters = game_data.get("hitters", {}) or {}
-    pitchers = game_data.get("pitchers", {}) or {}
-    lineup_rows = _prepare_player_rows(
-        game_id,
-        "game_lineups",
-        _build_lineups(game_id, hitters, season_year=game_date.year),
-    )
-    batting_rows = _prepare_player_rows(
-        game_id,
-        "game_batting_stats",
-        _build_batting_stats(game_id, hitters, season_year=game_date.year),
-    )
-    pitching_rows = _prepare_player_rows(
-        game_id,
-        "game_pitching_stats",
-        _build_pitching_stats(game_id, pitchers, season_year=game_date.year),
-    )
-    return {
-        "game": {
-            "game_id": game_id,
-            "game_date": game_date,
-            "home_team": home_info.get("code"),
-            "away_team": away_info.get("code"),
-            "home_score": home_info.get("score"),
-            "away_score": away_info.get("score"),
-        },
-        "metadata": {
-            "stadium_code": game_data.get("metadata", {}).get("stadium_code"),
-            "stadium_name": game_data.get("metadata", {}).get("stadium"),
-            "attendance": game_data.get("metadata", {}).get("attendance"),
-            "game_time_minutes": game_data.get("metadata", {}).get("duration_minutes"),
-            "weather": game_data.get("metadata", {}).get("weather"),
-        },
-        "innings": sorted(inning_rows, key=_projection_sort_key),
-        "lineups": sorted(lineup_rows, key=_projection_sort_key),
-        "batting": sorted(batting_rows, key=_projection_sort_key),
-        "pitching": sorted(pitching_rows, key=_projection_sort_key),
-        "summary": sorted(summary_rows, key=_projection_sort_key),
-    }
-
-
-def _projection_sort_key(row: dict[str, Any]) -> tuple[str, ...]:
-    return (
-        str(row.get("team_side") or ""),
-        str(row.get("appearance_seq") or row.get("inning") or ""),
-        str(row.get("player_id") or row.get("player_name") or ""),
-        str(row.get("summary_type") or ""),
-    )
-
-
-@dataclass(frozen=True)
-class PregameContext:
-    """PregameContext class."""
-
-    game_id: str
-    game_date: date
-    away_code: str | None
-    home_code: str | None
-
-
-@dataclass(frozen=True)
-class PregameGameFieldInput:
-    """PregameGameFieldInput class."""
-
-    game_date: date
-    away_code: str | None
-    home_code: str | None
-    away_starter: str | None
-    home_starter: str | None
-
-
-@dataclass(frozen=True)
-class PregameLineupContext:
-    """PregameLineupContext class."""
-
-    game_id: str
-    season_year: int
-    away_code: str | None
-    home_code: str | None
-
-
-@dataclass(frozen=True)
-class StartersInfo:
-    """StartersInfo class."""
-
-    away_starter: str | None
-    away_starter_id: int | None
-    home_starter: str | None
-    home_starter_id: int | None
-    start_pitcher_announced: object
 
 
 def get_games_by_date(target_date: str, session: Session | None = None) -> list[Game]:
@@ -1166,6 +1033,15 @@ def save_game_detail(  # noqa: PLR0913
     return True
 
 
+def _get_or_create_snapshot_game(session: Session, game_id: str, game_date: date) -> Game:
+    game = session.query(Game).filter(Game.game_id == game_id).one_or_none()
+    if not game:
+        game = Game(game_id=game_id, game_date=game_date)
+        session.add(game)
+        session.flush()
+    return game
+
+
 def save_game_snapshot(game_data: dict[str, Any], *, status: str | None = None, session: Session | None = None) -> bool:
     """Persist live/lightweight scoreboard data without touching full detail sections.
 
@@ -1257,79 +1133,6 @@ def save_game_snapshot(game_data: dict[str, Any], *, status: str | None = None, 
 
     session.flush()
     return True
-
-
-def _get_or_create_snapshot_game(session: Session, game_id: str, game_date: date) -> Game:
-    game = session.query(Game).filter(Game.game_id == game_id).one_or_none()
-    if not game:
-        game = Game(game_id=game_id, game_date=game_date)
-        session.add(game)
-        session.flush()
-    return game
-
-
-def _apply_snapshot_game_fields(
-    session: Session,
-    game: Game,
-    ctx: SnapshotContext,
-) -> None:
-    game.game_date = ctx.game_date
-    game.stadium = ctx.metadata.get("stadium") or game.stadium
-    game.home_team = ctx.home_info.get("code") or game.home_team
-    game.away_team = ctx.away_info.get("code") or game.away_team
-    _apply_snapshot_scores(game, ctx.away_info, ctx.home_info)
-    _apply_snapshot_starting_pitchers(game, ctx.pitchers)
-
-    season_id = _resolve_game_season_id(session, ctx.game_data, ctx.game_date, game.season_id)
-    if season_id:
-        game.season_id = season_id
-
-    explicit_status = normalize_game_status(ctx.status)
-    if explicit_status and (not is_terminal_status(game.game_status) or is_terminal_status(explicit_status)):
-        game.game_status = explicit_status
-
-
-def _apply_snapshot_scores(game: Game, away_info: dict[str, Any], home_info: dict[str, Any]) -> None:
-    if home_info.get("score") is not None:
-        game.home_score = home_info.get("score")
-    if away_info.get("score") is not None:
-        game.away_score = away_info.get("score")
-
-
-def _apply_snapshot_starting_pitchers(game: Game, pitchers: dict[str, Any]) -> None:
-    home_pitcher_data = next((p for p in pitchers.get("home", []) if p.get("is_starting")), None)
-    away_pitcher_data = next((p for p in pitchers.get("away", []) if p.get("is_starting")), None)
-    if home_pitcher_data and home_pitcher_data.get("player_name"):
-        game.home_pitcher = home_pitcher_data.get("player_name")
-    if away_pitcher_data and away_pitcher_data.get("player_name"):
-        game.away_pitcher = away_pitcher_data.get("player_name")
-
-
-def _apply_snapshot_status_and_winner(
-    game: Game,
-    game_date: date,
-    status: str | None,
-    *,
-    has_inning_rows: bool,
-) -> None:
-    has_progress = has_inning_rows or game.home_score is not None or game.away_score is not None
-    stable_status = derive_stable_game_status(
-        GameStatusEvidence(
-            game_date=game_date,
-            current_status=game.game_status,
-            new_status=status,
-            home_score=game.home_score,
-            away_score=game.away_score,
-            has_progress_evidence=has_progress,
-        ),
-    )
-    game.game_status = stable_status
-
-    if game.home_score is not None and game.away_score is not None and is_terminal_status(stable_status):
-        game.winning_team, game.winning_score = _resolve_winner(
-            {"code": game.home_team, "score": game.home_score},
-            {"code": game.away_team, "score": game.away_score},
-        )
 
 
 def save_pregame_lineups(preview_data: dict[str, Any], session: Session | None = None) -> bool:  # noqa: PLR0911
