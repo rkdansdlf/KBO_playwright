@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from src.constants import KST
@@ -34,6 +34,13 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Query, Session
 
 logger = logging.getLogger(__name__)
+
+#: Review WPA is written by the daily review batch only for games whose relay is
+#: trusted, and only on the day they are processed -- there is no historical
+#: backfill. The gate is an operational freshness gate (12h analysis SLA), so
+#: requiring it from seasons that predate the step would only create a permanent
+#: red light. Absences older than this window are a documented known limitation.
+REVIEW_WPA_WINDOW_DAYS = 30
 
 KBO_FRESHNESS_TEAM_CODES = {
     "DB",
@@ -203,6 +210,20 @@ def _check_pitching_stats(session: Session, game: object, issues: dict[str, list
         issues["missing_pitching_starters"].append(game.game_id)  # type: ignore[attr-defined]
 
 
+def _outside_review_window(game: object) -> bool:
+    """Return True when a game is older than the review-WPA freshness window.
+
+    An unknown date is *not* treated as old: skipping the check because the date
+    could not be read would hide a real gap.
+    """
+    game_date = getattr(game, "game_date", None)
+    if not isinstance(game_date, date):
+        return False
+    if isinstance(game_date, datetime):
+        game_date = game_date.date()
+    return game_date < datetime.now(KST).date() - timedelta(days=REVIEW_WPA_WINDOW_DAYS)
+
+
 def _check_review_summary(session: Session, game: object, issues: dict[str, list[str]]) -> None:
     review = (
         session.query(GameSummary.detail_text)
@@ -210,7 +231,8 @@ def _check_review_summary(session: Session, game: object, issues: dict[str, list
         .first()
     )
     if review is None:
-        issues["missing_review_wpa"].append(game.game_id)  # type: ignore[attr-defined]
+        if not _outside_review_window(game):
+            issues["missing_review_wpa"].append(game.game_id)  # type: ignore[attr-defined]
     elif not _has_review_moments(review.detail_text):
         issues["missing_review_moments"].append(game.game_id)  # type: ignore[attr-defined]
     elif _review_moments_have_noise(review.detail_text):
