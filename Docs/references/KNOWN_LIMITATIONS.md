@@ -1,6 +1,6 @@
 # Known Data Limitations
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 This document tracks known data quality issues and their current status.
 
@@ -48,6 +48,35 @@ A second class stored season innings/PA *below* the sum of the game rows.
 3. For player-seasons with no game rows, an external season record can be fed
    through `apply_external_pitching_values.py` using
    `data/manifests/t2_pitching_external_comparison_template.csv`.
+
+---
+
+## All-Star game stats are not merged into regular-season rows (2026-12-23)
+
+**Status**: Investigated, no contamination found, no repair made.
+
+### What was asked
+Whether an All-Star game (EA/WE) line was summed into a player's
+regular-season `player_season_*` row, which would justify subtracting it.
+
+### What was measured
+- **No EA/WE season rows exist** in any of the four season tables, so there is
+  no dedicated all-star row to subtract from. 13 all-star games exist in `game`
+  (2010-2026).
+- Every regular-season row of a player who appeared in an all-star game was
+  classified against the regular-season game sum. **Exact all-star contamination
+  was 0 rows** (stored - regular equal to the all-star line for games, PA/outs,
+  AB/ER and hits/SO together). Batting: 90 clean, 172 review. Pitching: 62
+  clean, 119 review.
+- A second pass on the 25 rows whose outs/PA difference happened to equal the
+  all-star line found **games delta = 0 while the all-star appearance is 1** in
+  every row: the season `games` does not include the all-star game. The innings
+  match is a coincidence -- a one-inning gap is common and an all-star
+  appearance is almost always one inning.
+
+### Conclusion
+No automatic subtraction; the all-star hypothesis is closed. The remaining
+differences belong to the season-row vs game-sum gap documented above.
 
 ---
 
