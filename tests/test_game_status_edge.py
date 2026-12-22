@@ -164,7 +164,27 @@ def test_refresh_game_status_metadata_only():
     session.add(GameMetadata(game_id="20241015LGSSG0", stadium_name="잠실"))
     session.commit()
 
+    # On the game's own day a missing detail is not a cancellation: the game may
+    # not have finished yet. 20261027HTSS0 was cancelled this way at 18:02 and
+    # then excluded from detail collection, so it could never be collected.
     result = refresh_game_status_for_date("20241015", today=date(2024, 10, 15), session=session)
+    assert result["status_counts"].get(GAME_STATUS_CANCELLED) is None
+
+
+def test_refresh_game_status_metadata_only_next_day_is_cancelled():
+    """After the day, metadata without detail is the rain-out case and stays CANCELLED."""
+    engine, session = _setup_game_tables()
+
+    g = Game(
+        game_id="20241015LGSSG0",
+        game_date=date(2024, 10, 15),
+        game_status="unresolved",
+    )
+    session.add(g)
+    session.add(GameMetadata(game_id="20241015LGSSG0", stadium_name="잠실"))
+    session.commit()
+
+    result = refresh_game_status_for_date("20241015", today=date(2024, 10, 16), session=session)
     assert result["status_counts"].get(GAME_STATUS_CANCELLED) == 1
 
 
