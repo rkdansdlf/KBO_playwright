@@ -1,8 +1,53 @@
 # Known Data Limitations
 
-Last updated: 2026-11-01
+Last updated: 2026-12-22
 
 This document tracks known data quality issues and their current status.
+
+---
+
+## Historical pitching walks/home runs: 640 season rows still source-limited (2026-12-22)
+
+**Status**: Partially repaired, remainder blocked on the source.
+
+### What was wrong
+`player_season_pitching` stored `walks_allowed = 0` (and often
+`home_runs_allowed = 0`) for rows with 30+ innings, while the per-game rows still
+carried the real values in `game_pitching_stats.extra_stats` (`4사구`, `홈런`).
+A second class stored season innings/PA *below* the sum of the game rows.
+
+### What was repaired
+- `scripts/maintenance/backfill_pitching_walks_from_game_rows.py` filled
+  walks/home runs for 322 player-seasons at exact 100% inning and key coverage,
+  then 80 more at 95-99% coverage (approved separately). The remaining 640 rows
+  have less than 95% coverage or no game rows at all.
+- `scripts/maintenance/backfill_season_totals_from_game_rows.py` raised 60 rows
+  to the game-row sum (syncing `innings_pitched`) and created 8 missing
+  `REGULAR`/`KBO1` rows from single-team game evidence (`source = 'ROLLUP'`).
+- Team rollups were recalculated after each write and the team cross-check
+  passed for the affected seasons.
+
+### What is still missing
+- **640 season rows** still carry `walks_allowed = 0` (plus their home runs).
+  Recovering them needs the missing game details or an external season record.
+- **Re-collection is blocked as of 2026-12-22**: the Naver schedule/record API
+  read-times-out for every date probed (2001, 2007, 2011, 2019), and the KBO
+  official site serves `User-agent: * / Disallow: /` in `robots.txt`.
+  `crawl_evidence` holds only 140 game-detail entries, so local re-parsing cannot
+  fill the gap either.
+- Reported only, not repaired: 5 rows whose stored `innings_pitched` implies more
+  outs than the game rows prove (`innings_pitched_exceeds_game_sum`), 1
+  player-season whose game rows name two teams (`2453/2001`), and 50
+  player-seasons with more than one `REGULAR`/`KBO1` row.
+
+### How to resume
+1. Probe the Naver API. If it responds, re-collect the missing game details
+   (2001-2007 have the largest gap, 334-399 games per season without detail).
+2. Re-run both backfill tools without `--apply` first, review the plan CSV, then
+   apply with their guards and recalculate the affected team rollups.
+3. For player-seasons with no game rows, an external season record can be fed
+   through `apply_external_pitching_values.py` using
+   `data/manifests/t2_pitching_external_comparison_template.csv`.
 
 ---
 
