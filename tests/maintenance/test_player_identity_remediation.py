@@ -235,3 +235,33 @@ def test_active_specs_read_the_real_player_column_and_keys(tmp_path: Path) -> No
 
     assert specs["player_movements"] == ("player_basic_id", [])
     assert specs["player_season_batting"] == ("player_id", ["season", "league", "level", "team_code"])
+
+
+def test_active_specs_discover_every_fk_to_player_basic(tmp_path: Path) -> None:
+    """A table the curated list does not name is still re-pointed, with its real key.
+
+    The hardcoded list missed ``player_season_baserunning``, and one row there made
+    the whole merge roll back on the delete.
+    """
+    from scripts.maintenance.merge_duplicate_players import _active_table_specs
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'catalog.db'}")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE player_basic (player_id INTEGER PRIMARY KEY, name TEXT)"))
+        conn.execute(
+            text(
+                "CREATE TABLE player_season_baserunning ("
+                "id INTEGER PRIMARY KEY, player_id INTEGER REFERENCES player_basic(player_id), "
+                "season INTEGER, stolen_bases INTEGER, UNIQUE(season, player_id))"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE player_movements (id INTEGER PRIMARY KEY, "
+                "player_basic_id INTEGER REFERENCES player_basic(player_id))"
+            )
+        )
+        specs = {(table, column): keys for table, column, keys in _active_table_specs(conn)}
+
+    assert specs[("player_season_baserunning", "player_id")] == ["season"]
+    assert specs[("player_movements", "player_basic_id")] == []

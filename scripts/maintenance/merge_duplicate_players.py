@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import bindparam, create_engine, inspect, text
+from sqlalchemy.engine.reflection import Inspector
 
 from scripts.maintenance.audit_player_duplicates import audit_player_duplicates
 
@@ -58,12 +59,52 @@ PLAYER_COLUMN_OVERRIDES: dict[str, str] = {
     "player_movements": "player_basic_id",
 }
 
+#: The registry table the legacy rows live in. The merge deletes its row itself,
+#: so it is never treated as a plain re-point target.
+PLAYER_BASIC_TABLE = "player_basic"
+MERGE_MANAGED_TABLES: frozenset[str] = frozenset({"players"})
+
+
+def _unique_key_columns(inspector: Inspector, table: str, column: str) -> list[str]:
+    """Return the other columns of a key that ``column`` participates in.
+
+    A re-point moves a row from the legacy player to the modern one. When both
+    sides already hold a row with the same key, the update would violate the
+    constraint, so the caller has to know the key to detect the collision. The
+    primary key wins over a secondary unique constraint, and an empty list
+    means no key includes the column -- nothing can collide.
+
+    Args:
+        inspector: Inspector for the live database.
+        table: Table being re-pointed.
+        column: The player-reference column.
+
+    Returns:
+        The remaining key columns, or an empty list.
+
+    """
+    primary = inspector.get_pk_constraint(table).get("constrained_columns") or []
+    if column in primary:
+        return [c for c in primary if c != column]
+    for unique in inspector.get_unique_constraints(table):
+        columns = unique.get("column_names") or []
+        if column in columns:
+            return [c for c in columns if c != column]
+    return []
+
 
 def _active_table_specs(conn) -> list[tuple[str, str, list[str]]]:
-    """Return ``(table, player_col, key_cols)`` limited to tables/columns present in this DB."""
+    """Return ``(table, player_col, key_cols)`` for every reference to player_basic.
+
+    The curated ``TABLES`` entries come first -- they carry hand-checked
+    collision keys -- and the live foreign-key catalog fills in whatever they do
+    not name. A hardcoded list misses a new table silently, and the merge then
+    fails on the delete or leaves rows pointing at a deleted stub.
+    """
     inspector = inspect(conn)
     existing_tables = set(inspector.get_table_names())
     specs: list[tuple[str, str, list[str]]] = []
+    covered: set[tuple[str, str]] = set()
     for table, key_cols in TABLES.items():
         if table not in existing_tables:
             continue
@@ -71,8 +112,17 @@ def _active_table_specs(conn) -> list[tuple[str, str, list[str]]]:
         player_col = PLAYER_COLUMN_OVERRIDES.get(table, "player_id")
         if player_col not in col_names:
             continue
-        active_keys = [k for k in key_cols if k in col_names]
-        specs.append((table, player_col, active_keys))
+        specs.append((table, player_col, [k for k in key_cols if k in col_names]))
+        covered.add((table, player_col))
+    for table in sorted(existing_tables - MERGE_MANAGED_TABLES):
+        for foreign_key in inspector.get_foreign_keys(table):
+            if foreign_key.get("referred_table") != PLAYER_BASIC_TABLE:
+                continue
+            for player_col in foreign_key.get("constrained_columns") or ():
+                if (table, player_col) in covered:
+                    continue
+                specs.append((table, player_col, _unique_key_columns(inspector, table, player_col)))
+                covered.add((table, player_col))
     return specs
 
 
@@ -121,8 +171,8 @@ def _plan_pair(
             repoint_ids = [r[0] for r in conn.execute(text(repoint_sql), {"legacy": legacy_id})]
             collision_ids = []
         plan.append((table, player_col, repoint_ids, collision_ids))
-        counts[table] = len(repoint_ids)
-        counts[f"{table}__collisions"] = len(collision_ids)
+        counts[table] = counts.get(table, 0) + len(repoint_ids)
+        counts[f"{table}__collisions"] = counts.get(f"{table}__collisions", 0) + len(collision_ids)
         collisions_total += len(collision_ids)
     return plan, counts, collisions_total
 
