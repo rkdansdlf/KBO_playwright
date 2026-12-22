@@ -55,6 +55,6 @@ KBO_ALLOW_PLAYER_MERGE=1 ./venv/bin/python -m scripts.maintenance.merge_player_i
 ## 남은 것
 
 1. ~~2009 승패 `3-3` 불가능~~ → **2026-12-22 해결**. 실제 결함은 승패가 아니라 시즌 행이었습니다: 경기 기록은 35G·146아웃·29실점·27자책·35K인데 시즌 행은 4G·14아웃·1자책이었습니다. `decision`이 35행 전부 NULL이라 3-3과 2홀드는 스냅샷으로 보존하고 카운팅만 보정했습니다(백업: `data/repair_backups/player_season_pitching_76430_2009_id467099_20261222T160239Z.json`). SS 팀 행도 선수 합계(3,828아웃·900실점·833자책·1,174K)로 동기화했고, 2009 시즌 청크를 재인덱싱했습니다(백업: `data/repair_backups/player_76430_2009_rag_reindex_20261222T070330Z.json`).
-2. FUTURES 시즌 행 8건은 RAG 청크가 없습니다(생성기가 KBO2를 인덱싱하지 않음).
+2. FUTURES 시즌 행 8건은 RAG 청크가 없습니다. **2026-12-22 결정: 현행 제외 유지.** 실측상 KBO2 시즌 행은 투구 4,804행/1,329명·타격 6,310행/1,544명이고, 생성기는 두 소스 모두 `level == "KBO1"`로 명시 제외합니다(`build_rag_index.py:1093,1347`). 검색·라우팅 골든에 FUTURES 선수 청크 라벨은 없고(규정 문서 참조만 존재), KBO1 검색 순위를 희석할 수 있기 때문입니다. 퓨처스 검색이 필요해지면 KBO1과 섞지 말고 별도 `level` 필터/문서 유형으로 도입해야 합니다.
 3. `walks_allowed`·`home_runs_allowed` 원천 확보는 `PITCHING_DECISION_SNAPSHOT_REPAIR_20261222.md`에 이어집니다.
 4. 골든셋에 `900504` 참조는 없어 교체 대상이 없습니다.
