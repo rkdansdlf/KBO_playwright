@@ -503,7 +503,7 @@ class TestMissingRowCreation:
         assert creation.values == {"innings_outs": 19, "innings_pitched": 6.3}
         assert plan.skipped == []
 
-    def test_two_teams_in_the_game_rows_are_not_created(self, tmp_path: Path) -> None:
+    def test_two_teams_create_one_row_each_with_their_own_sums(self, tmp_path: Path) -> None:
         db = tmp_path / "create_multi.db"
         _init_db(db).close()
         self._add_game_rows(db, 301, "LG")
@@ -513,8 +513,8 @@ class TestMissingRowCreation:
         with engine.connect() as sa_conn:
             plan = build_plan(sa_conn, domains=("pitching",), create_missing=True)
 
-        assert plan.creations == []
-        assert [(s.player_id, s.reason) for s in plan.skipped] == [(301, "multi_team_game_rows")]
+        assert [(c.team_code, c.values["innings_outs"]) for c in plan.creations] == [("LG", 19), ("SSG", 19)]
+        assert plan.skipped == []
 
     def test_an_existing_season_row_is_not_created(self, tmp_path: Path) -> None:
         db = tmp_path / "create_existing.db"

@@ -45,9 +45,9 @@ Safety
 Dry run is the default. ``--apply`` requires
 ``KBO_ALLOW_SEASON_TOTALS_BACKFILL=1`` and exits with code 3 otherwise.
 ``--create-missing --apply`` additionally requires
-``KBO_ALLOW_SEASON_ROW_CREATE=1``: a missing row is created only when its game
-rows name exactly one team (an ambiguous split is reported instead), with
-``source = 'ROLLUP'`` and only the totals the game rows prove.
+``KBO_ALLOW_SEASON_ROW_CREATE=1``: a missing season is created as one row per
+team the game rows name (a mid-season move produces two rows), with
+``source = 'ROLLUP'`` and only the totals that team's game rows prove.
 
 Usage
 -----
@@ -690,19 +690,41 @@ def plan_domain_updates(
     return BackfillPlan(updates=updates, skipped=skipped)
 
 
-def load_game_team_codes(
+@dataclass(frozen=True)
+class TeamEvidence:
+    """Regular-season game-row totals for one team of one player-season."""
+
+    team_code: str
+    game_rows: int
+    game_sum: int
+    component_sums: dict[str, int] = field(default_factory=dict)
+
+
+def load_game_team_evidence(
     conn: Connection,
     domain: Domain,
     *,
     seasons: tuple[int, ...] | None = None,
-) -> dict[tuple[int, int], dict[str, int]]:
-    """Load the team codes the regular-season game rows carry per player-season."""
-    game_table = "game_pitching_stats" if domain == "pitching" else "game_batting_stats"
+) -> dict[tuple[int, int], dict[str, TeamEvidence]]:
+    """Load per-team game-row totals so a split season can become one row per team."""
+    if domain == "pitching":
+        game_table = "game_pitching_stats"
+        value_col = "innings_outs"
+        component_cols: tuple[str, ...] = ()
+    else:
+        game_table = "game_batting_stats"
+        value_col = "plate_appearances"
+        component_cols = BATTING_COMPONENT_COLUMNS
+
+    component_select = "".join(
+        f",\n               SUM(COALESCE(s.{column}, 0)) AS sum_{column}" for column in component_cols
+    )
     season_clause, season_params = _season_filter_clause(seasons, "ks.season_year")
     query = f"""
         SELECT s.player_id, ks.season_year AS season,
                COALESCE(s.canonical_team_code, s.team_code) AS team_code,
-               COUNT(*) AS rows
+               COUNT(*) AS game_rows,
+               SUM(COALESCE(s.{value_col}, 0)) AS game_sum{component_select}
         FROM {game_table} s
         JOIN game gm ON gm.game_id = s.game_id
         JOIN kbo_seasons ks ON ks.season_id = gm.season_id
@@ -713,22 +735,31 @@ def load_game_team_codes(
         GROUP BY 1, 2, 3
     """
     params: dict[str, Any] = {"regular_league_type_name": REGULAR_LEAGUE_TYPE_NAME, **season_params}
-    teams: dict[tuple[int, int], dict[str, int]] = {}
+    evidence: dict[tuple[int, int], dict[str, TeamEvidence]] = {}
     for row in conn.execute(text(query), params).mappings():
         if not row["team_code"]:
             continue
         key = (int(row["player_id"]), int(row["season"]))
-        teams.setdefault(key, {})[str(row["team_code"])] = int(row["rows"] or 0)
-    return teams
+        team = str(row["team_code"])
+        evidence.setdefault(key, {})[team] = TeamEvidence(
+            team_code=team,
+            game_rows=int(row["game_rows"] or 0),
+            game_sum=int(row["game_sum"] or 0),
+            component_sums={column: int(row[f"sum_{column}"] or 0) for column in component_cols},
+        )
+    return evidence
 
 
-def _creation_values(domain: Domain, ev: GameEvidence) -> dict[str, Any]:
+def _creation_values(domain: Domain, evidence: TeamEvidence) -> dict[str, Any]:
     if domain == "pitching":
-        return {"innings_outs": ev.game_sum, "innings_pitched": outs_to_innings_pitched(ev.game_sum)}
-    values: dict[str, Any] = {"plate_appearances": ev.game_sum}
+        return {
+            "innings_outs": evidence.game_sum,
+            "innings_pitched": outs_to_innings_pitched(evidence.game_sum),
+        }
+    values: dict[str, Any] = {"plate_appearances": evidence.game_sum}
     for column in BATTING_COMPONENT_COLUMNS:
-        if ev.component_sums.get(column):
-            values[column] = ev.component_sums[column]
+        if evidence.component_sums.get(column):
+            values[column] = evidence.component_sums[column]
     return values
 
 
@@ -736,9 +767,9 @@ def plan_creations(
     domain: Domain,
     evidence_by_key: dict[tuple[int, int], GameEvidence],
     season_rows_by_key: dict[tuple[int, int], list[SeasonRowSnapshot]],
-    team_codes_by_key: dict[tuple[int, int], dict[str, int]],
+    team_evidence_by_key: dict[tuple[int, int], dict[str, TeamEvidence]],
 ) -> tuple[list[PlannedCreation], list[SkippedItem]]:
-    """Plan one row per missing player-season whose game rows name a single team."""
+    """Plan one row per team of a missing player-season, from that team's game rows."""
     table = "player_season_pitching" if domain == "pitching" else "player_season_batting"
     creations: list[PlannedCreation] = []
     skipped: list[SkippedItem] = []
@@ -746,36 +777,36 @@ def plan_creations(
         if season_rows_by_key.get(key):
             continue
         ev = evidence_by_key[key]
-        teams = team_codes_by_key.get(key, {})
-        if len(teams) != 1:
+        teams = {
+            team: evidence for team, evidence in team_evidence_by_key.get(key, {}).items() if evidence.game_sum > 0
+        }
+        if not teams:
             skipped.append(
                 SkippedItem(
                     domain=domain,
-                    reason="multi_team_game_rows" if teams else "no_team_evidence",
+                    reason="no_team_evidence",
                     player_id=ev.player_id,
                     season=ev.season,
                     row_ids=(),
-                    sources=tuple(sorted(teams)),
+                    sources=(),
                     stored_value=None,
                     game_sum=ev.game_sum,
                     game_rows=ev.game_rows,
                     duplicate_game_rows=ev.duplicate_game_rows,
-                    detail=(
-                        f"game rows name {len(teams)} team(s): "
-                        f"{', '.join(f'{team}={count}' for team, count in sorted(teams.items())) or 'none'}"
-                    ),
+                    detail="game rows name no team with recorded innings",
                 ),
             )
             continue
-        creations.append(
+        creations.extend(
             PlannedCreation(
                 domain=domain,
                 table=table,
                 player_id=ev.player_id,
                 season=ev.season,
-                team_code=next(iter(teams)),
-                values=_creation_values(domain, ev),
-            ),
+                team_code=team,
+                values=_creation_values(domain, evidence),
+            )
+            for team, evidence in sorted(teams.items())
         )
     return creations, skipped
 
@@ -881,7 +912,7 @@ def build_plan(
                 domain,
                 evidence,
                 season_rows,
-                load_game_team_codes(conn, domain, seasons=seasons),
+                load_game_team_evidence(conn, domain, seasons=seasons),
             )
             all_creations.extend(creations)
             all_skipped.extend(creation_skips)
