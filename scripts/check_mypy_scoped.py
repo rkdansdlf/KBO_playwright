@@ -255,7 +255,7 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/repositories/manager_change_repository.py",
     "src/repositories/milestone_repository.py",
     "src/repositories/operation_notice_repository.py",
-    "src/repositories/oracle_upsert.py",
+    "src/repositories/dialect_upsert.py",
     "src/repositories/parking_lot_repository.py",
     "src/repositories/place_repository.py",
     "src/repositories/player_basic_repository.py",

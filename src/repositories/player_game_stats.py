@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.models.game import Game, GameBattingStat, GamePitchingStat, PlayerGameBatting, PlayerGamePitching
 from src.models.stat_dataclasses import BattingStats, PitchingStats
-from src.repositories.oracle_upsert import upsert_model_by_unique_keys
+from src.repositories.dialect_upsert import upsert_model_by_unique_keys
 from src.utils.game_status import COMPLETED_LIKE_GAME_STATUSES
 
 if TYPE_CHECKING:

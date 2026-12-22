@@ -336,7 +336,7 @@ class TestStaticASTContractGuard:
         assert repo_dir.exists(), "src/repositories directory not found"
 
         violations = []
-        repo_files = [f for f in sorted(repo_dir.glob("*.py")) if f.name not in ("__init__.py", "oracle_upsert.py")]
+        repo_files = [f for f in sorted(repo_dir.glob("*.py")) if f.name not in ("__init__.py", "dialect_upsert.py")]
         assert len(repo_files) >= 40, f"Expected >= 40 repository files, found {len(repo_files)}"
 
         for file_path in repo_files:

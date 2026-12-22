@@ -12,7 +12,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from src.db.engine import Engine, SessionLocal, get_database_type  # noqa: F401
 from src.models.team_stats import TeamSeasonBatting, TeamSeasonPitching
-from src.repositories.oracle_upsert import upsert_model_by_unique_keys
+from src.repositories.dialect_upsert import upsert_model_by_unique_keys
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

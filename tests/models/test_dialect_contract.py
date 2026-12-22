@@ -19,7 +19,7 @@ from src.models.award import Award
 from src.models.base import Base
 from src.models.player import PlayerBasic
 from src.models.stadium_info import StadiumInfo
-from src.repositories.oracle_upsert import (
+from src.repositories.dialect_upsert import (
     MissingUniqueKeyValuesError,
     upsert_model_by_unique_keys,
 )

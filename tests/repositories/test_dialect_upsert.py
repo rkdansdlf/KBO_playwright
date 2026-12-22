@@ -5,7 +5,7 @@ import pytest
 import contextlib
 
 from src.models.team_stats import TeamSeasonPitching
-from src.repositories.oracle_upsert import upsert_model_by_unique_keys
+from src.repositories.dialect_upsert import upsert_model_by_unique_keys
 
 
 def test_upsert_adds_when_business_key_is_missing() -> None:
