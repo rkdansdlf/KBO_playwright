@@ -445,6 +445,48 @@ C의 자동 확정 가능분만 적용했다.
   기본 권한 REVOKE. 적용 결과 전체 스키마 SELECT이므로 민감 테이블 포함 범위는
   운영 정책상 검토 대상으로 남긴다.
 
+### 5.17 D 작업 계획: 2024/2025 올스타 + 2026 올스타 상세 (2026-12-22)
+
+**D0 원천 가용성 (완료, 읽기 전용)**
+
+| 확인 | 결과 |
+|---|---|
+| 2024/2025 올스타 `game` 행 | 없음 |
+| `raw_source_snapshots` 581건 중 해당 날짜/경기 | **0** |
+| `crawl_evidence` 3,005건 중 해당 날짜/경기 | **0** |
+| 로컬 캐시 파일 | 없음(`data/crawl_evidence`에 4개뿐) |
+| DLQ | `20260711WEEA0` 1건 `ignored` |
+| Naver `api-gw` | 차단(2026-12-14 확정) |
+| KBO 공식 | robots 전면 차단 |
+
+→ 결론: **현재 D는 SOURCE_LIMITED**다. 원천 접근 없이는 경기·상세를 만들 수 없다.
+
+**D1 `20260711WEEA0`(2026 올스타) 상세**
+
+- 현황: `game` 점수 10:2, `game_events` 131, `game_play_by_play` 709,
+  `game_batting_stats`/`game_pitching_stats`/`game_lineups`/`game_inning_scores`/`game_summary` **0**,
+  선발 투수 NULL.
+- 경로 검토: ①원천 재수집(Naver 차단 해제 필요) ②기존 PBP에서 박스스코어 파생 도구는
+  저장소에 없다(확인) ③부분 수용(이벤트/PBP만 있는 상태로 known limitation 기록).
+- 권고: **③으로 기록하고 ①이 가능해지면 재수집**. ②는 도구 신설이 필요해 범위 밖.
+
+**D2 2024/2025 올스타 2경기**
+
+- 필요한 것: 경기 행, 시즌 행(`202406`/`202506`), 선수·팀 시즌 행, 재집계.
+- 기존 경로(12-07 절차): 스케줄 payload 저장 + 캐시 레코드 상세 수집 → `crawl_and_save_game_details`.
+- 현재 차단. 해제 시 절차:
+  1. `crawl_schedule --year Y --month M`로 경기 행 확보(또는 스냅샷 replay)
+  2. `collect_games --game-ids <ASG>`로 상세 수집
+  3. `kbo_seasons`에 `YYYY06` 올스타 시즌 생성, 경기 재지정
+  4. `recalc_season_stats`/`recalc_team_stats` 후 게이트 확인
+- 대안: 운영자가 원본 JSON을 제공하면 `kbo snapshot replay --persist`(가드 2종) 경로를 쓸 수 있다.
+
+**D3 검증 · 원장**
+
+- 경기·상세 행 수, EA/WE 팀 행 0, 2024/2025 품질 게이트, `state check`(수리 지문 등록).
+
+**승인 단위**: 현재 D0만 완료다. 차단 해제 후 D2 수집(운영 쓰기)과 D1 재수집에 각각 승인이 필요하다.
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
