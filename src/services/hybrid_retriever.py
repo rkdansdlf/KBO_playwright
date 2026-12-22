@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.db.vector_engine import is_oracle_vector_backend, is_pgvector_available
+from src.db.vector_engine import is_pgvector_available
 from src.services.kbo_entity_resolver import resolve_kbo_entities
 from src.services.rag_index_identity import stored_content_hash_matches
 from src.services.rag_search_engine import RagSearchEngine
@@ -91,7 +91,7 @@ def _search_dense(
     session, so no caller-owned SQLAlchemy session is shared.
     """
     started_wall = time.perf_counter()
-    if not is_pgvector_available() and not is_oracle_vector_backend():
+    if not is_pgvector_available():
         return [], 0.0, 0.0
 
     try:
@@ -105,7 +105,7 @@ def _search_dense(
 
         vector_kwargs: dict[str, Any] = {
             "query_vector": query_vector,
-            "top_k": top_k if is_oracle_vector_backend() else top_k * 3,
+            "top_k": top_k * 3,
             "team_id": merged_filters.get("team_id"),
             "season_year": merged_filters.get("season_year"),
             "source_table": merged_filters.get("source_table"),
@@ -323,7 +323,7 @@ class HybridRetriever:
 
             # 1. BM25 Search
             bm25_started = time.perf_counter()
-            sparse_top_k = top_k if is_oracle_vector_backend() else top_k * 3
+            sparse_top_k = top_k * 3
             bm25_chunks = self.bm25_engine.search(
                 query=query,
                 top_k=sparse_top_k,

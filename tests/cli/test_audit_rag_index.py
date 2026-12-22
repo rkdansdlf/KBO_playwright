@@ -61,15 +61,6 @@ def test_audit_require_nonempty_rejects_empty_indexes(capsys) -> None:
     assert "RAG index is empty" in capsys.readouterr().out
 
 
-def _oracle_audit_context(report):
-    return (
-        patch("src.cli.audit_rag_index.is_pgvector_available", return_value=True),
-        patch("src.cli.audit_rag_index.is_oracle_vector_backend", return_value=True),
-        patch("src.cli.audit_rag_index.get_rag_index_session"),
-        patch("src.cli.audit_rag_index.audit_single_store_session", return_value=report),
-    )
-
-
 def _colocated_audit_context(report):
     return (
         patch("src.cli.audit_rag_index.is_pgvector_available", return_value=True),

@@ -182,9 +182,9 @@ def _stamp_update_rows(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Build stamp-column UPDATE rows from payload meta fingerprints (D-10).
 
     The stamp columns exist on PostgreSQL but are deliberately not mapped on
-    the ORM models: the Oracle chain has no such columns, and mapping them
-    would break every Oracle ``select(RagChunk)``. Stamps are therefore
-    written with a dialect-guarded Core UPDATE keyed by source identity.
+    the ORM models: mapping them would change every ``select(RagChunk)`` that
+    predates them. Stamps are therefore written with a dialect-guarded Core
+    UPDATE keyed by source identity.
     """
     rows: list[dict[str, Any]] = []
     for payload in payloads:
@@ -383,10 +383,11 @@ def publish_index_batch(
 def publish_single_store_batch(session: Session, payloads: list[dict[str, Any]]) -> int:
     """Publish a batch into a single ``rag_chunks`` table serving both indexes.
 
-    Oracle has always kept one table, and PostgreSQL reaches the same shape when
-    ``PGVECTOR_URL`` names the operational database. Either way the dense row
-    builder cannot be used: it writes the five display columns the separate
-    pgvector store owned, while the shared table keeps them in ``meta``.
+    The operational database and the vector store are the same database when
+    ``PGVECTOR_URL`` names it, so one ``rag_chunks`` table serves both indexes.
+    The dense row builder cannot be used there: it writes the five display
+    columns the separate pgvector store owned, while the shared table keeps
+    them in ``meta``.
     """
     if not payloads:
         return 0
@@ -404,67 +405,11 @@ def publish_single_store_batch(session: Session, payloads: list[dict[str, Any]])
 
 
 def _reject_single_store_purged_row(session: Session, source_table: str, source_row_id: str) -> None:
-    """Reject updates for rows explicitly purged from the Oracle index."""
+    """Reject updates for rows explicitly purged from the RAG index."""
     row = _row(session, RagChunk, source_table, source_row_id)
     if row is not None and getattr(row, "index_status", None) == "PURGED":
         message = f"Cannot mutate purged RAG index row: {source_table}:{source_row_id}"
         raise ValueError(message)
-
-
-def propagate_single_store_update(
-    session: Session,
-    chunk_data: dict[str, Any],
-    embedding: list[float],
-    *,
-    index_version: str | None = None,
-    indexed_at: datetime | None = None,
-) -> IndexPropagationResult:
-    """Update one Oracle row through the single-store lifecycle."""
-    source_table = str(chunk_data["source_table"])
-    source_row_id = str(chunk_data["source_row_id"])
-    version = index_version or current_index_version()
-    timestamp = indexed_at or datetime.now(KST)
-    payload = dict(chunk_data)
-    payload.update({"embedding": embedding, "index_version": version, "indexed_at": timestamp})
-    publish_single_store_batch(session, [payload])
-    return IndexPropagationResult(
-        f"{source_table}:{source_row_id}",
-        "update",
-        "ACTIVE",
-        "ACTIVE",
-        chunk_content_hash(chunk_data.get("title"), chunk_data["content"]),
-        version,
-    )
-
-
-def propagate_single_store_delete(
-    session: Session,
-    source_table: str,
-    source_row_id: str,
-    *,
-    purge: bool = False,
-) -> IndexPropagationResult:
-    """Mark or purge one Oracle RAG row."""
-    row = _row(session, RagChunk, source_table, source_row_id)
-    source_key = f"{source_table}:{source_row_id}"
-    if row is None:
-        return IndexPropagationResult(
-            source_key,
-            "delete",
-            "MISSING",
-            "MISSING",
-            missing_primary=True,
-            missing_vector=True,
-        )
-    _reject_single_store_purged_row(session, source_table, source_row_id)
-    row.index_status = "DELETE_PENDING"
-    session.commit()
-    row.index_status = "DELETED"
-    session.commit()
-    if purge:
-        session.delete(row)
-        session.commit()
-    return IndexPropagationResult(source_key, "purge" if purge else "delete", "DELETED", "DELETED")
 
 
 def propagate_index_delete(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -25,10 +25,11 @@ from src.services.rag_incremental_selection import (
 )
 from src.services.rag_index_consistency import compare_index_rows
 from src.services.rag_index_identity import chunk_content_hash
-from src.services.rag_index_propagation import propagate_single_store_delete, propagate_single_store_update
+from src.services.rag_index_propagation import publish_single_store_batch
 from src.services.rag_indexer import RagKnowledgeIndexer
 from src.services.rag_primary_tombstone import tombstone_primary_rows
 from src.services.rag_search_engine import RagSearchEngine
+from src.constants import KST
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -233,15 +234,20 @@ def test_source_deletion_tombstones_and_excludes_chunk_from_retrieval(
         "season_year": 2026,
         "team_id": "LG",
     }
-    propagate_single_store_update(index_session, chunk_data, [0.1, 0.2, 0.3], index_version="rag-v2")
+    payload = dict(chunk_data)
+    payload.update({"embedding": [0.1, 0.2, 0.3], "index_version": "rag-v2", "indexed_at": datetime.now(KST)})
+    publish_single_store_batch(index_session, [payload])
 
     engine = RagSearchEngine(index_session)
     before_hits = engine.search(query="잠실 경기 결과", top_k=5, filters={"season_year": 2026})
     assert len(before_hits) == 1
 
     # Soft delete (tombstone) removes the row from active retrieval
-    delete_result = propagate_single_store_delete(index_session, "game", "20260401LGSS0", purge=False)
-    assert delete_result.primary_status == "DELETED"
+    tombstone_primary_rows(index_session, ("game:20260401LGSS0",))
+    assert (
+        index_session.scalar(select(RagChunk.index_status).where(RagChunk.source_row_id == "20260401LGSS0"))
+        == "DELETED"
+    )
     after_tombstone_hits = engine.search(query="잠실 경기 결과", top_k=5, filters={"season_year": 2026})
     assert after_tombstone_hits == []
 
@@ -261,8 +267,8 @@ def test_source_deletion_tombstones_and_excludes_chunk_from_retrieval(
     assert report.to_dict()["orphan"] == 0
 
     # Physical purge deletes the row completely
-    purge_result = propagate_single_store_delete(index_session, "game", "20260401LGSS0", purge=True)
-    assert purge_result.operation == "purge"
+    index_session.delete(row)
+    index_session.commit()
     assert index_session.scalar(select(func.count()).select_from(RagChunk)) == 0
 
 
@@ -271,16 +277,19 @@ def test_primary_tombstone_marks_deleted_rows_idempotently(
 ) -> None:
     """Primary tombstoning transitions ACTIVE -> DELETED and stays idempotent on repeat runs."""
     _, index_session = sqlite_pair
-    propagate_single_store_update(
+    publish_single_store_batch(
         index_session,
-        {
-            "source_table": "press_release",
-            "source_row_id": "9901",
-            "title": "공지",
-            "content": "취소된 공지",
-        },
-        [0.1, 0.2, 0.3],
-        index_version="rag-v2",
+        [
+            {
+                "source_table": "press_release",
+                "source_row_id": "9901",
+                "title": "공지",
+                "content": "취소된 공지",
+                "embedding": [0.1, 0.2, 0.3],
+                "index_version": "rag-v2",
+                "indexed_at": datetime.now(KST),
+            },
+        ],
     )
 
     first = tombstone_primary_rows(index_session, ("press_release:9901",))[0]

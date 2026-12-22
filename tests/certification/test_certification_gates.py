@@ -98,11 +98,11 @@ def test_g03_upsert_idempotency_gate(tmp_path: Path) -> None:
 
 
 def test_g04_vector_rag_gate(tmp_path: Path) -> None:
-    """Test G04 Oracle Native Vector & RAG Gate."""
+    """Test G04 pgvector & RAG Gate."""
     ctx = CertificationContext(artifact_dir=tmp_path)
     gate = VectorRagGate()
     res = gate.run(ctx)
-    assert res.gate_id == "oracle_vector_rag"
+    assert res.gate_id == "vector_rag"
     assert res.status in {GateStatus.PASS, GateStatus.WARN}
     assert "expected_dimension" in res.metrics
 

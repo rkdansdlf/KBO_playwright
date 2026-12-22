@@ -1,4 +1,4 @@
-"""G04: Oracle Native Vector & RAG Inspection Certification Gate."""
+"""G04: pgvector & RAG Inspection Certification Gate."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.certification.models import GateResult, GateStatus
 from src.db.engine import get_db_session
-from src.db.vector_engine import is_oracle_vector_backend, is_pgvector_available
+from src.db.vector_engine import is_pgvector_available
 from src.services.rag_service import RagService
 
 if TYPE_CHECKING:
@@ -39,10 +39,10 @@ def _rag_chunk_counts(engine: Engine) -> tuple[int, int]:
 
 
 class VectorRagGate:
-    """G04: Verifies Oracle Native Vector dimension contract (1536), embedding completeness, and probe retrieval."""
+    """G04: Verifies pgvector dimension contract (1536), embedding completeness, and probe retrieval."""
 
-    gate_id: str = "oracle_vector_rag"
-    name: str = "Oracle Native Vector & RAG"
+    gate_id: str = "vector_rag"
+    name: str = "pgvector & RAG"
     blocking: bool = True
     dependencies: ClassVar[list[str]] = ["schema_migration"]
 
@@ -73,7 +73,7 @@ class VectorRagGate:
             evidence["has_chunks"] = total_chunks > 0
 
             # 2. Check vector backend capabilities and probe query
-            has_vector_backend = is_oracle_vector_backend() or is_pgvector_available()
+            has_vector_backend = is_pgvector_available()
             evidence["has_vector_backend"] = has_vector_backend
 
             probe_ok = True
@@ -133,7 +133,7 @@ class VectorRagGate:
                 blocking=self.blocking,
                 metrics=metrics,
                 evidence={"error": err},
-                message=f"Oracle Vector RAG inspection failed: {err}",
+                message=f"Vector RAG inspection failed: {err}",
             )
 
 

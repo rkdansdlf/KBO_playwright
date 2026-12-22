@@ -384,7 +384,6 @@ class TestTheRoleComesFromTheConfigurationNotTheSideName:
         """The stamp happens at export, the only point that knows the answer."""
         import src.db.vector_engine as vector_engine
 
-        monkeypatch.setattr(vector_engine, "is_oracle_vector_backend", lambda: False)
         out_path = tmp_path / "out.ndjson"
 
         assert main(["export", "--side", "primary", "--out", str(out_path)]) == 0
