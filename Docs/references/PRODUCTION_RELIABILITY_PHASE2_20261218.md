@@ -328,6 +328,23 @@ A의 선행 확인: `SEASON_DATE_RULES`는 **2023–2026만** 보유한다. 따�
   합계 **code 0 = 119 · code 6 = 27**. 5개 game-scoped 소스 밖의 레거시 38청크는
   별도 메타데이터 갱신이 필요하다.
 
+### 5.10 올스타 A/B 적용 결과 (2026-12-22)
+
+**A 적용** (`data/audit_20261221/apply_allstar_stage_a.py`, 직접 SQL):
+- `kbo_seasons` 12행 삽입(`201006`…`202306`, 이름 올스타전, 날짜 NULL) + `game.season_id` 12경기 재지정.
+- 백업: `kbo_seasons_pre_allstar_20261222T035401Z.csv` sha256 `80c939b0…`,
+  `game_allstar_seasons_pre_20261222T035401Z.csv` sha256 `32ac82d1…`.
+- 별도 연결 검증: code6 시즌 **13**, EA/WE 경기 **13/13** code6, 가드 불일치 **0**.
+- `repair_season_classification`은 2010–2019·2022 달력이 없어 쓸 수 없었다(2023–2026만 보유).
+
+**B 적용** (`backfill_rag_league_type_codes --apply`, `RAG_INDEX_ALLOW_WRITE=1`):
+- A 이전 pending 0 → A 이후 **pending 81** → 적용 **updated 81**.
+  백업 `data/repair_backups/rag_league_codes_20261222T125433.csv`.
+- 적용 후 5개 game-scoped 소스는 전부 code6(108청크): game 12 · highlights 14 · inning 9 ·
+  lineups 18 · pbp 55.
+- **잔여 레거시 38청크**(스크립트 범위 밖, 별도 승인 대기): `game_summary` 32 ·
+  `game_metadata` 3 · `game_flow_summary` 3 (전부 code 0).
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
