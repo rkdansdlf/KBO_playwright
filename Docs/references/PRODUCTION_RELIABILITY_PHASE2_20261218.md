@@ -666,6 +666,17 @@ vs 게임 17승). 정재훈 2007은 basic2 원천 없이는 닫히지 않는다(
   선수 합(73/82, 46/31)으로 **덮어쓴다**. IP 소폭 정합보다 결정 열 손실이 크다.
 - 주의: 2007·2014·2017은 재수집 대상이 아니던 시즌이라 생성 값은 게임 코퍼스 기준 **하한**일 수 있다.
 
+### 5.26 EA/WE 의사 팀 RAG 청크 lifecycle 정리 (2026-12-22)
+
+- 실측: `team_standings_daily` EA/WE 청크 **322**(2022 162·2023 160, 전부 `league_type_code=0`,
+  임베딩 보유)의 원천 행은 **0행** → 순수 고아. `teams` EA/WE 청크 **2**(마스터 행은 존재하나
+  `is_active=false`).
+- 백업 `rag_ea_we_standings_pre_20261222T163106Z.csv` 324행 sha256 `9a74ba20…`.
+- 적용: `ACTIVE → DELETE_PENDING`(rowcount 324) → `DELETE_PENDING → DELETED`(324), 직접 DELETE 없음.
+- 별도 연결 검증: 대상 324건 **전부 DELETED**, ACTIVE 0.
+- 롤백(필요 시): 백업 CSV의 id로
+  `UPDATE rag_chunks SET index_status='ACTIVE', updated_at=now() WHERE id = any(:ids) AND index_status='DELETED';`
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
