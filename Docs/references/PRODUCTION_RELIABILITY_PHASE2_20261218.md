@@ -487,6 +487,22 @@ C의 자동 확정 가능분만 적용했다.
 
 **승인 단위**: 현재 D0만 완료다. 차단 해제 후 D2 수집(운영 쓰기)과 D1 재수집에 각각 승인이 필요하다.
 
+### 5.18 후속 정리 계획 (Stage B, 승인 대기)
+
+C 이후 남은 정리(placeholder 시즌 행 · EXACT 선수 시즌 행 차감 · RAG 정합 · EA/WE 잔여 행 ·
+파생 테이블)는 별도 문서 `Docs/references/ALLSTAR_STAGE_B_PLAN_20261222.md`에 승인 단위 B1~B7로
+정리했다. 요지:
+
+- 최신 읽기 전용 감사(2026-12-22 20:53 KST): EXACT는 **147 선수 시즌 행**(타격 89 / 투구 58, 110명)과
+  **placeholder 9행**으로 나뉜다. REVIEW 291행은 자동 처리하지 않는다.
+- `player_id >= 900000`은 placeholder 정의가 아니다(합성 테스트 선수·정상 팀 선수가 섞인다).
+  placeholder는 "정규 등판 0 + team NULL + 올스타 게임만 참조"로 정의한다.
+- §5.15의 "142명 현 상태 수용"은 경기 레벨 CSV(전체 행 합계)에 근거하고, 이 감사는 시즌 행 단위라
+  측정 대상이 다르다. EXACT 110명 중 69명만 겹치고 43명은 겹치지 않는다. 제안은 식별 가능한 147행만
+  정리하고 나머지는 오차 상한을 명시한 채 수용을 유지하는 것이다.
+- 현재 블로커: `bega_prod_user` 인증 실패(`password authentication failed`, 6회 재시도 동일).
+  DB 복구 전에는 어떤 쓰기도 시작하지 않는다.
+
 ### 5.18 P5-1~P5-3 결과 (2026-12-22)
 
 **P5-1 Wayback 올스타 교차검증** (KBO HISTORY 스냅샷, 운영 KBO 직접 접속 없음)
@@ -524,6 +540,27 @@ C의 자동 확정 가능분만 적용했다.
 
 **자격증명 참고**: 2026-12-22 21:00 KST경 `bega_prod_user` 인증이 다시 실패했다(`.env` 03:09 이후 미변경,
 `kbo_readonly`는 정상). 이 감사는 GRANT 이후 가능해진 `READONLY_DB_URL`로 수행했다.
+
+### 5.19 `20100724WEEA0` (2010 올스타) 조사 (2026-12-22, 읽기 전용)
+
+실측:
+
+- `game`: 시즌 `201006`, WE vs EA, 점수 NULL, **CANCELLED**, 투수 NULL.
+- `game_metadata`: 구장 **JAMSIL(잠실)**, 시작/종료 시각 NULL, `capture_metadata`에
+  `source_name=kbo_schedule_archive`, `game_status=UNRESOLVED_MISSING`,
+  `note=Automatic provenance backfill for historical/cancelled schedule records` (2026-08-15 이력).
+- 상세 테이블 7종 전부 **0행**, `correction_audit_trail` 0행, DLQ 0행.
+- KBO 공식 연혁(Wayback): **2010.7.24 대구구장, 웨스턴 8 : 9 이스턴, 관중 10,000** → 경기는 성립했다.
+
+진단: 상세가 한 번도 수집되지 않은 일정 행이 "상세 없음" 로직으로 CANCELLED가 됐고,
+구장 메타데이터도 공식 연혁과 다르다. 감사 이력이 없어 상태 변경의 주체는 특정되지 않는다.
+
+제안 수리(승인 필요, 아직 미실행):
+
+1. `CANCELLED → UNRESOLVED_MISSING`으로 되돌려 수집 대상으로 만든다(경기가 성립했다는 근거가 있다).
+2. 점수는 **쓰지 않는다** — 박스스코어 없이 8:9를 쓰면 지어낸 정밀도가 된다. 아카이브 값은 검증 기준으로만 둔다.
+3. 구장 메타데이터 정정은 별도 판단(원천 라벨 근거가 약함).
+4. 상세 수집은 원천 접근(STATIZ 세션/유료 API/공식 문의)이 필요하다.
 
 ## 8. 복원 감지와 수리 원장 설계
 
