@@ -412,17 +412,16 @@ def test_staging_rag_chunk_iterator_reembeds_content_without_reusing_vectors() -
     assert "embedding" not in rows[0]
 
 
-def test_staging_rag_chunk_iterator_can_skip_populated_oracle_vectors() -> None:
-    """Avoid materializing populated single-store Oracle vectors during resume."""
+def test_staging_rag_chunk_iterator_can_skip_populated_vectors() -> None:
+    """Avoid materializing populated vectors during resume."""
     session = MagicMock()
-    session.get_bind.return_value.dialect.name = "oracle"
     session.execute.return_value.mappings.return_value = []
 
     rows = list(build_rag_index._iter_staging_rag_chunks(session, None, None, skip_populated=True))
 
     assert rows == []
     statement = str(session.execute.call_args.args[0])
-    assert "embedding_vector IS NULL" in statement
+    assert "embedding IS NULL" in statement
 
 
 def test_staging_candidate_iterator_uses_lightweight_projection() -> None:
@@ -469,11 +468,8 @@ def test_staging_candidate_iterator_rolls_back_before_legacy_fallback() -> None:
 
 def test_staging_query_applies_keyset_cursor() -> None:
     """Resume the staging scan past rows the previous run already consumed."""
-    session = MagicMock()
-    session.get_bind.return_value.dialect.name = "postgresql"
-
-    without_cursor = str(build_rag_index._staging_query(session, skip_populated=True, lightweight=True))
-    with_cursor = str(build_rag_index._staging_query(session, skip_populated=True, lightweight=True, last_id=42))
+    without_cursor = str(build_rag_index._staging_query(skip_populated=True, lightweight=True))
+    with_cursor = str(build_rag_index._staging_query(skip_populated=True, lightweight=True, last_id=42))
 
     assert "id > 42" not in without_cursor
     assert "id > 42" in with_cursor
@@ -583,7 +579,6 @@ def test_staging_cursor_does_not_advance_for_an_abandoned_scan(monkeypatch, tmp_
 def test_prepare_staging_chunks_uses_populated_vector_filter() -> None:
     """Apply the single-store staging optimization through source preparation."""
     session = MagicMock()
-    session.get_bind.return_value.dialect.name = "oracle"
     session.execute.return_value.mappings.return_value = []
 
     prepared = build_rag_index._prepare_source_chunks(
@@ -595,7 +590,7 @@ def test_prepare_staging_chunks_uses_populated_vector_filter() -> None:
     )
 
     assert list(prepared) == []
-    assert "embedding_vector IS NULL" in str(session.execute.call_args.args[0])
+    assert "embedding IS NULL" in str(session.execute.call_args.args[0])
 
 
 def test_prepare_chunks_dedupes_by_source_identity() -> None:
@@ -708,20 +703,10 @@ def test_process_source_recomputes_hash_and_records_embedding_fingerprint(monkey
     assert chunk["meta"]["embedding_fingerprint"] == "model-a:1536:chunk-v1"
 
 
-def test_persist_index_batch_routes_by_actual_index_dialect(monkeypatch) -> None:
-    """Route writes using the opened sparse session rather than the source dialect."""
+def test_persist_index_batch_uses_the_paired_stores(monkeypatch) -> None:
+    """Publish through both sessions when the dense index is a separate store."""
     batch = [{"source_table": "game", "source_row_id": "1", "content": "본문"}]
-    oracle_session = MagicMock()
-    oracle_session.get_bind.return_value.dialect.name = "oracle"
-    single_store = MagicMock()
-    monkeypatch.setattr("src.services.rag_index_propagation.publish_single_store_batch", single_store)
-
-    build_rag_index._persist_index_batch(batch, oracle_session)
-
-    single_store.assert_called_once_with(oracle_session, batch)
-
     postgres_session = MagicMock()
-    postgres_session.get_bind.return_value.dialect.name = "postgresql"
     vector_session = MagicMock()
     publish_index_batch = MagicMock()
     monkeypatch.setattr("src.db.vector_engine.get_vector_session", lambda: nullcontext(vector_session))
@@ -1058,22 +1043,22 @@ def test_build_targets_redact_credentials_and_allow_dry_run(monkeypatch) -> None
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
 
     targets = build_rag_index._resolve_build_targets(
-        "oracle+oracledb://app:secret@kbo_medium",
+        "postgresql://app:secret@127.0.0.1:5432/kbo",
         embedding_mode="configured",
         dry_run=True,
     )
 
     assert targets.display() == {
-        "source_db": "oracle+oracledb://kbo_medium",
-        "sparse_index_db": "oracle+oracledb://kbo_medium",
-        "vector_db": "oracle+oracledb://kbo_medium",
+        "source_db": "postgresql://127.0.0.1:5432/kbo",
+        "sparse_index_db": "postgresql://127.0.0.1:5432/kbo",
+        "vector_db": "postgresql://127.0.0.1:5432/rag_vector",
         "target_environment": "staging",
         "write_enabled": False,
     }
 
 
 def test_build_targets_reject_shared_write_target(monkeypatch) -> None:
-    monkeypatch.setenv("RAG_INDEX_DB_URL", "oracle+oracledb://app:secret@kbo_medium")
+    monkeypatch.setenv("RAG_INDEX_DB_URL", "postgresql://127.0.0.1:5432/kbo")
     monkeypatch.setenv("PGVECTOR_URL", "postgresql://127.0.0.1:5432/rag_vector")
     monkeypatch.setenv("RAG_TARGET_ENV", "staging")
     monkeypatch.setenv("RAG_INDEX_ALLOW_WRITE", "1")
@@ -1081,14 +1066,14 @@ def test_build_targets_reject_shared_write_target(monkeypatch) -> None:
 
     with pytest.raises(ValueError, match="source and sparse index targets must be different"):
         build_rag_index._resolve_build_targets(
-            "oracle+oracledb://other:password@kbo_medium",
+            "postgresql://127.0.0.1:5432/kbo",
             embedding_mode="configured",
             dry_run=False,
         )
 
 
-def test_oracle_staging_build_allows_postgresql_index_targets(monkeypatch) -> None:
-    """Allow Oracle source reads to publish into isolated PostgreSQL staging indexes."""
+def test_staging_build_allows_separate_index_targets(monkeypatch) -> None:
+    """Allow source reads to publish into isolated staging indexes."""
     monkeypatch.setenv("RAG_INDEX_DB_URL", "postgresql://127.0.0.1:5432/rag_sparse")
     monkeypatch.setenv("PGVECTOR_URL", "postgresql://127.0.0.1:5432/rag_vector")
     monkeypatch.setenv("RAG_TARGET_ENV", "staging")
@@ -1096,7 +1081,7 @@ def test_oracle_staging_build_allows_postgresql_index_targets(monkeypatch) -> No
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
 
     targets = build_rag_index._resolve_build_targets(
-        "oracle+oracledb://app:secret@kbo_medium",
+        "postgresql://127.0.0.1:5432/kbo",
         embedding_mode="configured",
         dry_run=False,
     )
@@ -1105,29 +1090,27 @@ def test_oracle_staging_build_allows_postgresql_index_targets(monkeypatch) -> No
     assert targets.vector_db == "postgresql://127.0.0.1:5432/rag_vector"
 
 
-def test_oracle_source_rejects_non_postgres_split_vector_target(monkeypatch) -> None:
-    """Prevent a PostgreSQL sparse target from being paired with an Oracle vector URL."""
+def test_a_non_postgres_vector_target_is_rejected(monkeypatch) -> None:
+    """Prevent a PostgreSQL sparse target from being paired with a non-PostgreSQL vector URL."""
     monkeypatch.setenv("RAG_INDEX_DB_URL", "postgresql://127.0.0.1:5432/rag_sparse")
-    monkeypatch.setenv("PGVECTOR_URL", "oracle+oracledb://app:secret@kbo_medium")
+    monkeypatch.setenv("PGVECTOR_URL", "mysql+pymysql://app:secret@127.0.0.1:3306/rag")
     monkeypatch.setenv("RAG_TARGET_ENV", "staging")
     monkeypatch.setenv("RAG_INDEX_ALLOW_WRITE", "1")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
 
     with pytest.raises(ValueError, match="PostgreSQL vector URL"):
         build_rag_index._resolve_build_targets(
-            "oracle+oracledb://source:secret@kbo_source",
+            "postgresql://127.0.0.1:5432/kbo_source",
             embedding_mode="configured",
             dry_run=False,
         )
 
 
 def test_postgresql_production_build_requires_the_production_opt_in(monkeypatch) -> None:
-    """Keep a non-Oracle production write closed until its own guard is set.
+    """Keep a production write closed until its own guard is set.
 
-    The engine is no longer what closes this door -- the vector store's move to
-    pgvector made "production" and "Oracle" separate questions. What closes it
-    is the opt-in, which the pgvector path now needs exactly as the Oracle path
-    always did.
+    The environment and the engine are separate questions. What closes this
+    door is the opt-in.
     """
     monkeypatch.setenv("PGVECTOR_URL", "postgresql://vector:secret@127.0.0.1:5432/rag_vector")
     monkeypatch.setenv("RAG_TARGET_ENV", "production")
@@ -1166,89 +1149,13 @@ def test_postgresql_production_build_is_allowed_with_both_guards(monkeypatch) ->
     assert targets.vector_db == "postgresql://vector:secret@127.0.0.1:5432/rag_vector"
 
 
-def test_separate_oracle_sparse_target_reports_itself_as_vector_store(monkeypatch) -> None:
-    """Keep an explicitly configured Oracle index and vector target aligned."""
-    for key in ("PGVECTOR_URL", "PGVECTOR_TEST_URL"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("RAG_INDEX_DB_URL", "oracle+oracledb://app:secret@separate_sparse")
-    monkeypatch.setenv("RAG_TARGET_ENV", "staging")
-    monkeypatch.setenv("RAG_INDEX_ALLOW_WRITE", "1")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
-
-    targets = build_rag_index._resolve_build_targets(
-        "oracle+oracledb://source:secret@source_db",
-        target_db_url="oracle+oracledb://app:secret@primary_db",
-        embedding_mode="configured",
-        dry_run=False,
-    )
-
-    assert targets.sparse_index_db == "oracle+oracledb://app:secret@separate_sparse"
-    assert targets.vector_db == "oracle+oracledb://app:secret@separate_sparse"
-
-
-def test_oracle_build_uses_one_database_for_sparse_and_vector_targets(monkeypatch) -> None:
-    """Allow Oracle AI Vector Search without PostgreSQL target variables."""
-    for key in ("PGVECTOR_URL", "PGVECTOR_TEST_URL", "RAG_INDEX_DB_URL"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("RAG_TARGET_ENV", "staging")
-    monkeypatch.setenv("RAG_INDEX_ALLOW_WRITE", "1")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
-
-    targets = build_rag_index._resolve_build_targets(
-        "oracle+oracledb://app:secret@kbo_medium",
-        embedding_mode="configured",
-        dry_run=False,
-    )
-
-    assert targets.sparse_index_db == "oracle+oracledb://app:secret@kbo_medium"
-    assert targets.vector_db == "oracle+oracledb://app:secret@kbo_medium"
-    assert targets.write_enabled is True
-
-
-def test_postgresql_source_can_publish_to_oracle_target(monkeypatch) -> None:
-    """Keep source reads separate from the Oracle single-store write target."""
-    for key in ("PGVECTOR_URL", "PGVECTOR_TEST_URL", "RAG_INDEX_DB_URL"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("RAG_TARGET_ENV", "production")
-    monkeypatch.setenv("RAG_INDEX_ALLOW_WRITE", "1")
-    monkeypatch.setenv("RAG_INDEX_ALLOW_PRODUCTION_WRITE", "1")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
-
-    targets = build_rag_index._resolve_build_targets(
-        "postgresql://source:secret@127.0.0.1:5432/staging",
-        target_db_url="oracle+oracledb://app:secret@kbo_medium",
-        embedding_mode="configured",
-        dry_run=False,
-    )
-
-    assert targets.source_db == "postgresql://source:secret@127.0.0.1:5432/staging"
-    assert targets.sparse_index_db == "oracle+oracledb://app:secret@kbo_medium"
-    assert targets.vector_db == "oracle+oracledb://app:secret@kbo_medium"
-
-
-def test_oracle_production_build_requires_explicit_write_gate(monkeypatch) -> None:
-    """Keep production Oracle writes behind a separate explicit safety flag."""
-    for key in ("PGVECTOR_URL", "PGVECTOR_TEST_URL", "RAG_INDEX_DB_URL", "RAG_INDEX_ALLOW_PRODUCTION_WRITE"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("RAG_TARGET_ENV", "production")
-    monkeypatch.setenv("RAG_INDEX_ALLOW_WRITE", "1")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
-
-    with pytest.raises(ValueError, match="RAG_INDEX_ALLOW_PRODUCTION_WRITE"):
-        build_rag_index._resolve_build_targets(
-            "oracle+oracledb://app:secret@kbo_medium",
-            embedding_mode="configured",
-            dry_run=False,
-        )
-
-
 def test_deterministic_build_requires_staging_environment(monkeypatch) -> None:
     monkeypatch.setenv("PGVECTOR_URL", "postgresql://127.0.0.1:5432/rag_vector")
     monkeypatch.delenv("RAG_TARGET_ENV", raising=False)
 
     with pytest.raises(ValueError, match="deterministic embedding requires RAG_TARGET_ENV=staging"):
         build_rag_index._resolve_build_targets(
-            "oracle+oracledb://kbo_medium",
+            "postgresql://127.0.0.1:5432/kbo",
             embedding_mode="deterministic",
             dry_run=True,
         )
