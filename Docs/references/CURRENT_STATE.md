@@ -73,8 +73,9 @@ OPEN 인시던트 26→27. append-only 마커는 전부 증가 또는 동일이�
 
 ## 접근·보안 주의
 
-- `READONLY_DB_URL`의 `kbo_readonly`는 **104개 테이블 중 SELECT 가능 0개** (12-18 실측).
-  GRANT는 운영 DDL이므로 별도 승인 대상이다.
+- `READONLY_DB_URL`의 `kbo_readonly`: 2026-12-22 승인 후 GRANT 적용 →
+  **104개 테이블 전부 SELECT 가능**(검증 완료). 기본 권한도 설정해 향후 테이블에 자동 적용된다.
+  롤백은 `REVOKE SELECT ON ALL TABLES IN SCHEMA public FROM kbo_readonly` (+ 기본 권한 REVOKE).
 - 백업: 호스트 `D:/kbo_backup` 접근 불가 → **BLOCKED**. 로컬 `data/backups` 비어 있음.
 - RPO는 "24시간 보장"이 아니다: 야간 04:00 KST 덤프 성공 시의 명목 주기가 24시간이고,
   연속 실패 시 손실 가능 구간이 늘어난다. PITR은 검증된 적이 없어 지원을 주장하지 않는다.

@@ -433,6 +433,18 @@ C의 자동 확정 가능분만 적용했다.
 - 코드 변경은 지금 `freshness_gate`가 병행 세션에 의해 리팩터링 중이므로 그 작업이
   끝난 뒤 별도로 진행한다(현재는 문서화만).
 
+### 5.16 ④ kbo_readonly 권한 복구 (2026-12-22)
+
+- 실측: 역할은 로그인·스키마 USAGE·DB CONNECT 가능하나 테이블 SELECT **0/104**.
+- 승인 후 적용한 DDL:
+  `GRANT SELECT ON ALL TABLES IN SCHEMA public TO kbo_readonly;`
+  `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO kbo_readonly;`
+- 별도 연결 검증(`kbo_readonly`): **104/104 테이블 읽기 가능**, 표본
+  `game=26,526 · kbo_seasons=405 · rag_chunks=380,781 · schema_migrations max=73`.
+- 롤백: `REVOKE SELECT ON ALL TABLES IN SCHEMA public FROM kbo_readonly;` +
+  기본 권한 REVOKE. 적용 결과 전체 스키마 SELECT이므로 민감 테이블 포함 범위는
+  운영 정책상 검토 대상으로 남긴다.
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
