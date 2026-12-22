@@ -464,13 +464,6 @@ class QualityGate:
                 cumulative_map[player_id] = row
         return cumulative_map
 
-    def _is_oracle(self) -> bool:
-        """Return whether the active quality-gate connection uses Oracle."""
-        try:
-            return self.session.get_bind().dialect.name == "oracle"
-        except AttributeError, TypeError:
-            return False
-
     @staticmethod
     def _valid_team_code_filters(
         model: type[Base],
@@ -896,7 +889,6 @@ class QualityGate:
             *self._valid_team_code_filters(
                 PlayerSeasonBatting,
                 team_code_expr,
-                exclude_empty_string=self._is_oracle(),
             ),
         ]
         if source_filter is not None:
@@ -1036,7 +1028,6 @@ class QualityGate:
             *self._valid_team_code_filters(
                 PlayerSeasonPitching,
                 team_code_expr,
-                exclude_empty_string=self._is_oracle(),
             ),
         ]
         if source_filter is not None:
