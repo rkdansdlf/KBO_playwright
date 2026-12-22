@@ -181,3 +181,16 @@ KBO_ALLOW_PLAYER_MERGE=1 ./venv/bin/python -m scripts.maintenance.merge_player_i
 - **결과**: `players` 7,717 → **6,409**, `player_basic` 8,063 → **6,755**. 삭제된 `player_basic` 을 가리키는 고아 참조 0건(PostgreSQL FK 강제 + 사후 확인).
 - **롤백 매니페스트**: `data/audit/player_merge_backup_20261222T084254Z_{basics.csv,players.json,repoints.csv}` (스모크분은 `...T070234Z_*`). `test_merge_backup_supports_rollback` 이 매니페스트만으로 복원됨을 고정합니다.
 - **남은 1쌍(보류)**: 전용주 `2662 → 69047`. `player_season_fielding` 2026 KT/P 유니크 키가 충돌합니다 — 레거시 `111086`(`FALLBACK_BACKFILL`, 1경기, 대부분 NULL) vs 정본 `111555`(`CRAWLER`, 63경기, 전체 값). 레거시 행은 정본에 완전히 포함되므로 삭제가 합리적이지만, 도구 계약 밖의 쓰기라 별도 승인 대상입니다.
+
+## 슈도 선수 정리 (2026-12-22~23)
+
+- **감사 도구**: `scripts/maintenance/audit_pseudo_players.py`(읽기 전용). 이름이 아니라 **경기 증거**로 판정하고, 참조 프로필은 FK 카탈로그 + `rag_chunks`(텍스트 player_id, FK 없음)를 모두 센다. 회귀 7건.
+- **처리 결과 (640행 기준)**: 실선수로 병합 **92**(`merge_player_identity --apply`, 쌍별 백업 매니페스트) · RAG-only 자리표시자 삭제 **429**(고아 청크 415 lifecycle 폐기 후) · 미참조 삭제 **21** · **남음 98**.
+  - 백업: `data/repair_backups/pseudo_unreferenced_20261222.json`, `pseudo_rag_only_20261222.json`, `pseudo_rag_restore_20261222.json`, `player_merge_backup_*`.
+  - 최종 `players` **5,866**, `player_basic` **6,212**. 최종 감사: `pseudo_players_audit_final.json`.
+- **수정 기록**: 처음 tombstone 대상을 "RAG 참조가 있는 행"으로 골랐으나 그중 62행은 RAG 외 도메인 참조도 가졌다. 40개 청크를 백업 후 `ACTIVE`로 복원했다(`pseudo_rag_restore_20261222.json`). lifecycle상 수동 예외이며, 이후 대상은 `refs == {rag_chunks}` 로 한정했다.
+- **남은 98행은 자동 규칙으로 결정할 수 없다**:
+  - `no_counterpart` 58: 동명 실선수가 없음. 다수는 그 사람의 유일한 등록 행(예: 이승화 2,322행, 윤상균 479행)이라 삭제가 아니라 **실 id 부여/재키**가 필요하고, `필(1회)`~`필(9회)` 9행은 파서 산출물로 보이는 이름(`(N회)`)이다.
+  - `no_game_overlap` 28: 동명 후보는 있으나 해당 경기에 등장하지 않음. 슈도 행이 그 선수의 경기 행을 전부 들고 있어 양의 증거가 없는 경우가 포함된다.
+  - `no_game_refs` 9: 시즌/매치업 행만 있음(경기 없음).
+  - `ambiguous` 2 · `partial` 1: 후보 복수 또는 일부만 설명(예: 김태훈 900736 → 62360 9경기 vs 79847 1경기).
