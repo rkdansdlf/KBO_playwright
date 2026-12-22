@@ -677,6 +677,21 @@ vs 게임 17승). 정재훈 2007은 basic2 원천 없이는 닫히지 않는다(
 - 롤백(필요 시): 백업 CSV의 id로
   `UPDATE rag_chunks SET index_status='ACTIVE', updated_at=now() WHERE id = any(:ids) AND index_status='DELETED';`
 
+### 5.27 REVIEW_TEAM 144행 재분류 (2026-12-22, 읽기 전용)
+
+원 분석(32쌍)의 산출물이 없어, `franchise_ids_for_code`(team_franchises 정본)로 **새로**
+분류했다. 결과 CSV `data/audit_20261223/multi_row_reclassification.csv`.
+
+| 수준 | 분류 | 수 |
+|---|---|---|
+| 행(144) | same_franchise / null_canonical / distinct_franchises | 38 / 83 / 23 |
+| 그룹(121) | same_franchise_label / needs_null_fill / hold_distinct_franchise | 22 / 76 / 23 |
+| 교차 팀 쌍 | retirable_same_franchise / hold_distinct_franchise | **36** / 13 |
+
+- `null_canonical` 83행(그룹 76)이 최대 버킷으로, `team_code`는 있으나 `canonical_team_code`가 비어 있다. 은퇴 전에 NULL 보강이 필요하다.
+- 단순 프랜차이즈 일치만으로는 **36쌍을 은퇴 가능**으로 판정한다. 그러나 기존 분석은 증거 없는 **36쌍을 HOLD**하고 32쌍만 은퇴했다. 즉 이 규칙은 더 공격적이며, 그대로 쓰면 안 된다.
+- 결론: 32쌍 목록·분기 스크립트 없이 은퇴를 결정하지 않는다. 재분류는 검토용 후보표로만 쓴다.
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
