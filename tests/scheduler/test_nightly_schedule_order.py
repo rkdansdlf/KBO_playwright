@@ -39,7 +39,6 @@ NIGHTLY_CHAIN: tuple[str, ...] = (
     "sync_rag_incremental",
     "source_coverage",
     "rag_vector_backfill",
-    "sparse_terms_catchup",
 )
 
 #: Weekly/monthly jobs that share ``MAINTENANCE_LOCK`` with the chain. They ran
@@ -186,27 +185,15 @@ class TestTheNightlyChain:
 
 
 class TestTheRagPart:
-    def test_the_publish_precedes_its_catch_up(
-        self,
-        registered_jobs: dict[str, dict[str, object]],
-    ) -> None:
-        """Catch-up is an insert-only resume after the last published chunk."""
-        publish = _slot(registered_jobs, "sync_rag_incremental")
-        catch_up = _slot(registered_jobs, "sparse_terms_catchup")
-
-        assert publish < catch_up, (
-            f"catch-up ({catch_up}) runs before the publish it resumes ({publish}), so it resumes nothing"
-        )
-
     def test_the_gates_read_a_finished_window(
         self,
         registered_jobs: dict[str, dict[str, object]],
     ) -> None:
         """A gate may run later than the pipeline; never earlier, or it judges a partial index."""
-        catch_up = _slot(registered_jobs, "sparse_terms_catchup")
+        last_writer = _slot(registered_jobs, "rag_vector_backfill")
 
         for job_id in RAG_GATES:
-            assert _slot(registered_jobs, job_id) > catch_up, (
+            assert _slot(registered_jobs, job_id) > last_writer, (
                 f"{job_id} starts before the RAG window it judges has finished"
             )
 

@@ -66,7 +66,7 @@ def _run(exit_code: int | None, exc: Exception | None = None) -> dict[str, Any]:
 def test_sentinel_passes_gate_flags_to_audit_cli() -> None:
     captured = _run(0)
 
-    assert captured["argv"] == ["--require-nonempty", "--require-postings", "--json"]
+    assert captured["argv"] == ["--require-nonempty", "--json"]
     assert captured["warnings"] == []
 
 
@@ -135,7 +135,7 @@ class TestTheFailureMessageNamesTheRightSubsystem:
 
         assert str(exit_code) in details
         assert "missing" in details
-        assert "catch-up" in details
+        assert "build_rag_index" in details
         assert "could not reach" not in details
 
     def test_the_store_code_matches_the_audit_contract(self) -> None:

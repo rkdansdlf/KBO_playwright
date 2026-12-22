@@ -334,7 +334,6 @@ class HybridRetriever:
                 top_k=sparse_top_k,
                 category=target_category,
                 filters=merged_filters,
-                oracle_ranked_candidates=not is_oracle_vector_backend(),
             )
             bm25_ms = round((time.perf_counter() - bm25_started) * 1000, 3)
             rank_map: dict[str, dict[str, Any]] = {}

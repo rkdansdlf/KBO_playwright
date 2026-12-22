@@ -62,32 +62,12 @@ def _read_valid_index_definitions(session: Session) -> list[tuple[str, str]] | N
     return [(str(name), str(definition)) for name, definition in rows]
 
 
-def _count_missing_postings(session: Session) -> int:
-    """Count retrievable chunks that have no sparse postings row."""
-    from sqlalchemy import func, select
-
-    from src.models.rag_chunk import RagChunk
-    from src.models.rag_chunk_term import RagChunkTerm
-    from src.services.rag_index_identity import RETRIEVABLE_INDEX_STATUSES
-
-    missing_chunks = (
-        select(RagChunk.id)
-        .where(
-            RagChunk.index_status.in_(tuple(RETRIEVABLE_INDEX_STATUSES)),
-            ~select(RagChunkTerm.rag_chunk_id).where(RagChunkTerm.rag_chunk_id == RagChunk.id).exists(),
-        )
-        .subquery()
-    )
-    return int(session.scalar(select(func.count()).select_from(missing_chunks)) or 0)
-
-
 @dataclass(frozen=True, slots=True)
 class GateRequirements:
     """What the caller asked the audit to insist on."""
 
     complete: bool = False
     nonempty: bool = False
-    postings: bool = False
 
 
 def _gate_verdict(
@@ -95,7 +75,6 @@ def _gate_verdict(
     requirements: GateRequirements,
     *,
     nonempty: bool,
-    postings_missing: int | None,
     missing_indexes: Sequence[str] | None = None,
 ) -> tuple[bool, str | None]:
     """Decide whether the audit passes, and name the first reason it does not.
@@ -117,7 +96,6 @@ def _gate_verdict(
         report: The consistency report to judge.
         requirements: The flags the caller passed.
         nonempty: Whether both sides hold at least one row.
-        postings_missing: Chunks lacking sparse postings, when that was measured.
         missing_indexes: Required expressions no index covers, when the catalog
             could be read at all. ``None`` means the question did not apply.
 
@@ -129,8 +107,6 @@ def _gate_verdict(
     incomplete = report.incomplete_keys
     if missing_indexes:
         return False, f"required search indexes are missing: {', '.join(missing_indexes)}"
-    if requirements.postings and postings_missing:
-        return False, f"{postings_missing} active chunks missing sparse postings"
     if damage:
         return False, f"{len(damage)} identities disagree between the sparse and vector stores"
     if requirements.complete and incomplete:
@@ -158,27 +134,19 @@ def _combine_index_definitions(
     return combined
 
 
-def _audit_stores() -> tuple[IndexConsistencyReport, int | None, list[tuple[str, str]] | None]:
+def _audit_stores() -> tuple[IndexConsistencyReport, list[tuple[str, str]] | None]:
     """Query stores according to backend topology."""
     if is_oracle_vector_backend():
         with get_rag_index_session() as primary_session:
             return (
                 audit_single_store_session(primary_session),
-                _count_missing_postings(primary_session),
                 _read_valid_index_definitions(primary_session),
             )
     if shares_operational_database():
-        # One database holding one ``rag_chunks`` table: load it once. The
-        # postings gate stays Oracle-only -- PostgreSQL candidate retrieval goes
-        # through the expression index over ``to_tsvector('simple', ...)``, not
-        # through the ``content_tsv`` column (nothing in this repository reads
-        # it; its GIN index had been scanned twice in a day), and counting
-        # missing terms in the 27.8M-row ``rag_chunk_terms`` table exceeds the
-        # scheduler window.
+        # One database holding one ``rag_chunks`` table: load it once.
         with get_rag_index_session() as primary_session:
             return (
                 audit_single_store_session(primary_session),
-                None,
                 _read_valid_index_definitions(primary_session),
             )
     with get_rag_index_session() as primary_session, get_vector_session() as vector_session:
@@ -187,7 +155,7 @@ def _audit_stores() -> tuple[IndexConsistencyReport, int | None, list[tuple[str,
             _read_valid_index_definitions(primary_session),
             _read_valid_index_definitions(vector_session),
         )
-        return report, None, index_definitions
+        return report, index_definitions
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -209,11 +177,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Return exit code 1 when either index has zero rows",
     )
-    parser.add_argument(
-        "--require-postings",
-        action="store_true",
-        help="Return exit code 1 when retrievable chunks lack sparse postings",
-    )
     args = parser.parse_args(argv)
 
     if not is_pgvector_available() and not is_oracle_vector_backend():
@@ -222,11 +185,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(rendered + "\n")
         return EXIT_STORE_UNREACHABLE
 
-    report, postings_missing, index_definitions = _audit_stores()
+    report, index_definitions = _audit_stores()
     missing_indexes = missing_search_indexes(index_definitions) if index_definitions is not None else None
     payload = report.to_dict()
-    if postings_missing is not None:
-        payload["postings_missing"] = postings_missing
     if missing_indexes is not None:
         payload["missing_search_indexes"] = missing_indexes
     consistent, error = _gate_verdict(
@@ -234,10 +195,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         GateRequirements(
             complete=args.require_complete,
             nonempty=args.require_nonempty,
-            postings=args.require_postings,
         ),
         nonempty=report.primary_count > 0 and report.vector_count > 0,
-        postings_missing=postings_missing,
         missing_indexes=missing_indexes,
     )
     if error is not None:

@@ -243,12 +243,6 @@ TABLE_REGISTRY: list[TableMeta] = [
         natural_keys=["text_hash", "model_name"],
     ),
     TableMeta("rag_chunks", level=3, strategy=SyncStrategy.INCREMENTAL, natural_keys=["id"]),
-    TableMeta(
-        "rag_chunk_terms",
-        level=3,
-        strategy=SyncStrategy.INCREMENTAL,
-        natural_keys=["rag_chunk_id", "token"],
-    ),
     # Operational ledgers. Level 3 because they are logs of collection runs
     # rather than domain data, and the natural key is the model's own unique
     # identifier so a run's status transition upserts instead of duplicating.

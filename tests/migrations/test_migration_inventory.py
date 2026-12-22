@@ -20,6 +20,9 @@ KNOWN_ORACLE_TABLE_EXCEPTIONS = {
     "team_profiles",
     "player_movement_temp",
     "player_movement_roster_temp",
+    # The Oracle-only sparse postings table: its ORM model was removed with the
+    # Oracle write path, while migrations 068-072 stay in the chain's history.
+    "rag_chunk_terms",
 }
 
 CREATE_TABLE_PATTERN = re.compile(

@@ -1100,8 +1100,8 @@ def rag_vector_backfill_job() -> None:
     logger.info("=== Starting RAG Vector Gap Backfill ===")
     # The backfill writes the vector store (--apply) from inside the
     # MAINTENANCE_LOCK night-chain window, so it takes that lock like every
-    # other writer in the window: sync_rag_incremental (02:00) and
-    # sparse_terms_catchup (02:40) both publish to the same store under it.
+    # other writer in the window: sync_rag_incremental (02:00) publishes to
+    # the same store under it.
     # Contention degrades to a one-night skip -- identities still missing are
     # rediscovered by the next run's gap scan, so nothing is lost.
     try:
