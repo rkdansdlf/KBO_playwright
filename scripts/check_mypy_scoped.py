@@ -1119,6 +1119,7 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/services/stat_recalculator.py",
     "src/services/game_collection/targets.py",
     "src/services/rag_query_log.py",
+    "src/services/orphan_run_sweeper.py",
 )
 
 

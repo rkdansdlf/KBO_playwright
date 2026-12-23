@@ -28,6 +28,7 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -36,6 +37,12 @@ from src.crawlers.failure_taxonomy import FailureCode
 from src.db.engine import SessionLocal
 from src.models.crawl_execution import RUN_STATUS_RUNNING, CrawlExecutionRun
 from src.services.crawl_run_service import CrawlRunService
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from contextlib import AbstractContextManager as ContextManager
+
+    from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +117,7 @@ class OrphanSweepResult:
 
 def find_stale_running_runs(
     *,
-    session: object,
+    session: Session,
     now: datetime,
     older_than_seconds: int,
     limit: int = DEFAULT_BATCH_LIMIT,
@@ -136,7 +143,7 @@ def find_stale_running_runs(
 
 def sweep_orphaned_runs(
     *,
-    session_factory: object | None = None,
+    session_factory: Callable[[], ContextManager[Session]] | None = None,
     now: datetime | None = None,
     older_than_seconds: int | None = None,
     limit: int = DEFAULT_BATCH_LIMIT,
@@ -214,7 +221,9 @@ def sweep_orphaned_runs(
     )
 
 
-def _count_stranded_replays(session_factory: object, now: datetime, older_than_seconds: int) -> int:
+def _count_stranded_replays(
+    session_factory: Callable[[], ContextManager[Session]], now: datetime, older_than_seconds: int
+) -> int:
     """Count stranded replay runs, which this sweep leaves to the DLQ recovery.
 
     Logged rather than acted on. Their presence is normal after a crash and they
@@ -223,7 +232,7 @@ def _count_stranded_replays(session_factory: object, now: datetime, older_than_s
     """
     cutoff = now - timedelta(seconds=older_than_seconds)
     try:
-        with session_factory() as session:  # type: ignore[operator]
+        with session_factory() as session:
             rows = session.scalars(
                 select(CrawlExecutionRun)
                 .where(CrawlExecutionRun.status == RUN_STATUS_RUNNING)
