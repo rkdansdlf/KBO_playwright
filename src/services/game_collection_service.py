@@ -319,7 +319,9 @@ async def _crawl_detail_batch(
     """Fetch one batch and return a typed outcome per game."""
     inputs = [target.as_crawler_input() for target in batch]
     if callable(getattr(type(ctx.detail_crawler), "crawl_game_attempts", None)):
-        typed = ctx.detail_crawler.crawl_game_attempts
+        # Reached through getattr: the crawler exposes the typed batch method
+        # dynamically, so a static attribute lookup cannot see it.
+        typed = getattr(ctx.detail_crawler, "crawl_game_attempts")  # noqa: B009 - exposed dynamically
         kwargs: dict[str, Any] = {"concurrency": ctx.cfg.concurrency}
         if _accepts_lightweight(typed):
             kwargs["lightweight"] = lightweight
@@ -459,11 +461,15 @@ async def _collect_single_relay(
     )
 
     opened = _relay_run_ledger().open_run(spec)
+    run_id = opened.run_id_for(game_id)
     if opened.failure_for(game_id) is not None:
         _abandon_relay_without_run(target, ctx, opened.failure_for(game_id) or ("", ""))
         return None
+    if run_id is None:
+        logger.warning("Relay run for %s opened without a run id; leaving it to the next pass", game_id)
+        return None
 
-    outcome = await _collect_one_relay(target, ctx, relay_source, opened.run_id_for(game_id))
+    outcome = await _collect_one_relay(target, ctx, relay_source, run_id)
     if record_dead_letters:
         _enqueue_relay_outcome(
             target,
@@ -741,6 +747,9 @@ async def _collect_relay_phase(
             _abandon_relay_without_run(target, ctx, run_open_failure)
             await _maybe_pause(index, ctx.cfg.pause_every, ctx.cfg.pause_seconds, ctx.cfg.log)
             continue
+        if run_id is None:
+            logger.warning("Relay run for %s opened without a run id; leaving it to the next pass", target.game_id)
+            continue
 
         ctx.contract.claim_game(target.game_id, relay_source)
         ctx.cfg.log(f"[RELAY] {index}/{len(relay_targets)} {target.game_id}")
@@ -768,7 +777,7 @@ async def _collect_one_relay(
 ) -> RelayOutcome | None:
     """Fetch, persist, and close one game's relay run."""
     item = ctx.result.items[target.game_id]
-    attempt = await ctx.relay_crawler.crawl_relay_attempt(target.game_id)
+    attempt = await getattr(ctx.relay_crawler, "crawl_relay_attempt")(target.game_id)  # noqa: B009 - exposed dynamically
     payload = attempt.result or {}
     source_url = _requested_source_url(ctx.relay_crawler, target.game_id)
 

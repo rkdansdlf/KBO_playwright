@@ -53,14 +53,43 @@ class DlqNotFoundError(LookupError):
 
 
 class ReplayOutcomeLike(Protocol):
-    """Structural contract for a replay outcome."""
+    """Structural contract for a replay outcome.
 
-    success: bool
-    replay_run_id: str
-    status: str
-    error_message: str | None
-    error_code: str | None
-    failure_stage: str | None
+    Declared as read-only properties, not attributes: the outcomes are frozen
+    dataclasses, and a writable attribute in a protocol is invariant, so a
+    ``str`` error message would be rejected where the contract allows
+    ``str | None``.
+    """
+
+    @property
+    def success(self) -> bool:
+        """Return whether the replay succeeded."""
+        ...
+
+    @property
+    def replay_run_id(self) -> str:
+        """Return the run id the replay created."""
+        ...
+
+    @property
+    def status(self) -> str:
+        """Return the terminal run status."""
+        ...
+
+    @property
+    def error_message(self) -> str | None:
+        """Return the failure message, when there was one."""
+        ...
+
+    @property
+    def error_code(self) -> str | None:
+        """Return the classified failure code, when there was one."""
+        ...
+
+    @property
+    def failure_stage(self) -> str | None:
+        """Return the stage that failed, when known."""
+        ...
 
 
 class ReplayDispatcherProtocol(Protocol):
