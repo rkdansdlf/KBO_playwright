@@ -38,6 +38,7 @@ from src.db.engine import get_rag_index_session
 from src.services.rag_index_identity import (
     stable_award_source_row_id,
     stable_player_movement_source_row_id,
+    stable_player_season_batting_source_row_id,
     stable_team_event_source_row_id,
     stable_team_history_source_row_id,
 )
@@ -52,6 +53,7 @@ from src.services.rag_legacy_content_match import (
     legacy_key_pattern,
     match_award,
     match_movement,
+    match_player_season_batting,
     match_team_event,
     match_team_history,
     normalize_event_title,
@@ -63,7 +65,7 @@ from src.utils.team_codes import TEAM_NAME_TO_CODE
 EXIT_OK = 0
 EXIT_STORE_UNREACHABLE = 2
 
-SOURCES = ("player_movements", "awards", "team_history", "team_events")
+SOURCES = ("player_movements", "awards", "team_history", "team_events", "player_season_batting")
 #: The applier's vocabulary. ``REKEY`` becomes ``SAFE_REKEY`` (the natural key is
 #: free) and ``DUPLICATE`` becomes ``TARGET_EXISTS_CONTENT_MISMATCH`` (the target
 #: exists and its text differs from this chunk's, so merging would lose one of
@@ -208,6 +210,54 @@ def _team_event_index(session: Session) -> dict:
     return index
 
 
+def _player_season_batting_index(session: Session) -> dict:
+    """Index batting-season rows by ``(season, team code)`` with the numbers the legacy text states."""
+    from sqlalchemy import select
+
+    from src.models.player import PlayerBasic, PlayerSeasonBatting
+
+    index: dict[tuple[int, str], list[LegacySourceRow]] = {}
+    statement = select(
+        PlayerSeasonBatting.id,
+        PlayerSeasonBatting.player_id,
+        PlayerSeasonBatting.season,
+        PlayerSeasonBatting.team_code,
+        PlayerSeasonBatting.league,
+        PlayerSeasonBatting.plate_appearances,
+        PlayerSeasonBatting.at_bats,
+        PlayerSeasonBatting.hits,
+        PlayerSeasonBatting.avg,
+        PlayerSeasonBatting.home_runs,
+        PlayerSeasonBatting.rbi,
+        PlayerSeasonBatting.stolen_bases,
+        PlayerBasic.name,
+    ).join(PlayerBasic, PlayerBasic.player_id == PlayerSeasonBatting.player_id, isouter=True)
+    for row in session.execute(statement).yield_per(1_000):
+        stats: dict[str, float | int | None] = {
+            "plate_appearances": row[5],
+            "at_bats": row[6],
+            "hits": row[7],
+            "avg": row[8],
+            "home_runs": row[9],
+            "rbi": row[10],
+            "stolen_bases": row[11],
+        }
+        if stats["avg"] is None and row[6]:
+            stats["avg"] = round((row[7] or 0) / row[6], 3)
+        index.setdefault((int(row[2]), row[3]), []).append(
+            LegacySourceRow(
+                int(row[0]),
+                stable_player_season_batting_source_row_id(row[1], row[2], row[3], row[4]),
+                team_code=row[3],
+                player_name=row[12],
+                season=int(row[2]),
+                stats=stats,
+                source_snapshot_hash=hashlib.sha256(repr(tuple(row)).encode("utf-8")).hexdigest(),
+            ),
+        )
+    return index
+
+
 def _legacy_chunks(session: Session, source_table: str) -> list[dict]:
     """Return legacy chunk rows with the CAS fields the applier verifies.
 
@@ -268,6 +318,8 @@ def _match_one(source_table: str, content: str, indexes: dict) -> LegacyMatchOut
         return match_team_history(content, indexes["team_history"])
     if source_table == "team_events":
         return match_team_event(content, indexes["team_events"], TEAM_NAME_TO_CODE)
+    if source_table == "player_season_batting":
+        return match_player_season_batting(content, indexes["player_season_batting"], TEAM_NAME_TO_CODE)
     return LegacyMatchOutcome(UNMATCHED)
 
 
@@ -285,6 +337,7 @@ def build_report(
         "awards": _award_index(source_session),
         "team_history": _team_history_index(source_session),
         "team_events": _team_event_index(source_session),
+        "player_season_batting": _player_season_batting_index(source_session),
     }
     per_source: list[dict] = []
     entries: list[dict] = []

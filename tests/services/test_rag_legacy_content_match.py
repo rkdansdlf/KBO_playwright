@@ -16,6 +16,7 @@ from src.services.rag_legacy_content_match import (
     legacy_key_pattern,
     match_award,
     match_movement,
+    match_player_season_batting,
     match_team_event,
     match_team_history,
     normalize_award_category,
@@ -495,3 +496,65 @@ class TestLegacyKeyShape:
         assert re.match(legacy_key_pattern("team_events"), "1")
         assert not re.match(legacy_key_pattern("awards"), "1")
         assert not re.match(legacy_key_pattern("team_events"), "team_2026_promotion")
+
+
+BATTING_BODY = (
+    "[TL;DR] 12경기 타율 0.100 홈런 0 타점 0 도루 0\n"
+    "[핵심 문장] 2002년 한화 이글스 송혁은 12경기 타율 0.100 홈런 0 타점 0 도루 0입니다.\n"
+    "[상세]\n- 10타석에 나섰습니다.\n"
+)
+BATTING_TEAM_MAP = {"한화 이글스": "HH"}
+
+
+def _batter(pk: int, *, avg: float | None, home_runs: int | None, rbi: int | None = 0) -> LegacySourceRow:
+    return LegacySourceRow(
+        pk,
+        f"{pk}_2002_HH_REGULAR",
+        team_code="HH",
+        player_name="송혁",
+        season=2002,
+        stats={"avg": avg, "home_runs": home_runs, "rbi": rbi, "plate_appearances": 10},
+    )
+
+
+class TestPlayerSeasonBatting:
+    """A namesake is split by the numbers the legacy text states."""
+
+    def test_a_single_candidate_is_matched(self) -> None:
+        outcome = match_player_season_batting(
+            BATTING_BODY, {(2002, "HH"): [_batter(1, avg=0.1, home_runs=0)]}, BATTING_TEAM_MAP
+        )
+        assert outcome.reason == MATCHED
+        assert outcome.natural_source_row_id == "1_2002_HH_REGULAR"
+
+    def test_the_stated_numbers_split_two_namesakes(self) -> None:
+        candidates = [_batter(1, avg=0.1, home_runs=0), _batter(2, avg=0.2, home_runs=5)]
+        outcome = match_player_season_batting(BATTING_BODY, {(2002, "HH"): candidates}, BATTING_TEAM_MAP)
+        assert outcome.reason == MATCHED
+        assert outcome.natural_source_row_id == "1_2002_HH_REGULAR"
+        assert "stats" in outcome.matched_fields
+
+    def test_no_candidate_agrees_is_a_conflict(self) -> None:
+        candidates = [_batter(1, avg=0.2, home_runs=1), _batter(2, avg=0.3, home_runs=2)]
+        outcome = match_player_season_batting(BATTING_BODY, {(2002, "HH"): candidates}, BATTING_TEAM_MAP)
+        assert outcome.reason == FIELD_CONFLICT
+
+    def test_two_agreeing_candidates_stay_ambiguous(self) -> None:
+        candidates = [_batter(1, avg=0.1, home_runs=0), _batter(2, avg=0.1, home_runs=0)]
+        outcome = match_player_season_batting(BATTING_BODY, {(2002, "HH"): candidates}, BATTING_TEAM_MAP)
+        assert outcome.reason == AMBIGUOUS
+
+    def test_missing_candidate_stats_never_prove_a_match(self) -> None:
+        candidates = [_batter(1, avg=None, home_runs=None), _batter(2, avg=None, home_runs=None)]
+        outcome = match_player_season_batting(BATTING_BODY, {(2002, "HH"): candidates}, BATTING_TEAM_MAP)
+        assert outcome.reason == AMBIGUOUS
+
+    def test_unparsable_text_and_unknown_team(self) -> None:
+        assert match_player_season_batting("no core line", {}, BATTING_TEAM_MAP).reason == PARSE_FAILED
+        unknown = BATTING_BODY.replace("한화 이글스", "없는 팀")
+        assert (
+            match_player_season_batting(
+                unknown, {(2002, "HH"): [_batter(1, avg=0.1, home_runs=0)]}, BATTING_TEAM_MAP
+            ).reason
+            == UNMATCHED
+        )
