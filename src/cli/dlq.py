@@ -207,12 +207,13 @@ def _cmd_show(args: argparse.Namespace) -> int:
     _write("")
     _write("original run")
     for key in ("run_id", "crawler", "status", "started_at", "finished_at", "error_code"):
-        value = (data["original_run"] or {}).get(key, "-")
+        original_run = data["original_run"]
+        value = (original_run if isinstance(original_run, dict) else {}).get(key, "-")
         _write(f"  {key:<12} {value}")
     _write("")
     _write("latest replay")
     replay = data["replay_run"]
-    if replay is None:
+    if not isinstance(replay, dict):
         _write("  (none)")
     else:
         for key in ("run_id", "status", "started_at", "finished_at", "error_code"):

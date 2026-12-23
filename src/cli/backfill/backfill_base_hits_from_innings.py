@@ -177,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         changed = 0
         for candidate in candidates:
             result = session.execute(update, candidate)
-            changed += result.rowcount or 0
+            changed += getattr(result, "rowcount", 0) or 0
         session.commit()
         logger.info("updated %d rows", changed)
     return 0

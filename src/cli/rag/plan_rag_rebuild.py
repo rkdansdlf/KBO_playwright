@@ -178,6 +178,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from src.cli.rag.build_rag_index import rag_source_map
     from src.db.engine import get_rag_index_session, get_rag_source_session
+    from src.utils.type_helpers import safe_int
 
     source_map = rag_source_map()
     sources = list(source_map) if args.source == "all" else [args.source]
@@ -211,9 +212,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     totals = {
         "source_count": len(source_results),
-        "candidate_count": sum(int(row.get("candidate_count", 0) or 0) for row in source_results),
-        "blocked_count": sum(int(row.get("blocked_count", 0) or 0) for row in source_results),
-        "metadata_gap_count": sum(int(row.get("metadata_gap_count", 0) or 0) for row in source_results),
+        "candidate_count": sum(safe_int(row.get("candidate_count")) for row in source_results),
+        "blocked_count": sum(safe_int(row.get("blocked_count")) for row in source_results),
+        "metadata_gap_count": sum(safe_int(row.get("metadata_gap_count")) for row in source_results),
         "error_count": sum(1 for row in source_results if row.get("error")),
     }
     payload = {

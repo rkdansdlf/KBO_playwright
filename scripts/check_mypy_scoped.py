@@ -862,6 +862,7 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/crawlers/press_release_crawler.py",
     "src/crawlers/preview_crawler.py",
     "src/crawlers/relay_models.py",
+    "src/crawlers/relay_naver_parser.py",
     "src/crawlers/relay_outcome.py",
     "src/crawlers/relay_schedule_matcher.py",
     "src/crawlers/resilience.py",
@@ -1122,6 +1123,15 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/services/rag_query_log.py",
     "src/services/orphan_run_sweeper.py",
     "src/services/game_collection_service.py",
+    "src/cli/backfill/backfill_base_hits_from_innings.py",
+    "src/cli/collection/seed_relay_validation_metrics.py",
+    "src/cli/dlq.py",
+    "src/cli/live/live_boxscore.py",
+    "src/cli/pipelines/daily_highlight_batch.py",
+    "src/cli/rag/match_legacy_content.py",
+    "src/cli/rag/plan_rag_rebuild.py",
+    "src/cli/reports/missing_data_matrix.py",
+    "src/cli/sync/sqlite_integrity_guard.py",
 )
 
 

@@ -288,7 +288,7 @@ def build_report(
     }
     per_source: list[dict] = []
     entries: list[dict] = []
-    total = Counter()
+    total: Counter[str] = Counter()
     for source_table in sources:
         existing = _existing_natural_keys(idx_session, source_table)
         chunks = _legacy_chunks(idx_session, source_table)

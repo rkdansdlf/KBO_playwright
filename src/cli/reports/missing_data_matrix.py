@@ -235,7 +235,7 @@ def build_missing_data_matrix(conn: Connection) -> dict[str, Any]:
         query = text(_season_totals_query(table, season_expression, where))
         for row in conn.execute(query).mappings():
             season = int(row["season"])
-            seasons.setdefault(season, {})[label] = _season_entry(row, where)
+            seasons.setdefault(season, {})[label] = _season_entry(dict(row), where)
 
     return {
         "suspicion_basis": (

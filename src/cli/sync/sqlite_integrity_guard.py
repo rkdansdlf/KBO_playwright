@@ -51,7 +51,7 @@ def _ensure_incident_ledger(database_path: object) -> None:
     if engine_path is None or engine_path.resolve() != Path(str(database_path)).resolve():
         return
     try:
-        NotificationIncident.__table__.create(bind=Engine, checkfirst=True)
+        NotificationIncident.metadata.tables[NotificationIncident.__tablename__].create(bind=Engine, checkfirst=True)
     except SQLAlchemyError:
         logger.exception("Could not ensure notification_incidents table in %s", database_path)
 

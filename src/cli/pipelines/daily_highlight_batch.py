@@ -120,9 +120,13 @@ def _highlight_special_matchups(
         highlights = game_highlights_map.get(game_id, [])
         game = game_map[game_id]
         matchup = f"{game.away_team} vs {game.home_team}"
-        if any(highlight.highlight_type == "LEAD_CHANGE" or "역전" in highlight.tags for highlight in highlights):
+        if any(
+            highlight.highlight_type == "LEAD_CHANGE" or "역전" in (highlight.tags or {}) for highlight in highlights
+        ):
             lead_change_games.append(matchup)
-        if any(highlight.highlight_type == "WALK_OFF" or "끝내기" in highlight.tags for highlight in highlights):
+        if any(
+            highlight.highlight_type == "WALK_OFF" or "끝내기" in (highlight.tags or {}) for highlight in highlights
+        ):
             walkoff_games.append(matchup)
     return lead_change_games, walkoff_games
 
@@ -132,7 +136,7 @@ def _format_top_highlight_plays(top_3_plays: list[GameHighlight], game_map: dict
         return "- 없음 (이벤트 WPA 데이터 불충분)\n"
     message = ""
     for rank, highlight in enumerate(top_3_plays, start=1):
-        game = game_map[highlight.game_id]  # type: ignore[index]
+        game = game_map[highlight.game_id]
         half_str = "초" if highlight.inning_half == "top" else "말"
         message += (
             f"{rank}. <b>{game.away_team} {game.away_score} : "
