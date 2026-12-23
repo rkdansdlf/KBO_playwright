@@ -16,9 +16,6 @@
 #   * No local PostgreSQL/pgvector containers. Operational data and vectors live
 #     on the dedicated PostgreSQL host reached over Tailscale via DATABASE_URL
 #     (and optional PGVECTOR_URL).
-#   * Legacy Oracle Autonomous Database wallet mounts live in the opt-in
-#     override file `docker-compose.oracle.yml` so PostgreSQL deployments never
-#     fail on missing Oracle wallet paths.
 #   * The API is published because it is the only ingress; bind it to a reverse
 #     proxy or a VPN rather than exposing it directly.
 #
@@ -27,8 +24,6 @@
 #   GRAFANA_ADMIN_PASSWORD  Grafana admin password (no default)
 #
 #   docker compose -f docker-compose.prod.yml up -d
-#   # Legacy Oracle override:
-#   docker compose -f docker-compose.prod.yml -f docker-compose.oracle.yml up -d
 #
 # Every image is pinned to a digest; see Docs/references/COMPOSE_IMAGE_LOCK.md.
 

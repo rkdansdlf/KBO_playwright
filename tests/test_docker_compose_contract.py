@@ -17,7 +17,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 DEV_COMPOSE = ROOT / "docker-compose.dev.yml"
 PROD_COMPOSE = ROOT / "docker-compose.prod.yml"
-ORACLE_OVERRIDE_COMPOSE = ROOT / "docker-compose.oracle.yml"
 IMAGE_LOCK_DOC = ROOT / "Docs" / "references" / "COMPOSE_IMAGE_LOCK.md"
 
 #: Services whose ports must not be reachable from outside in production.
@@ -118,13 +117,6 @@ class TestProductionHardening:
             volumes = _services(prod)[name]["volumes"]
             assert all("ORACLE_WALLET_HOST_PATH" not in str(v) for v in volumes), name
             assert "TNS_ADMIN" not in " ".join(_env_items(_services(prod)[name])), name
-
-    def test_oracle_override_provides_wallet_contract(self) -> None:
-        override = _load(ORACLE_OVERRIDE_COMPOSE)
-        for name in ("scheduler", "api-server"):
-            volumes = _services(override)[name]["volumes"]
-            assert any(isinstance(v, str) and "ORACLE_WALLET_HOST_PATH:?" in v for v in volumes), name
-            assert "TNS_ADMIN=/run/oracle-wallet" in _env_items(_services(override)[name]), name
 
     def test_api_is_the_only_published_service(self, prod: dict) -> None:
         published = [name for name, svc in _services(prod).items() if "ports" in svc]
