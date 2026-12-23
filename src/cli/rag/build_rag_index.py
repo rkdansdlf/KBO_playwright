@@ -37,15 +37,12 @@ import json
 import logging
 import os
 import sys
-from dataclasses import dataclass
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlsplit, urlunsplit
 
-from sqlalchemy import select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import select
 
 from src.cli.rag.build_rag_chunk_formatting import (
     _REGULAR_SEASON_CODE,
@@ -63,9 +60,56 @@ from src.cli.rag.build_rag_chunk_formatting import (
     _team_label_map,
     _team_name_map,
 )
+from src.cli.rag.build_rag_source_iterators import (
+    _clean_aliases,
+    _game_minutes_by_id,
+    _game_result_text,
+    _iter_award_chunks,
+    _iter_event_chunks,
+    _iter_movement_chunks,
+    _iter_standings_chunks,
+    _iter_team_history_chunks,
+    _last_scoring_inning,
+    _pbp_inning_evidence,
+)
+from src.cli.rag.build_rag_targets import (
+    RAG_INDEX_URL_ENV_VAR,
+    SOURCE_URL_ENV_VARS,
+    VECTOR_URL_ENV_VARS,
+    BuildSourceOptions,
+    BuildTargets,
+    IncrementalSelectionOptions,
+    ResolvedTargetDatabases,
+    _index_target_errors,
+    _provider_target_errors,
+    _redact_url,
+    _resolve_build_targets,
+    _resolve_target_databases,
+    _sparse_vector_target_errors,
+    _write_target_errors,
+    planned_rag_target_urls,
+)
+from src.cli.rag.rag_document_chunk_builders import (
+    _DEFAULT_LANGUAGE,
+    _MARKDOWN_SOURCE_TABLES,
+    _STAGING_COLUMNS,
+    _STAGING_CURSOR_MAX_ID,
+    _STAGING_LIGHTWEIGHT_QUERY,
+    _iter_definition_chunks,
+    _iter_local_markdown_chunks,
+    _iter_markdown_chunks,
+    _iter_regulation_chunks,
+    _iter_staging_candidate_chunks,
+    _iter_staging_missing_rag_chunks,
+    _iter_staging_rag_chunks,
+    _markdown_docs_root,
+    _read_staging_cursor,
+    _row_metadata,
+    _row_value,
+    _save_staging_cursor,
+    _staging_query,
+)
 from src.constants import KST, RAG_EMBEDDING_DIMENSION
-from src.parsers.text_transformer import TextTransformer
-from src.services.markdown_document_loader import load_local_markdown_docs, markdown_source_table
 from src.services.rag_incremental_selection import (
     IncrementalDecisionOptions,
     RagIndexState,
@@ -77,13 +121,10 @@ from src.services.rag_index_identity import (
     PbpSourceIdentity,
     chunk_content_hash,
     current_index_version,
-    stable_award_source_row_id,
     stable_highlight_source_row_id,
     stable_pbp_source_row_id,
-    stable_player_movement_source_row_id,
     stable_player_season_batting_source_row_id,
     stable_player_season_pitching_source_row_id,
-    stable_team_history_source_row_id,
 )
 from src.utils.season_classification import (
     POSTSEASON_STAGES,
@@ -98,10 +139,44 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import Select
 
-    from src.models.game import Game
     from src.models.player import PlayerBasic
 
 from src.config.env_loader import load_project_env
+
+__all__ = [
+    "RAG_INDEX_URL_ENV_VAR",
+    "SOURCE_URL_ENV_VARS",
+    "VECTOR_URL_ENV_VARS",
+    "_MARKDOWN_SOURCE_TABLES",
+    "_STAGING_COLUMNS",
+    "_STAGING_CURSOR_MAX_ID",
+    "_STAGING_LIGHTWEIGHT_QUERY",
+    "BuildSourceOptions",
+    "BuildTargets",
+    "IncrementalSelectionOptions",
+    "ResolvedTargetDatabases",
+    "_index_target_errors",
+    "_iter_definition_chunks",
+    "_iter_local_markdown_chunks",
+    "_iter_markdown_chunks",
+    "_iter_regulation_chunks",
+    "_iter_staging_candidate_chunks",
+    "_iter_staging_missing_rag_chunks",
+    "_iter_staging_rag_chunks",
+    "_markdown_docs_root",
+    "_provider_target_errors",
+    "_read_staging_cursor",
+    "_redact_url",
+    "_resolve_build_targets",
+    "_resolve_target_databases",
+    "_row_metadata",
+    "_row_value",
+    "_save_staging_cursor",
+    "_sparse_vector_target_errors",
+    "_staging_query",
+    "_write_target_errors",
+    "planned_rag_target_urls",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -150,13 +225,9 @@ _INDEXED_SEASON_TYPE_CODES: tuple[int, ...] = (
     SEASON_TYPE_TO_LEAGUE_CODE[REGULAR],
     *(SEASON_TYPE_TO_LEAGUE_CODE[stage] for stage in POSTSEASON_STAGES),
 )
-# 전 소스 공통 언어
-_DEFAULT_LANGUAGE = "ko"
 # 순위 청크당 상위 N위까지만 포함
 _RANKING_TOP_N = 20
 _PBP_SCAN_BATCH_SIZE = 5_000
-# staging keyset 커서: 마지막으로 처리한 rag_chunks.id (재개용)
-_STAGING_CURSOR_MAX_ID = [0]
 _SEASON_ID_YEAR_THRESHOLD = 100_000
 _SEASON_ID_YEAR_MULTIPLIER = 100
 _PBP_KEYWORDS = (
@@ -229,293 +300,6 @@ def _season_year_from_id(season_id: int | None) -> int | None:
     if season_id is None:
         return None
     return season_id // _SEASON_ID_YEAR_MULTIPLIER if season_id >= _SEASON_ID_YEAR_THRESHOLD else season_id
-
-
-@dataclass(frozen=True, slots=True)
-class BuildTargets:
-    """Describe the source and index targets for one RAG build."""
-
-    source_db: str
-    sparse_index_db: str
-    vector_db: str
-    target_environment: str
-    write_enabled: bool
-
-    def display(self) -> dict[str, object]:
-        """Return targets with credentials removed."""
-        return {
-            "source_db": _redact_url(self.source_db),
-            "sparse_index_db": _redact_url(self.sparse_index_db),
-            "vector_db": _redact_url(self.vector_db),
-            "target_environment": self.target_environment,
-            "write_enabled": self.write_enabled,
-        }
-
-    def urls(self) -> frozenset[str]:
-        """Return every distinct database URL this build will open.
-
-        A build can reach up to three stores, and they overlap: the sparse
-        index may live in the same database as the vector store, so
-        ``sparse_index_db`` and ``vector_db`` can be the same URL. De-duplicating
-        matters because the scheduler probes this set before taking a tier lock,
-        and a repeated entry would mean paying for the same query twice.
-
-        Read off the resolved targets rather than recomputed from the
-        environment: the resolution has real precedence (``PGVECTOR_TEST_URL``
-        beats ``PGVECTOR_URL``) and a second implementation of those rules would
-        eventually disagree with the build it is meant to describe.
-        """
-        return frozenset(url for url in (self.source_db, self.sparse_index_db, self.vector_db) if url)
-
-
-@dataclass(frozen=True, slots=True)
-class IncrementalSelectionOptions:
-    """Describe target state used by content-aware candidate selection."""
-
-    source_table: str | None = None
-    vector_session: Session | None = None
-    desired_index_version: str | None = None
-    desired_embedding_fingerprint: str | None = None
-    include_healthy: bool = False
-    repair_legacy_fingerprint: bool = False
-    vector_key_presence: bool = False
-    content_presence: bool = False
-    play_presence: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class BuildSourceOptions:
-    """Describe source traversal and incremental filtering options."""
-
-    season: int | None = None
-    limit: int | None = None
-    offset: int = 0
-    skip_existing: bool = False
-    desired_embedding_fingerprint: str | None = None
-    repair_legacy_fingerprint: bool = False
-    vector_key_presence: bool = False
-    content_presence: bool = False
-    play_presence: bool = False
-    exclude_ids: frozenset[str] = frozenset()
-
-
-def _redact_url(url: str | None) -> str:
-    """Remove credentials from a database URL for logs and reports."""
-    if not url:
-        return ""
-    try:
-        parsed = urlsplit(url)
-        if not parsed.scheme:
-            return url
-        host = parsed.hostname or ""
-        if parsed.port is not None:
-            host = f"{host}:{parsed.port}"
-        return urlunsplit((parsed.scheme, host, parsed.path, parsed.query, parsed.fragment))
-    except ValueError:
-        return "<redacted-invalid-url>"
-
-
-def _provider_target_errors(
-    embedding_mode: str,
-    target_environment: str,
-    vector_url: str,
-) -> list[str]:
-    """Return provider and vector target validation errors."""
-    errors: list[str] = []
-    if not vector_url:
-        errors.append("PGVECTOR_URL or PGVECTOR_TEST_URL is required for the vector target")
-    if embedding_mode == "deterministic" and target_environment != "staging":
-        errors.append("deterministic embedding requires RAG_TARGET_ENV=staging")
-    if embedding_mode == "configured" and not os.getenv("OPENROUTER_API_KEY"):
-        errors.append("configured embedding requires OPENROUTER_API_KEY")
-    return errors
-
-
-def _index_target_errors(source_url: str, sparse_url: str, vector_url: str) -> list[str]:
-    """Return cross-database target separation and dialect errors."""
-    errors: list[str] = []
-    if sparse_url and _redact_url(source_url) == _redact_url(sparse_url):
-        errors.append("source and sparse index targets must be different")
-    if sparse_url and vector_url and _redact_url(sparse_url) == _redact_url(vector_url):
-        errors.append("sparse index and vector targets must be different")
-    if sparse_url and not urlsplit(sparse_url).scheme.startswith("postgres"):
-        errors.append("RAG_INDEX_DB_URL must target PostgreSQL for staging writes")
-    return errors
-
-
-def _sparse_vector_target_errors(vector_url: str) -> list[str]:
-    """Return errors for the effective sparse/vector target shape."""
-    if not vector_url:
-        return ["sparse index targets require PGVECTOR_URL or PGVECTOR_TEST_URL"]
-    if not vector_url.lower().startswith("postgres"):
-        return ["sparse index targets require a PostgreSQL vector URL"]
-    return []
-
-
-def _write_target_errors(
-    source_url: str,
-    sparse_url: str,
-    vector_url: str,
-    target_environment: str,
-) -> list[str]:
-    """Return write-target safety errors for a non-dry-run build.
-
-    The environment and the engine are separate questions; what must not
-    separate is the opt-in, which every production write still needs.
-
-    A production build may leave ``RAG_INDEX_DB_URL`` unset, meaning the sparse
-    index lives in the target database -- which is where it lives today, inside
-    the operational database next to the rows it indexes. Staging keeps the
-    stricter rule: a staging build must name its own sparse store, so an
-    experiment cannot default into the operational one.
-    """
-    errors: list[str] = []
-    if not sparse_url and target_environment != "production":
-        errors.append("non-dry-run staging builds require an explicit RAG_INDEX_DB_URL")
-    if target_environment not in {"staging", "production"}:
-        errors.append("non-dry-run builds require RAG_TARGET_ENV=staging or production")
-    if os.getenv("RAG_INDEX_ALLOW_WRITE") != "1":
-        errors.append("non-dry-run builds require RAG_INDEX_ALLOW_WRITE=1")
-    if target_environment == "production" and os.getenv("RAG_INDEX_ALLOW_PRODUCTION_WRITE") != "1":
-        errors.append("production builds require RAG_INDEX_ALLOW_PRODUCTION_WRITE=1")
-    errors.extend(_index_target_errors(source_url, sparse_url, vector_url))
-    return errors
-
-
-#: Environment variables that can point a RAG build at a database other than
-#: ``DATABASE_URL``. A build resolves its source from
-#: :data:`SOURCE_URL_ENV_VARS`, its sparse store from
-#: :data:`RAG_INDEX_URL_ENV_VAR`, and its vector store from
-#: :data:`VECTOR_URL_ENV_VARS` -- so a single-store deployment is not the only
-#: shape, and anything asking "which databases will this touch?" has to resolve
-#: rather than assume the default.
-SOURCE_URL_ENV_VARS = ("RAG_SOURCE_DB_URL",)
-RAG_INDEX_URL_ENV_VAR = "RAG_INDEX_DB_URL"
-VECTOR_URL_ENV_VARS = ("PGVECTOR_TEST_URL", "PGVECTOR_URL")
-
-
-def planned_rag_target_urls(*, embedding_mode: str = "planning") -> frozenset[str]:
-    """Return the databases a build would open, without validating the write guards.
-
-    The scheduler asks this *before* taking a tier lock, so it needs the answer
-    without the exceptions that a real build raises. Resolution happens through
-    :func:`_resolve_build_targets` in dry-run mode for exactly that reason: the
-    precedence between the vector variables is not something to restate here,
-    because a second implementation is a second opinion that eventually disagrees
-    with the build it claims to describe.
-
-    A configuration the build would reject still reports the operational
-    database rather than nothing. Failing closed here would skip the job and
-    leave the operator with silence instead of the guard's own message. The one
-    exception is a deployment with **no dense target at all**, which reports
-    nothing: the build cannot start, so there is no database for the gate to
-    protect, and naming one would only let the job take a tier lock to fail on a
-    precondition it could have read before acquiring it.
-    """
-    # Imported here for the same reason `main` does it: `src.db.engine` builds
-    # the operational engine at import time, and this module is imported by the
-    # scheduler on every job tick purely to answer "which databases would a build
-    # touch".
-    from src.db.engine import DATABASE_URL
-
-    resolved = _resolve_target_databases()
-    if not resolved.vector_db:
-        # No dense target at all: no vector URL, so the build stops on this
-        # precondition inside ``main`` and there is nothing for a scheduler to
-        # open. Naming the operational database instead would let the job take a
-        # tier lock only to fail on a check it could have read beforehand.
-        return frozenset()
-
-    try:
-        targets = _resolve_build_targets(
-            os.getenv(SOURCE_URL_ENV_VARS[0]) or DATABASE_URL,
-            target_db_url=DATABASE_URL,
-            embedding_mode=embedding_mode,
-            dry_run=True,
-        )
-    except ValueError, TypeError:
-        # A configuration the build will reject anyway. Reporting the
-        # operational database keeps the gate honest -- the job still has to
-        # read before its own guard rejects the write -- and reporting nothing
-        # would let a broken deployment look like a reachable one.
-        return frozenset({DATABASE_URL})
-
-    # ``BuildTargets`` omits ``target_db_url`` when a separate sparse store is
-    # configured, but the build opens the operational database regardless,
-    # through the shared engine and the vector-backend checks in ``main``. The
-    # union is what the gate needs: under-reporting a database the job touches
-    # is exactly the hole this function exists to close.
-    return targets.urls() | {DATABASE_URL}
-
-
-@dataclass(frozen=True, slots=True)
-class ResolvedTargetDatabases:
-    """Where a build would read and write, before any guard runs.
-
-    Split out of :func:`_resolve_build_targets` because the scheduler has to
-    answer "does this deployment have a dense target at all?" without the
-    write guards, and asking a question of a function whose job is to enforce
-    them means either duplicating the precedence or triggering the guards.
-    """
-
-    sparse_index_db: str
-    configured_vector_url: str
-    vector_db: str
-
-
-def _resolve_target_databases() -> ResolvedTargetDatabases:
-    """Resolve the sparse and vector stores for a build.
-
-    The precedence between the vector environment variables is defined once, here,
-    because a second implementation is a second opinion that eventually disagrees
-    with the build it claims to describe.
-    """
-    configured_sparse_url = os.getenv(RAG_INDEX_URL_ENV_VAR, "")
-    configured_vector_url = next((os.getenv(name, "") for name in VECTOR_URL_ENV_VARS if os.getenv(name)), "")
-    vector_db = configured_vector_url
-    return ResolvedTargetDatabases(
-        sparse_index_db=configured_sparse_url,
-        configured_vector_url=configured_vector_url,
-        vector_db=vector_db,
-    )
-
-
-def _resolve_build_targets(
-    source_db_url: str,
-    *,
-    target_db_url: str | None = None,
-    embedding_mode: str,
-    dry_run: bool,
-) -> BuildTargets:
-    """Resolve and validate explicit source, sparse, and vector build targets."""
-    target_db_url = target_db_url or source_db_url
-    resolved = _resolve_target_databases()
-    configured_sparse_url = resolved.sparse_index_db
-    configured_vector_url = resolved.configured_vector_url
-    vector_db = resolved.vector_db
-    target_environment = os.getenv("RAG_TARGET_ENV", "").strip().lower()
-    errors = _provider_target_errors(embedding_mode, target_environment, vector_db)
-    if not dry_run:
-        errors.extend(_sparse_vector_target_errors(configured_vector_url))
-        errors.extend(
-            _write_target_errors(
-                source_db_url,
-                configured_sparse_url,
-                vector_db,
-                target_environment,
-            )
-        )
-    if errors:
-        details = "; ".join(errors)
-        error_message = f"RAG target guard failed: {details}"
-        raise ValueError(error_message)
-    return BuildTargets(
-        source_db=source_db_url,
-        sparse_index_db=configured_sparse_url or target_db_url,
-        vector_db=vector_db,
-        target_environment=target_environment,
-        write_enabled=not dry_run,
-    )
 
 
 def _embedding_service(mode: str, *, cache_enabled: bool = True) -> object:
@@ -850,36 +634,6 @@ def _iter_pitching_chunks(session: Session, season: int | None, limit: int | Non
         yield _build_pitching_chunk(pitching, player, team_names)
 
 
-def _game_result_text(game: Game) -> str:
-    """Say only what the row supports about the result.
-
-    Three states used to arrive as one string. An empty ``winning_team`` was read
-    as a draw and the literal " 승" was appended, so 2,713 games whose score this
-    database never received (2001~2009; Naver never served those seasons) were
-    described as "무승부 승" -- a draw that won, asserting a result nobody
-    recorded. They are different claims:
-
-    * a missing score is ``결과 미상`` -- the result is not known;
-    * a level score is ``무승부`` -- the result is known and level;
-    * a decided score with no winner named is ``결과 미확인`` -- the score decides
-      it, but the column that names the winner is empty.
-
-    Args:
-        game: The ``Game`` row being rendered.
-
-    Returns:
-        The result phrase for the chunk body.
-
-    """
-    if game.winning_team:
-        return f"{game.winning_team} 승"
-    if game.away_score is None or game.home_score is None:
-        return "결과 미상"
-    if game.away_score == game.home_score:
-        return "무승부"
-    return "결과 미확인"
-
-
 def _iter_game_chunks(session: Session, season: int | None, limit: int | None) -> Iterator[dict[str, Any]]:
     """Game 테이블에서 경기 결과 청크를 생성합니다."""
     season_codes = _game_season_codes(session)
@@ -935,10 +689,6 @@ def _iter_game_chunks(session: Session, season: int | None, limit: int | None) -
         }
 
 
-#: PBP 문구로 조기 종료를 알리는 낱말. 이닝 수를 도메인보다 짧게 확정할 수 있는 근거다.
-#: ``중단``은 넣지 않는다 — 우천으로 멈췄다가 이어서 9회까지 마친 경기 265건에 붙어 있어,
-#: 그것을 조기 종료로 읽으면 그 경기들의 이닝을 도리어 깎는다.
-_CURTAILED_PBP_KEYWORDS = ("콜드", "순연", "서스펜디드")
 #: 9회 경기는 통상 170분 이상 걸린다. 130분 이하는 조기 종료로 본다.
 _SHORT_GAME_MINUTES = 130
 #: 무승부가 아니면 경기가 반드시 치르는 이닝 수.
@@ -963,16 +713,6 @@ def _decided_inning(by_inning: dict[int, dict[str, int]]) -> int | None:
         if inning >= _REGULATION_INNINGS and away != home:
             return inning
     return None
-
-
-def _last_scoring_inning(by_inning: dict[int, dict[str, int]]) -> int:
-    """Return the last inning either side scored in, and at least one inning.
-
-    Every inning up to a run that was actually scored was played, so this is a floor
-    the index can stand on when the game's length is unknown.
-    """
-    scored = [inning for inning, halves in by_inning.items() if sum(halves.values()) > 0]
-    return max(scored) if scored else 1
 
 
 def _played_innings(
@@ -1024,45 +764,6 @@ def _line_score_notes(innings: int, away_score: int | None, home_score: int | No
     elif innings < _REGULATION_INNINGS:
         notes.append(f"{innings}회 종료")
     return f" ({', '.join(notes)})" if notes else ""
-
-
-def _pbp_inning_evidence(session: Session) -> tuple[dict[str, int], set[str]]:
-    """Collect the two play-by-play facts an innings count may lean on.
-
-    ``max(inning)`` also carries the inning header of a game that never got there —
-    the closing marker and the winning pitcher are filed under the next inning number —
-    so it is only used downwards, where the true last inning cannot be later than the
-    last one recorded.
-    """
-    from sqlalchemy import func, or_
-
-    from src.models.game import GamePlayByPlay
-
-    maxima = {
-        game_id: int(inning_max)
-        for game_id, inning_max in session.query(GamePlayByPlay.game_id, func.max(GamePlayByPlay.inning)).group_by(
-            GamePlayByPlay.game_id
-        )
-        if inning_max
-    }
-    curtailed = {
-        game_id
-        for (game_id,) in session.query(GamePlayByPlay.game_id)
-        .filter(or_(*[GamePlayByPlay.play_description.like(f"%{keyword}%") for keyword in _CURTAILED_PBP_KEYWORDS]))
-        .distinct()
-    }
-    return maxima, curtailed
-
-
-def _game_minutes_by_id(session: Session) -> dict[str, int]:
-    """Map ``game_id`` to its recorded running time, where one was recorded."""
-    from src.models.game import GameMetadata
-
-    return {
-        game_id: int(minutes)
-        for game_id, minutes in session.query(GameMetadata.game_id, GameMetadata.game_time_minutes)
-        if minutes is not None
-    }
 
 
 def _iter_inning_score_chunks(session: Session, season: int | None, limit: int | None) -> Iterator[dict[str, Any]]:
@@ -1158,146 +859,6 @@ def _iter_inning_score_chunks(session: Session, season: int | None, limit: int |
                     for number, runs_away, runs_home in inning_runs
                 ],
             },
-        }
-
-
-def _iter_standings_chunks(session: Session, season: int | None, limit: int | None) -> Iterator[dict[str, Any]]:
-    """team_standings_daily에서 전체 날짜의 팀 순위 청크를 생성합니다."""
-    from sqlalchemy import extract, func
-
-    from src.models.standings import TeamStandingsDaily
-
-    sub = session.query(func.max(TeamStandingsDaily.standings_date)).scalar()
-    if not sub:
-        return
-
-    query = session.query(TeamStandingsDaily)
-    if season:
-        query = query.filter(extract("year", TeamStandingsDaily.standings_date) == season)
-    query = query.order_by(TeamStandingsDaily.standings_date.desc(), TeamStandingsDaily.rank)
-    if limit:
-        query = query.limit(limit)
-
-    for row in query.all():
-        if row.current_streak > 0:
-            streak_str = f"{row.current_streak}연승"
-        elif row.current_streak < 0:
-            streak_str = f"{abs(row.current_streak)}연패"
-        else:
-            streak_str = "연속없음"
-        content = (
-            f"{row.standings_date} 기준 {row.team_code} 팀: "
-            f"{row.rank}위, {row.games_played}경기 {row.wins}승 {row.losses}패 {row.draws}무, "
-            f"승률 {row.win_pct:.3f}, 게차 {row.games_behind}, 현재 {streak_str}, "
-            f"득점 {row.runs_scored} 실점 {row.runs_allowed}"
-        )
-        yield {
-            "source_table": "team_standings_daily",
-            "source_row_id": f"{row.standings_date}_{row.team_code}",
-            "title": f"{row.standings_date} {row.team_code} 순위",
-            "content": content,
-            "team_id": row.team_code,
-            "player_id": None,
-            "season_year": row.standings_date.year if row.standings_date else None,
-            "document_type": "standings",
-            "game_date": row.standings_date,
-            "published_at": None,
-            "source_url": None,
-            "language": _DEFAULT_LANGUAGE,
-            "league_type_code": _REGULAR_SEASON_CODE,
-            "meta": {
-                "rank": row.rank,
-                "wins": row.wins,
-                "losses": row.losses,
-                "win_pct": row.win_pct,
-                "games_behind": row.games_behind,
-            },
-        }
-
-
-def _iter_event_chunks(session: Session, _season: int | None, limit: int | None) -> Iterator[dict[str, Any]]:
-    """team_events에서 구단 이벤트/뉴스 청크를 생성합니다."""
-    from src.models.team_event import TeamEvent
-
-    query = session.query(TeamEvent).filter(TeamEvent.title.is_not(None))
-    if limit:
-        query = query.limit(limit)
-
-    for event in query.yield_per(200):
-        parts = [f"이벤트: {event.title}"]
-        if event.event_type:
-            parts.append(f"유형: {event.event_type}")
-        if event.team_id:
-            parts.append(f"팀: {event.team_id}")
-        if event.description:
-            parts.append(f"내용: {event.description[:200]}")
-        if event.benefit_text:
-            parts.append(f"혜택: {event.benefit_text[:100]}")
-        if event.target_audience:
-            parts.append(f"대상: {event.target_audience}")
-        if event.event_start_at:
-            parts.append(f"시작일: {event.event_start_at.strftime('%Y-%m-%d')}")
-        if event.status:
-            parts.append(f"상태: {event.status}")
-
-        content = " | ".join(parts)
-        yield {
-            "source_table": "team_events",
-            "source_row_id": str(event.id),
-            "title": event.title,
-            "content": content,
-            "team_id": event.team_id,
-            "player_id": None,
-            "season_year": event.event_start_at.year if event.event_start_at else None,
-            "document_type": "team_event",
-            "game_date": event.event_start_at.date() if event.event_start_at else None,
-            "published_at": event.published_at,
-            "source_url": event.source_url,
-            "language": _DEFAULT_LANGUAGE,
-            "league_type_code": _REGULAR_SEASON_CODE,
-            "meta": {"event_type": event.event_type, "status": event.status},
-        }
-
-
-def _iter_movement_chunks(session: Session, season: int | None, limit: int | None) -> Iterator[dict[str, Any]]:
-    """player_movements에서 선수 이동/트레이드 청크를 생성합니다."""
-    from src.models.player import PlayerMovement
-
-    query = session.query(PlayerMovement)
-    if season:
-        from sqlalchemy import extract
-
-        query = query.filter(extract("year", PlayerMovement.movement_date) == season)
-    query = query.order_by(PlayerMovement.movement_date.desc())
-    if limit:
-        query = query.limit(limit)
-
-    for mv in query.yield_per(200):
-        date_str = str(mv.movement_date) if mv.movement_date else "날짜불명"
-        content = f"{date_str}: {mv.player_name} 선수 {mv.section} (팀: {mv.team_code})"
-        if mv.remarks:
-            content += f" — {mv.remarks[:150]}"
-
-        yield {
-            "source_table": "player_movements",
-            "source_row_id": stable_player_movement_source_row_id(
-                mv.movement_date,
-                mv.canonical_team_id or mv.team_code,
-                mv.player_name,
-                mv.section,
-            ),
-            "title": f"{mv.player_name} {mv.section}",
-            "content": content,
-            "team_id": mv.canonical_team_id or mv.team_code,
-            "player_id": str(mv.player_basic_id) if mv.player_basic_id else None,
-            "season_year": mv.movement_date.year if mv.movement_date else None,
-            "document_type": "player_movement",
-            "game_date": mv.movement_date,
-            "published_at": None,
-            "source_url": None,
-            "language": _DEFAULT_LANGUAGE,
-            "league_type_code": _REGULAR_SEASON_CODE,
-            "meta": {"section": mv.section, "team_code": mv.team_code},
         }
 
 
@@ -1424,23 +985,6 @@ def _iter_rankings_chunks(session: Session, season: int | None, limit: int | Non
             break
 
 
-def _clean_aliases(aliases: object) -> list[str] | None:
-    """teams.aliases는 시드 이슈로 깨진 JSON('["{", "}"]')일 수 있어 실제 별칭만 추출합니다."""
-    if isinstance(aliases, str):
-        try:
-            import json
-
-            parsed = json.loads(aliases)
-        except ValueError, TypeError:
-            return None
-    else:
-        parsed = aliases
-    if not isinstance(parsed, list):
-        return None
-    clean = [a for a in parsed if isinstance(a, str) and len(a) > 1 and a not in ("{", "}", ",")]
-    return clean or None
-
-
 def _iter_team_chunks(session: Session, _season: int | None, limit: int | None) -> Iterator[dict[str, Any]]:
     """teams에서 구단 정보 청크를 생성합니다."""
     from src.models.team import Team
@@ -1478,45 +1022,6 @@ def _iter_team_chunks(session: Session, _season: int | None, limit: int | None) 
                 "team_name": team.team_name,
                 "city": team.city,
                 "is_active": team.is_active,
-            },
-        }
-
-
-def _iter_team_history_chunks(session: Session, season: int | None, limit: int | None) -> Iterator[dict[str, Any]]:
-    """team_history에서 구단 변천사 청크를 생성합니다 (연도별 1청크)."""
-    from src.models.team_history import TeamHistory
-
-    query = session.query(TeamHistory)
-    if season:
-        query = query.filter(TeamHistory.season == season)
-    query = query.order_by(TeamHistory.season.desc())
-    if limit:
-        query = query.limit(limit)
-
-    for row in query.yield_per(200):
-        ranking_str = f"{row.ranking}위" if row.ranking else "순위불명"
-        content = (
-            f"{row.season}년 {row.team_name} ({row.team_code}): {ranking_str}, "
-            f"구장: {row.stadium or '불명'}, 도시: {row.city or '불명'}"
-        )
-        yield {
-            "source_table": "team_history",
-            "source_row_id": stable_team_history_source_row_id(row.season, row.team_code),
-            "title": f"{row.season} {row.team_name}",
-            "content": content,
-            "team_id": row.team_code,
-            "player_id": None,
-            "season_year": row.season,
-            "document_type": "team_history",
-            "game_date": None,
-            "published_at": None,
-            "source_url": None,
-            "language": _DEFAULT_LANGUAGE,
-            "league_type_code": _REGULAR_SEASON_CODE,
-            "meta": {
-                "franchise_id": row.franchise_id,
-                "team_name": row.team_name,
-                "ranking": row.ranking,
             },
         }
 
@@ -1568,48 +1073,6 @@ def _iter_highlight_chunks(session: Session, season: int | None, limit: int | No
                 "highlight_type": highlight.highlight_type,
                 "inning": highlight.inning,
                 "tags": highlight.tags,
-            },
-        }
-
-
-def _iter_award_chunks(session: Session, season: int | None, limit: int | None) -> Iterator[dict[str, Any]]:
-    """awards에서 KBO 시상 내역 청크를 생성합니다."""
-    from src.models.award import Award
-
-    query = session.query(Award)
-    if season:
-        query = query.filter(Award.year == season)
-    query = query.order_by(Award.year.desc())
-    if limit:
-        query = query.limit(limit)
-
-    for award in query.yield_per(200):
-        category_str = f" ({award.category})" if award.category else ""
-        content = f"{award.year}시즌 KBO {award.award_type}{category_str}: {award.player_name} ({award.team_name})"
-        yield {
-            "source_table": "awards",
-            "source_row_id": stable_award_source_row_id(
-                award.year,
-                award.award_type,
-                award.category,
-                award.player_name,
-            ),
-            "title": f"{award.year} {award.award_type}{category_str}",
-            "content": content,
-            "team_id": None,
-            "player_id": None,
-            "season_year": award.year,
-            "document_type": "award",
-            "game_date": None,
-            "published_at": None,
-            "source_url": None,
-            "language": _DEFAULT_LANGUAGE,
-            "league_type_code": _REGULAR_SEASON_CODE,
-            "meta": {
-                "award_type": award.award_type,
-                "category": award.category,
-                "player_name": award.player_name,
-                "team_name": award.team_name,
             },
         }
 
@@ -1789,258 +1252,6 @@ def _iter_pbp_chunks_keyset(session: Session, season: int | None, limit: int | N
             emitted += 1
             if limit and emitted >= limit:
                 return
-
-
-_MARKDOWN_SOURCE_TABLES = ("markdown_docs", "kbo_definitions", "kbo_regulations")
-
-
-def _markdown_docs_root() -> Path:
-    """Return the local Markdown root, allowing Docker deployments to override it."""
-    default_root = Path(__file__).resolve().parents[3] / "Docs" / "baseball"
-    return Path(os.getenv("KBO_MARKDOWN_DOCS_DIR", str(default_root)))
-
-
-def _iter_local_markdown_chunks(
-    source_table: str,
-    limit: int | None,
-) -> Iterator[dict[str, Any]]:
-    """Yield local Markdown chunks in the shape expected by the vector repository."""
-    if source_table not in _MARKDOWN_SOURCE_TABLES:
-        return
-
-    transformer = TextTransformer()
-    yielded = 0
-    for doc in load_local_markdown_docs(_markdown_docs_root()):
-        if markdown_source_table(doc) != source_table:
-            continue
-
-        for chunk in transformer.chunk_document(doc):
-            meta = dict(chunk.get("meta", {}))
-            source_path = str(meta.get("source_path") or "").replace("\\", "/")
-            chunk_index = meta.get("chunk_index")
-            source_row_id = (
-                f"{source_path}_{chunk_index - 1}"
-                if source_path and isinstance(chunk_index, int)
-                else str(meta.get("source_row_id", ""))
-            )
-            if not source_row_id:
-                continue
-            meta["source_table"] = source_table
-            meta["document_type"] = "markdown_doc"
-            yield {
-                "source_table": source_table,
-                "source_row_id": source_row_id,
-                "title": chunk.get("title"),
-                "content": chunk["content"],
-                "team_id": None,
-                "player_id": None,
-                "season_year": None,
-                "document_type": "markdown_doc",
-                "game_date": None,
-                "published_at": None,
-                "source_url": None,
-                "language": _DEFAULT_LANGUAGE,
-                "league_type_code": None,
-                "meta": meta,
-            }
-            yielded += 1
-            if limit and yielded >= limit:
-                return
-
-
-def _iter_markdown_chunks(_session: Session, _season: int | None, limit: int | None) -> Iterator[dict[str, Any]]:
-    """Yield general local Markdown knowledge chunks."""
-    yield from _iter_local_markdown_chunks("markdown_docs", limit)
-
-
-def _iter_definition_chunks(_session: Session, _season: int | None, limit: int | None) -> Iterator[dict[str, Any]]:
-    """Yield local Markdown chunks containing KBO definitions."""
-    yield from _iter_local_markdown_chunks("kbo_definitions", limit)
-
-
-def _iter_regulation_chunks(_session: Session, _season: int | None, limit: int | None) -> Iterator[dict[str, Any]]:
-    """Yield local Markdown chunks containing KBO regulations."""
-    yield from _iter_local_markdown_chunks("kbo_regulations", limit)
-
-
-def _row_value(row: Mapping[Any, Any], *keys: str) -> object:
-    """Return the first non-null value from a source row."""
-    for key in keys:
-        value = row.get(key)
-        if value is not None:
-            return value
-    return None
-
-
-def _row_metadata(row: Mapping[Any, Any]) -> dict[str, Any]:
-    """Normalize metadata from either KBO RAG schema variant."""
-    value = _row_value(row, "meta", "metadata")
-    if isinstance(value, dict):
-        metadata = dict(value)
-    elif isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
-            parsed = {}
-        metadata = dict(parsed) if isinstance(parsed, dict) else {}
-    else:
-        metadata = {}
-    for key in (
-        "source_type",
-        "source_uri",
-        "embedding_model",
-        "embedding_dim",
-        "embedding_version",
-        "chunking_version",
-        "quality_score",
-    ):
-        value = row.get(key)
-        if value is not None:
-            metadata.setdefault(key, value)
-    return metadata
-
-
-_STAGING_COLUMNS = (
-    "id, source_table, source_row_id, title, content, team_id, player_id, season_year, "
-    "season_id, league_type_code, game_date, published_at, source_url, language, "
-    "content_hash, index_status, is_active, meta"
-)
-
-_STAGING_LIGHTWEIGHT_QUERY = f"SELECT {_STAGING_COLUMNS} FROM rag_chunks ORDER BY id"  # noqa: S608
-
-
-def _staging_query(*, skip_populated: bool, lightweight: bool, last_id: int = 0) -> str:
-    """Build the staging query for the requested payload mode."""
-    cursor_clause = f" AND id > {int(last_id)}" if last_id > 0 else ""
-    if skip_populated:
-        return f"SELECT {_STAGING_COLUMNS} FROM rag_chunks WHERE embedding IS NULL{cursor_clause} ORDER BY id"  # noqa: S608
-    if lightweight:
-        if last_id > 0:
-            return f"SELECT {_STAGING_COLUMNS} FROM rag_chunks WHERE id > {int(last_id)} ORDER BY id"  # noqa: S608
-        return _STAGING_LIGHTWEIGHT_QUERY
-    if last_id > 0:
-        return f"SELECT {_STAGING_COLUMNS} FROM rag_chunks WHERE id > {int(last_id)} ORDER BY id"  # noqa: S608
-    return f"SELECT {_STAGING_COLUMNS} FROM rag_chunks ORDER BY id"  # noqa: S608
-
-
-def _read_staging_cursor() -> int:
-    """Read the staging keyset cursor from env or file."""
-    cursor_env = os.getenv("RAG_STAGING_LAST_ID")
-    if cursor_env:
-        try:
-            return int(cursor_env)
-        except ValueError, TypeError:
-            return 0
-    cursor_file = os.getenv("RAG_STAGING_CURSOR_FILE", "data/rag/staging_cursor.json")
-    try:
-        path = Path(cursor_file)
-        with path.open(encoding="utf-8") as f:
-            cursor_data = json.load(f)
-            return int(cursor_data.get("last_id", 0))
-    except FileNotFoundError, json.JSONDecodeError, ValueError, TypeError, OSError:
-        return 0
-
-
-def _save_staging_cursor(last_id: int) -> None:
-    """Persist the staging keyset cursor to file."""
-    cursor_file = os.getenv("RAG_STAGING_CURSOR_FILE", "data/rag/staging_cursor.json")
-    try:
-        path = Path(cursor_file)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8") as f:
-            json.dump({"last_id": last_id}, f)
-    except OSError, TypeError, ValueError:
-        logger.warning("staging 커서 저장 실패: %s", cursor_file)
-
-
-def _iter_staging_rag_chunks(
-    session: Session,
-    _season: int | None,
-    limit: int | None,
-    *,
-    skip_populated: bool = False,
-    lightweight: bool = False,
-    last_id: int = 0,
-) -> Iterator[dict[str, Any]]:
-    """Yield staging RAG content while deliberately discarding old vectors."""
-    query = _staging_query(skip_populated=skip_populated, lightweight=lightweight, last_id=last_id)
-    try:
-        rows = session.execute(text(query)).mappings()
-    except SQLAlchemyError:
-        session.rollback()
-        raise
-    yielded = 0
-    max_id_seen = last_id
-    for row in rows:
-        row_id = row.get("id")
-        if isinstance(row_id, int) and row_id > max_id_seen:
-            max_id_seen = row_id
-        if row.get("is_active") is False or row.get("is_active") == 0:
-            continue
-        if str(row.get("index_status") or "").upper() in {"DELETED", "TOMBSTONED", "PURGED"}:
-            continue
-        content = str(row.get("content") or "").strip()
-        if not content:
-            continue
-        metadata = _row_metadata(row)
-        source_table = str(_row_value(row, "source_table", "source_type") or "rag_chunks")
-        source_row_id = str(_row_value(row, "source_row_id", "chunk_hash", "id") or "")
-        if not source_row_id:
-            continue
-        document_type = _row_value(row, "document_type") or metadata.get("document_type")
-        source_url = _row_value(row, "source_url", "source_uri") or metadata.get("source_url")
-        yield {
-            "source_table": source_table,
-            "source_row_id": source_row_id,
-            "title": _row_value(row, "title") or "",
-            "content": content,
-            "team_id": _row_value(row, "team_id") or metadata.get("team_id"),
-            "player_id": _row_value(row, "player_id") or metadata.get("player_id"),
-            "season_year": _row_value(row, "season_year") or metadata.get("season_year"),
-            "season_id": _row_value(row, "season_id") or metadata.get("season_id"),
-            "league_type_code": _row_value(row, "league_type_code") or metadata.get("league_type_code"),
-            "document_type": document_type,
-            "game_date": _row_value(row, "game_date") or metadata.get("game_date"),
-            "published_at": _row_value(row, "published_at", "valid_from") or metadata.get("published_at"),
-            "source_url": source_url,
-            "language": _row_value(row, "language") or metadata.get("language") or _DEFAULT_LANGUAGE,
-            "content_hash": row.get("content_hash"),
-            "meta": metadata,
-        }
-        yielded += 1
-        if limit and yielded >= limit:
-            break
-    _STAGING_CURSOR_MAX_ID[0] = max(_STAGING_CURSOR_MAX_ID[0], max_id_seen)
-
-
-def _iter_staging_missing_rag_chunks(
-    session: Session,
-    season: int | None,
-    limit: int | None,
-) -> Iterator[dict[str, Any]]:
-    """Yield only staging rows without a populated vector in the same store."""
-    last_id = _read_staging_cursor()
-    # Re-seed the accumulator from the real cursor on every call. The holder is
-    # module-level so a generator can record its high-water mark, which means a
-    # second call in the same process would otherwise inherit the first one's
-    # value and, after a short run, save that larger number -- skipping the rows
-    # in between without ever having processed them.
-    _STAGING_CURSOR_MAX_ID[0] = last_id
-    return _iter_staging_rag_chunks(session, season, limit, skip_populated=True, last_id=last_id)
-
-
-def _iter_staging_candidate_chunks(
-    session: Session,
-    season: int | None,
-    limit: int | None,
-) -> Iterator[dict[str, Any]]:
-    """Yield staging chunks without loading vector payloads during selection."""
-    last_id = _read_staging_cursor()
-    # See ``_iter_staging_missing_rag_chunks``: the holder is module-level, so it
-    # has to be re-seeded per call or a later short run inherits an earlier run's
-    # high-water mark and skips the rows it never touched.
-    _STAGING_CURSOR_MAX_ID[0] = last_id
-    return _iter_staging_rag_chunks(session, season, limit, lightweight=True, last_id=last_id)
 
 
 # ─── 소스 매핑 ────────────────────────────────────────────────────────────────
