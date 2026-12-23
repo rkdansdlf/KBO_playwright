@@ -155,10 +155,10 @@ validation record is `Docs/references/rag_production_validation_20260828.json`.
 
 ---
 
-## 4. Live Database Acceptance & Oracle 레거시 진단
+## 4. Live Database Acceptance
 
 ### 0) 주간 PostgreSQL live 검증 (read-only, 워크플로 `live_db_verification.yml`)
-Oracle ADB는 2026-09-27부터 `DPY-6005`로 연결이 거부되며 phase-out 대상이다. 주간 live 검증은 운영 PostgreSQL(Tailscale `100.108.105.65`, `bega_prod` — 2026-11-20 호스트 이전, `WINDOWS_DB_HOST_RECOVERY.md` §18.1)을 **읽기 전용 역할**로 확인한다. 스크립트는 세션과 트랜잭션을 모두 읽기 전용으로 열고 커밋하지 않으며 마이그레이션·시드를 실행하지 않는다.
+주간 live 검증은 운영 PostgreSQL(Tailscale `100.108.105.65`, `bega_prod` — 2026-11-20 호스트 이전, `WINDOWS_DB_HOST_RECOVERY.md` §18.1)을 **읽기 전용 역할**로 확인한다. 스크립트는 세션과 트랜잭션을 모두 읽기 전용으로 열고 커밋하지 않으며 마이그레이션·시드를 실행하지 않는다.
 
 **Setup (1회, 운영자)**
 1. Tailscale 관리 콘솔에서 `tag:ci`를 쓰는 OAuth 클라이언트를 만든다(scope: `auth_keys` write). ACL은 `tag:ci`가 `100.108.105.65:5432`에 닿도록 허용한다.
@@ -178,51 +178,15 @@ LIVE_DB_URL='postgresql+psycopg://kbo_ci_ro:…@100.108.105.65:5432/bega_prod' \
 ```
 `--require-readonly-role`에서 실패하면 쓰기 가능한 역할로 접속한 것이다. 위 3번으로 읽기 전용 역할을 만든 뒤 URL을 바꾼다. 종료 코드는 0 통과, 1 실패, 2 설정 오류다.
 
-### 레거시: Oracle 진단 (주간 워크플로에서 제외됨)
-아래 1)~5)는 Oracle 대상 절차의 기록이다. 주간 워크플로는 더 이상 Oracle에 접속하지 않는다.
+### 레거시: Oracle 진단 (폐기)
 
-### 1) OCI 연결 사전 진단
+Oracle ADB 는 폐기됐고 주간 워크플로는 더 이상 Oracle 에 접속하지 않는다. 대상 URL 은 저장소 밖(로컬 `.env`)의 `OCI_DB_URL` 로만 지정한다. 마이그레이션 체인은 `migrations/oracle/` 에 히스토리로 남아 있고, 필요하면 러너로 상태만 확인할 수 있다.
+
 ```bash
-venv/bin/python3 scripts/diagnose_oci_connection.py --json
+venv/bin/python -m src.cli.apply_oracle_migrations --url "$OCI_DB_URL" --check
 ```
 
-### 2) Oracle 검증 schema migration
-검증 대상은 `OCI_DB_URL`로만 지정합니다. `DATABASE_URL`은 production primary URL이므로
-검증 명령에 사용하지 않습니다.
-```bash
-venv/bin/python -m src.cli.apply_oracle_migrations \
-  --url "$OCI_DB_URL" --include-safety-gated
-venv/bin/python -m src.cli.apply_oracle_migrations \
-  --url "$OCI_DB_URL" --include-safety-gated
-venv/bin/python -m src.cli.apply_oracle_migrations \
-  --url "$OCI_DB_URL" --include-safety-gated --check
-```
-
-### 3) Oracle schema audit
-```bash
-venv/bin/python scripts/verification/audit_oracle_schema.py \
-  --url "$OCI_DB_URL" --json
-```
-
-### 4) Fresh disposable schema reset
-현재 승인된 대상은 `ADMIN` 검증 schema입니다. 초기화는 destructive하므로 dry-run 확인 후
-정확한 confirmation을 요구합니다. Oracle Database Tools 내부 객체는 보존됩니다.
-```bash
-venv/bin/python scripts/verification/reset_oracle_verification_schema.py \
-  --dry-run --json
-venv/bin/python scripts/verification/reset_oracle_verification_schema.py \
-  --confirm ADMIN --json
-```
-
-초기화 후에는 위 migration 명령을 다시 실행합니다.
-
-### 5) OCI repository and live E2E smoke
-```bash
-KBO_RUN_OCI_INTEGRATION=1 \
-  venv/bin/python -m pytest tests/test_oracle_smoke.py \
-  -m oci -q -o addopts=''
-venv/bin/python scripts/verification/verify_oci_live_sync.py --json
-```
+이전 절차(연결 진단·검증 schema reset·Oracle live E2E smoke)는 ADB 폐기와 함께 제거됐다. 마이그레이션 파일 자체의 계약은 `Docs/references/ORACLE_DIALECT_CONTRACT.md` 에 있다.
 
 ---
 
