@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import text
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from sqlalchemy.orm import Session
 
@@ -140,7 +140,7 @@ def _lookup_rows(session: Session, table: str, row_ids: Sequence[str]) -> Sequen
     return session.execute(statement, params).scalars().all()
 
 
-def _sources_present(session: Session, tables: Sequence[str]) -> set[str]:
+def _sources_present(session: Session, tables: Iterable[str]) -> set[str]:
     """Return which source tables have rows at all."""
     unique = sorted({table for table in tables if table})
     if not unique:

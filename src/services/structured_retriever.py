@@ -264,6 +264,7 @@ class StructuredRetriever:
         season = plan.entities.extracted.season_year
         codes = self._team_codes(plan)
         status_filter = Game.game_status.in_(("COMPLETED", "DRAW"))
+        order_by: tuple[Any, ...]
         if game_date:
             try:
                 target_date = date.fromisoformat(str(game_date)[:10])

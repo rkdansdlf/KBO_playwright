@@ -324,7 +324,7 @@ def iter_source_chunks(
     """Stream source rows in ``id`` order as batches, so memory stays bounded."""
     result = session.execute(_SOURCE_SQL, {"after_id": after_id}, execution_options={"stream_results": True}).mappings()
     for partition in result.partitions(batch_size):
-        yield [chunk_from_row(row) for row in partition]
+        yield [chunk_from_row(dict(row)) for row in partition]
 
 
 def apply_batch(session: Session, chunks: Sequence[SourceChunk]) -> tuple[int, int]:

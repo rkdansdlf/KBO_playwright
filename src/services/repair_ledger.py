@@ -131,6 +131,13 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _as_int(value: object) -> int:
+    """Return a stored JSON value as an int, or 0 when it is not numeric."""
+    if isinstance(value, (int, str)):
+        return int(value)
+    return 0
+
+
 class _Missing:
     """Sentinel: the probed row/key does not exist (distinct from SQL NULL)."""
 
@@ -179,16 +186,19 @@ class RepairManifest:
     @classmethod
     def from_dict(cls, payload: dict[str, object]) -> RepairManifest:
         """Rebuild a manifest stored in a ledger record."""
+        raw_changes = payload.get("changes")
         changes = tuple(
-            RepairChange(str(item["key"]), item.get("before"), item.get("after"))  # type: ignore[union-attr]
-            for item in payload.get("changes") or []  # type: ignore[union-attr]
+            RepairChange(str(item["key"]), item.get("before"), item.get("after"))
+            for item in (raw_changes if isinstance(raw_changes, list) else [])
+            if isinstance(item, dict)
         )
+        raw_followups = payload.get("followups")
         return cls(
             repair_id=str(payload["repair_id"]),
             target=str(payload["target"]),
             scope=str(payload["scope"]),
             changes=changes,
-            followups=tuple(str(name) for name in payload.get("followups") or []),  # type: ignore[union-attr]
+            followups=tuple(str(name) for name in (raw_followups if isinstance(raw_followups, list) else [])),
         )
 
 
@@ -249,21 +259,27 @@ class RepairRecord:
         if payload.get("checksum") != payload_checksum(payload):
             msg = "repair ledger checksum does not match its contents"
             raise DurableJsonError(msg)
+        backup = payload.get("backup")
+        applied_rows = payload.get("applied_rows")
+        manifest = payload.get("manifest")
+        followups = payload.get("followups")
+        history = payload.get("history")
+        audit = payload.get("audit")
         return cls(
             repair_id=str(payload["repair_id"]),
             manifest_sha256=str(payload["manifest_sha256"]),
             state=RepairState(str(payload["state"])),
             target=str(payload["target"]),
             scope=str(payload["scope"]),
-            generation=int(payload["generation"]),  # type: ignore[arg-type]
+            generation=_as_int(payload.get("generation")),
             created_at=str(payload["created_at"]),
             updated_at=str(payload["updated_at"]),
-            backup=payload.get("backup"),  # type: ignore[arg-type]
-            applied_rows=payload.get("applied_rows"),  # type: ignore[arg-type]
-            manifest=payload.get("manifest"),  # type: ignore[arg-type]
-            followups=dict(payload.get("followups") or {}),  # type: ignore[arg-type]
-            history=list(payload.get("history") or []),  # type: ignore[arg-type]
-            audit=list(payload.get("audit") or []),  # type: ignore[arg-type]
+            backup=backup if isinstance(backup, dict) else None,
+            applied_rows=applied_rows if isinstance(applied_rows, int) else None,
+            manifest=manifest if isinstance(manifest, dict) else None,
+            followups=followups if isinstance(followups, dict) else {},
+            history=history if isinstance(history, list) else [],
+            audit=audit if isinstance(audit, list) else [],
             schema_version=SCHEMA_VERSION,
             checksum=str(payload.get("checksum") or ""),
         )
@@ -401,15 +417,19 @@ class RepairLedger:
             raise RepairLedgerError(msg)
         previous = record.state
         record.state = target
-        record.history = [
-            *record.history,
-            {"state": str(target), "from": str(previous), "at": utc_now(), "detail": detail},
-        ][-MAX_HISTORY_ENTRIES:]
+        transition_entry: dict[str, object] = {
+            "state": str(target),
+            "from": str(previous),
+            "at": utc_now(),
+            "detail": detail,
+        }
+        record.history = [*record.history, transition_entry][-MAX_HISTORY_ENTRIES:]
         self._save(record, expected_generation=record.generation)
 
     def _audit(self, record: RepairRecord, event: str, detail: str) -> None:
         """Append a non-state-changing audit entry."""
-        record.audit = [*record.audit, {"event": event, "at": utc_now(), "detail": detail}][-MAX_HISTORY_ENTRIES:]
+        audit_entry: dict[str, object] = {"event": event, "at": utc_now(), "detail": detail}
+        record.audit = [*record.audit, audit_entry][-MAX_HISTORY_ENTRIES:]
         self._save(record, expected_generation=record.generation)
 
     def _run_apply(

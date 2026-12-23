@@ -35,7 +35,7 @@ from src.notifications.alert_dto import AlertEvent, AlertSeverity, AlertSource
 from src.notifications.bridge import apply_incidents
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from src.services.crawl_dead_letter_stats import DlqStats
 
@@ -191,7 +191,7 @@ def apply_dlq_incidents(
     *,
     stale_retry_threshold: int,
     backlog_age_threshold: int = BACKLOG_AGE_WARNING_SECONDS,
-    session_factory: object | None = None,
+    session_factory: Callable[[], object] | None = None,
 ) -> list[AlertEvent]:
     """Publish the queue's state as incidents, recovering what has cleared.
 

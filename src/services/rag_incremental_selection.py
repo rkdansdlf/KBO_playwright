@@ -222,7 +222,7 @@ def _fingerprint_candidate(
 
 def _canonical_miss_decision(
     source_key: str,
-    chunk: dict[str, Any],
+    chunk: Mapping[str, Any],
     vector: RagIndexState | None,
     options: IncrementalDecisionOptions,
 ) -> RagCandidateDecision:

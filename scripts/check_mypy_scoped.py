@@ -1103,6 +1103,13 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/validators/source_manifest_census.py",
     "src/validators/standings_integrity.py",
     "src/validators/stat_validator.py",
+    "src/services/dlq_incidents.py",
+    "src/services/rag_golden_coverage.py",
+    "src/services/rag_incremental_selection.py",
+    "src/services/rag_vector_migration.py",
+    "src/services/repair_ledger.py",
+    "src/services/state_ledger.py",
+    "src/services/structured_retriever.py",
 )
 
 

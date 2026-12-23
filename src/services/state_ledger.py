@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import inspect, text
+from sqlalchemy.engine import Connection
 
 from src.db.sql_identifier import UnsafeIdentifierError, quote_identifier
 from src.utils.durable_json import (
@@ -461,7 +462,7 @@ def collect_identity(session: Session, *, environment: str, backup_lineage: str 
     bind = session.get_bind()
     dialect = bind.dialect.name
     identity: dict[str, Any] = {
-        "database": getattr(bind.url, "database", None),
+        "database": getattr(bind.engine.url if isinstance(bind, Connection) else bind.url, "database", None),
         "dialect": dialect,
         "environment": environment,
         "backup_lineage": backup_lineage,
@@ -656,13 +657,12 @@ def _compare_fingerprint(name: str, trusted: object, observed: object, direction
         return Delta(key, "fingerprint", trusted, observed, DELTA_MATCH)
     if trusted is None:
         return Delta(key, "fingerprint", trusted, observed, DELTA_MATCH, "first value appeared")
-    numeric = (
+    if direction == FINGERPRINT_DEFECT_BASELINE and (
         isinstance(trusted, int | float)
         and isinstance(observed, int | float)
         and not isinstance(trusted, bool)
         and not isinstance(observed, bool)
-    )
-    if direction == FINGERPRINT_DEFECT_BASELINE and numeric:
+    ):
         if observed < trusted:
             return Delta(key, "fingerprint", trusted, observed, DELTA_MATCH, "defect backlog decreased: progress")
         return Delta(key, "fingerprint", trusted, observed, DELTA_REGRESSION, "defect backlog increased")
@@ -878,7 +878,7 @@ def observe(  # noqa: PLR0913 - keyword-only options keep the CLI mapping direct
 
     trusted = ObservedState.from_dict(existing.trusted_state)
     verdict = compare_states(trusted, observed, explanations=existing.explanations)
-    may_promote = verdict.verdict == VERDICT_MATCH or (
+    may_promote = verdict.verdict == VERDICT_MATCH or bool(
         approve
         and reason
         and verdict.verdict
