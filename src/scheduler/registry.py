@@ -86,6 +86,7 @@ from src.scheduler.jobs.sentinel import (
     rag_audit_sentinel_job,
     rag_coverage_sentinel_job,
     selector_drift_sentinel_job,
+    state_check_weekly_job,
 )
 from src.scheduler.jobs.stadium import (
     crawl_congestion_job,
@@ -525,6 +526,12 @@ def _start_scheduler(args: argparse.Namespace) -> None:
             trigger_cls(day_of_week="sun", hour=3, minute=15),
             "relay_state_cleanup_weekly",
             7200,
+        ),
+        (
+            state_check_weekly_job,
+            trigger_cls(day_of_week="sun", hour=3, minute=55),
+            "state_check_weekly",
+            3600,
         ),
     ]
     for fn, trigger, job_id, grace in tier2_jobs:

@@ -174,6 +174,57 @@ def rag_coverage_sentinel_job() -> None:
     )
 
 
+STATE_RESTORE_INCIDENT_KEY = "state:restore_detection"
+
+
+@_with_db_fail_fast_guard
+def state_check_weekly_job() -> None:
+    """Weekly restore-detection check against the external state ledger.
+
+    Compares the live database with the last trusted state kept *outside* it.
+    A regression means the database may have been restored to an older
+    snapshot -- the 2026-12-13 incident, where nothing failed and the data was
+    simply older. This job never repairs: it alerts and stops.
+
+    ``UNKNOWN`` without a ledger is logged rather than alerted, because a fresh
+    host has no baseline until an operator runs ``kbo state observe`` once; a
+    weekly warning for that would be noise. Once a ledger exists, an ``UNKNOWN``
+    verdict (unreadable signals) is worth a warning.
+    """
+    from src.db.engine import get_db_session
+    from src.services.state_ledger import (
+        VERDICT_IDENTITY_MISMATCH,
+        VERDICT_MATCH,
+        VERDICT_ROLLBACK,
+        check,
+    )
+
+    try:
+        with get_db_session() as session:
+            result = check(session)
+    except SCHEDULER_JOB_EXCEPTIONS:
+        logger.exception("[Sentinel] state check crashed")
+        alert_warning(STATE_RESTORE_INCIDENT_KEY, "state check crashed; see scheduler logs")
+        return
+
+    verdict = result.verdict.verdict
+    if verdict == VERDICT_MATCH:
+        logger.info("[Sentinel] state check MATCH (ledger %s)", result.path)
+        alert_success(STATE_RESTORE_INCIDENT_KEY, "state check MATCH")
+        return
+    if verdict in (VERDICT_ROLLBACK, VERDICT_IDENTITY_MISMATCH):
+        keys = ", ".join(delta.key for delta in result.verdict.unexplained[:5]) or "see scheduler logs"
+        alert_warning(STATE_RESTORE_INCIDENT_KEY, f"{verdict}: {keys}")
+        return
+    if result.trusted_generation is None:
+        logger.info(
+            "[Sentinel] state check has no ledger at %s; run `kbo state observe` on this host once",
+            result.path,
+        )
+        return
+    alert_warning(STATE_RESTORE_INCIDENT_KEY, f"state check UNKNOWN: {', '.join(result.verdict.warnings[:2])}")
+
+
 def _audit_failure_message(exit_code: int) -> str:
     """Describe an audit failure without blaming the index for a dead store.
 
