@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
     from sqlalchemy.orm import Session
+    from sqlalchemy.sql.elements import ColumnElement
+    from sqlalchemy.sql.expression import Exists
 
 
 #: Days an ``exhausted`` letter keeps a game out of collection (``0`` = forever).
@@ -60,7 +62,7 @@ def settled_recheck_cutoff(now: datetime | None = None) -> datetime | None:
     return reference - timedelta(days=days)
 
 
-def _settled_conditions() -> list[object]:
+def _settled_conditions() -> list[ColumnElement[bool]]:
     """Return the predicates for a settled letter that still excludes a game.
 
     ``exhausted`` is re-checked after the interval; ``ignored`` is not. The
@@ -83,7 +85,7 @@ def _settled_conditions() -> list[object]:
     ]
 
 
-def settled_dead_letter_exists() -> object:
+def settled_dead_letter_exists() -> Exists:
     """Return correlated ``EXISTS`` matching a settled ``game_detail`` dead letter."""
     return exists().where(
         CrawlDeadLetter.target_type == GAME_DETAIL_TARGET_TYPE,

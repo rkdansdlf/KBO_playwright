@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
-from sqlalchemy import delete
+from sqlalchemy import delete, insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.models.rag_query_event import (
@@ -394,7 +394,7 @@ class RagQueryEventRecorder:
         database does not have is the failure that path exists to survive.
         """
         with self._session_factory() as session:
-            session.execute(RagQueryEvent.__table__.insert().values(**dict(values)))
+            session.execute(insert(RagQueryEvent).values(**dict(values)))
             session.commit()
 
     def record(
@@ -458,6 +458,21 @@ class RagQueryEventRecorder:
 _default_recorder = RagQueryEventRecorder()
 
 
+def _structured_candidates(value: object) -> int:
+    """Return the structured candidate count, refusing a value that is not a number.
+
+    A malformed count is a classification error that the caller already handles
+    (attempt and failure are counted, the answer is preserved), so it is raised
+    rather than silently defaulted to zero.
+    """
+    if value is None:
+        return 0
+    if isinstance(value, (int, str)):
+        return int(value)
+    msg = f"structured_candidates must be int or str, got {type(value).__name__}"
+    raise TypeError(msg)
+
+
 def record_query_request(
     query: str,
     *,
@@ -484,7 +499,7 @@ def record_query_request(
             route=route,
             intent=intent if isinstance(intent, str) else None,
             results=results,
-            structured_candidates=int(retrieval.get("structured_candidates", 0) or 0),
+            structured_candidates=_structured_candidates(retrieval.get("structured_candidates")),
             fallback_used=bool(retrieval.get("fallback_used", False)),
         )
         return (recorder or _default_recorder).record(
@@ -501,4 +516,5 @@ def record_query_request(
 
 def prune_rag_query_events(session: Session, *, before: datetime) -> int:
     """Delete query events older than ``before``; caller owns the commit."""
-    return int(session.execute(delete(RagQueryEvent).where(RagQueryEvent.created_at < before)).rowcount or 0)
+    result = session.execute(delete(RagQueryEvent).where(RagQueryEvent.created_at < before))
+    return int(getattr(result, "rowcount", 0) or 0)

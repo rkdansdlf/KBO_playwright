@@ -861,6 +861,7 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/crawlers/player_search_crawler.py",
     "src/crawlers/press_release_crawler.py",
     "src/crawlers/preview_crawler.py",
+    "src/crawlers/relay_models.py",
     "src/crawlers/relay_outcome.py",
     "src/crawlers/resilience.py",
     "src/crawlers/result.py",
@@ -1116,6 +1117,8 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/services/rag_vector_rekey.py",
     "src/services/rag_vector_reactivation.py",
     "src/services/stat_recalculator.py",
+    "src/services/game_collection/targets.py",
+    "src/services/rag_query_log.py",
 )
 
 
