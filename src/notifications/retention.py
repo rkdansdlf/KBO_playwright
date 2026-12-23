@@ -30,7 +30,7 @@ def prune_delivery_history(session: Session, *, before: datetime) -> int:
     result = session.execute(
         delete(NotificationDelivery).where(NotificationDelivery.dispatched_at < before),
     )
-    return int(result.rowcount or 0)
+    return int(getattr(result, "rowcount", 0) or 0)
 
 
 def prune_incident_history(session: Session, *, before: datetime) -> int:

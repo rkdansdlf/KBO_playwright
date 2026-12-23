@@ -213,7 +213,7 @@ def _filtered_ids(session: Session, conditions: list[object]) -> list[int] | Non
         or None when the filter is not selective enough for an IN list.
 
     """
-    total = session.execute(select(func.count()).select_from(RagChunkVector).where(*conditions)).scalar()
+    total = int(session.execute(select(func.count()).select_from(RagChunkVector).where(*conditions)).scalar() or 0)
     if total == 0:
         return []
     if total > _MAX_EXACT_ID_FILTER:

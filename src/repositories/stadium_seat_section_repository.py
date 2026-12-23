@@ -68,7 +68,8 @@ class StadiumSeatSectionRepository:
 
         # A concurrent insert or a unique-key hit resolves inside the statement, so this
         # repository never rolls back a transaction the caller owns.
-        insert_fn = _UPSERT_INSERT_BY_DIALECT.get(self.session.bind.dialect.name)
+        # get_bind() is an Engine or a Connection; both carry a dialect.
+        insert_fn = _UPSERT_INSERT_BY_DIALECT.get(self.session.get_bind().dialect.name)
         if insert_fn is not None:
             return self._upsert(insert_fn, data)
 

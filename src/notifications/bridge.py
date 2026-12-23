@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from datetime import datetime
 
+    from sqlalchemy.orm import Session
+
     from src.notifications.alert_dto import AlertEvent
 
 logger = logging.getLogger("src.notifications.bridge")
@@ -52,7 +54,7 @@ def apply_incidents(  # noqa: PLR0913 - keyword-only options; callers rely on na
     *,
     resolve_keys: Iterable[str] = (),
     reconcile_prefix: str | None = None,
-    session_factory: Callable[[], object] | None = None,
+    session_factory: Callable[[], Session] | None = None,
     dry_run: bool | None = None,
     now: datetime | None = None,
 ) -> None:

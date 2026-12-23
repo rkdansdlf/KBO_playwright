@@ -28,6 +28,8 @@ from src.notifications.recorder import DeliveryRecorder
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from sqlalchemy.orm import Session
+
 
 def send_notification(  # noqa: PLR0913 - keyword-only options for a public helper
     title: str,
@@ -38,7 +40,7 @@ def send_notification(  # noqa: PLR0913 - keyword-only options for a public help
     recipient_id: str | None = None,
     metadata: dict[str, Any] | None = None,
     dry_run: bool = False,
-    session_factory: Callable[[], object] | None = None,
+    session_factory: Callable[[], Session] | None = None,
 ) -> NotificationBatchReport:
     """Deliver a stateless notification and record its delivery history.
 

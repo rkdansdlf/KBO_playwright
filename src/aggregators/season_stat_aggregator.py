@@ -449,7 +449,7 @@ class SeasonStatAggregator:
         players = session.query(PlayerBasic.player_id, PlayerBasic.name).all()
         pid_to_name = {p.player_id: p.name for p in players}
 
-        error_map: dict[tuple[int, str], int] = {}
+        error_map: dict[tuple[int | None, str | None], int] = {}
         if error_events:
             # Collect unique game_ids that have error events — avoids N+1 query
             error_game_ids = list({gid for gid, _ in error_events})
@@ -473,7 +473,7 @@ class SeasonStatAggregator:
                     if not pid or not pos:
                         continue
                     name = pid_to_name.get(pid, "")
-                    if (name and name in desc) or (pos and pos in desc):
+                    if desc and ((name and name in desc) or (pos and pos in desc)):
                         key = (pid, pos)
                         error_map[key] = error_map.get(key, 0) + 1
                         break

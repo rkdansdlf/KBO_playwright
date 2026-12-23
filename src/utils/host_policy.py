@@ -38,6 +38,8 @@ from urllib.parse import urlparse
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
+    import httpx
+
 from src.constants import KST
 
 logger = logging.getLogger(__name__)
@@ -115,7 +117,7 @@ class HostPolicy:
         }
 
 
-def _new_client() -> object:
+def _new_client() -> httpx.AsyncClient:
     """Return a client that follows redirects and identifies itself.
 
     Redirects are the whole reason this function exists rather than a bare

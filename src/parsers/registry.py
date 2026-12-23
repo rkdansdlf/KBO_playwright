@@ -243,11 +243,11 @@ _REGISTER_MIN_CELLS = 4
 def _register_team_id(soup: BeautifulSoup) -> str:
     """Return the roster page's selected team (hidden field, else active tab)."""
     team_el = soup.select_one("input[id$='hfSearchTeam']")
-    team_id = (team_el.get("value") or "").strip() if team_el is not None else ""
+    team_id = str(team_el.get("value") or "").strip() if team_el is not None else ""
     if team_id:
         return team_id
     active = soup.select_one("li[data-id].on")
-    return (active.get("data-id") or "").strip() if active is not None else ""
+    return str(active.get("data-id") or "").strip() if active is not None else ""
 
 
 def _register_target_date(soup: BeautifulSoup, metadata: dict[str, Any] | None) -> date | None:
@@ -257,7 +257,7 @@ def _register_target_date(soup: BeautifulSoup, metadata: dict[str, Any] | None) 
     from src.constants import KST
 
     date_el = soup.select_one("input[id$='hfSearchDate']")
-    date_raw = (date_el.get("value") or "").strip() if date_el is not None else ""
+    date_raw = str(date_el.get("value") or "").strip() if date_el is not None else ""
     if date_raw:
         try:
             return datetime.strptime(date_raw, "%Y%m%d").replace(tzinfo=KST).date()

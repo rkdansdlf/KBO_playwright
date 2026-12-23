@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from prometheus_client import Counter, Gauge, Histogram
 
@@ -194,7 +194,7 @@ UNKNOWN_FAILURE_STAGE = "unknown"
 _INITIALIZED_CRAWLERS: set[str] = set()
 
 
-def is_safe_crawler_label(value: object) -> bool:
+def is_safe_crawler_label(value: object) -> TypeGuard[str]:
     """Return whether a value may be used as a bounded metric label."""
     return isinstance(value, str) and bool(SAFE_LABEL_PATTERN.match(value))
 

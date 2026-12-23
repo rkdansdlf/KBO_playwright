@@ -10,6 +10,8 @@ from prometheus_client import Counter, Gauge, Histogram, start_http_server
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from sqlalchemy.engine import Engine
+
 logger = logging.getLogger(__name__)
 
 # Scheduler job metrics
@@ -452,7 +454,7 @@ def refresh_dlq_state_metrics(
 _db_availability_registered = False
 
 
-def register_database_availability_collector(engine: object | None = None) -> None:
+def register_database_availability_collector(engine: Engine | None = None) -> None:
     """Register the on-scrape DB availability/latency collector exactly once."""
     global _db_availability_registered  # noqa: PLW0603
     if _db_availability_registered:

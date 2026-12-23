@@ -175,7 +175,8 @@ def _verify_pitching_cross_checks(
         if not (away_extra > 0 and home_runs + away_extra == int(away_score)) and home_runs != int(away_score):
             discrepancies.append(f"홈 투수 실점합({home_runs}) != 원정팀 점수({away_score})")
 
-    pitching_totals = team_totals.get("pitching") if isinstance(team_totals.get("pitching"), dict) else team_totals
+    pitching_candidate = team_totals.get("pitching") if isinstance(team_totals, dict) else team_totals
+    pitching_totals = pitching_candidate if isinstance(pitching_candidate, dict) else {}
     verified_with_team_totals = _verify_pitching_team_totals(
         pitching_totals, away_pitchers, home_pitchers, discrepancies
     )

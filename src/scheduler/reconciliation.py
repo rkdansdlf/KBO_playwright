@@ -596,11 +596,13 @@ class AttemptLedger:
         if not isinstance(entry, dict):
             entry = {"attempts": 0}
             self.data[key] = entry
-        entry["attempts"] = int(entry.get("attempts", 0)) + 1
+        stored_attempts = entry.get("attempts", 0)
+        next_attempts = (stored_attempts if isinstance(stored_attempts, int) else 0) + 1
+        entry["attempts"] = next_attempts
         entry["last_result"] = result
         entry["last_attempt_at"] = now.isoformat()
         self.save()
-        return int(entry["attempts"])
+        return next_attempts
 
     def set_result(self, key: str, *, result: str) -> None:
         """Update the last outcome for ``key`` without spending another attempt.

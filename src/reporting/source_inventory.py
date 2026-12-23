@@ -605,7 +605,7 @@ class _RunSummaryAccumulator:
             if not (records_read or 0) and not (records_written or 0):
                 self.zero_yield += 1
 
-        refused = is_refusal(error_code=error_code, checkpoint=checkpoint)
+        refused = is_refusal(error_code=error_code if isinstance(error_code, str) else None, checkpoint=checkpoint)
         if refused:
             self.policy_blocked += 1
             parsed_checkpoint = parse_checkpoint(checkpoint)
@@ -1548,7 +1548,7 @@ def _collect_findings(
         f"wrote a record"
         + (
             f"; its table is {row.stalest.render_age()} old"
-            if row in stale_tables
+            if row in stale_tables and row.stalest is not None
             else "; it writes no table of its own"
         )
         for row in bare

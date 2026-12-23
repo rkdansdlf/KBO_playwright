@@ -36,6 +36,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from datetime import datetime
 
+    from sqlalchemy.orm import Session
+
     from src.notifications.dto import NotificationBatchReport
 
 logger = logging.getLogger("src.notifications.recorder")
@@ -57,7 +59,7 @@ AUDIT_EXCEPTIONS = (
 _MS = 1000.0
 
 
-def default_session_factory() -> object:
+def default_session_factory() -> Session:
     """Return a new application session without importing the DB engine eagerly."""
     from src.db.engine import SessionLocal
 
@@ -67,7 +69,7 @@ def default_session_factory() -> object:
 class DeliveryRecorder:
     """Persist delivery audit rows in an independent transaction."""
 
-    def __init__(self, session_factory: Callable[[], object]) -> None:
+    def __init__(self, session_factory: Callable[[], Session]) -> None:
         """Initialize the recorder with a session factory (never a live session)."""
         self._session_factory = session_factory
 

@@ -31,7 +31,7 @@ mutation.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
@@ -237,6 +237,7 @@ class IncidentManager:
             "metadata_json": event.metadata or None,
         }
         dialect = self.session.get_bind().dialect.name
+        statement: Any
 
         if dialect == "postgresql":
             from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -433,7 +434,7 @@ class IncidentManager:
             .execution_options(synchronize_session=False),
         )
         self.session.flush()
-        if not result.rowcount:
+        if not getattr(result, "rowcount", 0):
             return None
 
         updated = self._reload(incident_key)
@@ -487,7 +488,7 @@ class IncidentManager:
             .execution_options(synchronize_session=False),
         )
         self.session.flush()
-        if not result.rowcount:
+        if not getattr(result, "rowcount", 0):
             return None
 
         updated = self._reload(incident_key)
@@ -524,7 +525,7 @@ class IncidentManager:
         )
         result = self.session.execute(stmt)
         self.session.flush()
-        return int(result.rowcount or 0)
+        return int(getattr(result, "rowcount", 0) or 0)
 
     def count_active(self, *, source: AlertSource | None = None) -> int:
         """Return the number of open or acknowledged incidents."""
