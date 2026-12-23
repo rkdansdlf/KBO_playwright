@@ -166,8 +166,8 @@ def replay_crawl_run(
             success=False,
         )
 
-    status = _read_status(factory, replay_run_id)
-    if status is None:
+    replay_status = _read_status(factory, replay_run_id)
+    if replay_status is None:
         return CrawlReplayResult(
             original_run_id=original_run_id,
             replay_run_id=replay_run_id,
@@ -177,6 +177,6 @@ def replay_crawl_run(
     return CrawlReplayResult(
         original_run_id=original_run_id,
         replay_run_id=replay_run_id,
-        status=status,
-        success=status == RUN_STATUS_SUCCESS,
+        status=replay_status,
+        success=replay_status == RUN_STATUS_SUCCESS,
     )

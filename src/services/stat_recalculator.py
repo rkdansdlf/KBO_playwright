@@ -64,7 +64,7 @@ class StatRecalculator:
                 changed = True
 
             if prev_achieved != achieved:
-                m.is_achieved = achieved
+                m.is_achieved = bool(achieved)
                 changed = True
                 if prev_achieved == 0 and achieved == 1 and m.achieved_date is None:
                     m.achieved_date = today

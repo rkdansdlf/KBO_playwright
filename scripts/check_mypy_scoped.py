@@ -1110,6 +1110,12 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/services/repair_ledger.py",
     "src/services/state_ledger.py",
     "src/services/structured_retriever.py",
+    "src/services/context_aggregator.py",
+    "src/services/crawl_run_replay.py",
+    "src/services/player_id_resolver.py",
+    "src/services/rag_vector_rekey.py",
+    "src/services/rag_vector_reactivation.py",
+    "src/services/stat_recalculator.py",
 )
 
 

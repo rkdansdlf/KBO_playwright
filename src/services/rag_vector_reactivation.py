@@ -155,7 +155,7 @@ def apply_vector_tombstone_columns(session: Session, keys: Sequence[tuple[str, s
     ).bindparams(bindparam("keys", expanding=True))
 
     res = session.execute(stmt, {"keys": key_list})
-    return int(res.rowcount or 0)
+    return int(getattr(res, "rowcount", 0) or 0)
 
 
 def reactivate_cleanup_tombstoned_keys(session: Session, keys: Sequence[tuple[str, str]]) -> int:
@@ -207,4 +207,4 @@ def reactivate_cleanup_tombstoned_keys(session: Session, keys: Sequence[tuple[st
     ).bindparams(bindparam("keys", expanding=True))
 
     res = session.execute(stmt, {"keys": key_list})
-    return int(res.rowcount or 0)
+    return int(getattr(res, "rowcount", 0) or 0)

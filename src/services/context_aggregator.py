@@ -431,7 +431,7 @@ class ContextAggregator:
                 Game.game_status.in_(tuple(COMPLETED_LIKE_GAME_STATUSES)),
                 Game.game_date < target_date,
             )
-            .order_by(desc(Game.game_date))
+            .order_by(Game.game_date.desc())
             .limit(10)
             .all()
         )
@@ -600,7 +600,7 @@ class ContextAggregator:
                 Game.game_status.in_(tuple(COMPLETED_LIKE_GAME_STATUSES)),
                 Game.game_date < target_date,
             )
-            .order_by(desc(Game.game_date))
+            .order_by(Game.game_date.desc())
             .limit(limit_games)
             .all()
         ]
@@ -880,7 +880,7 @@ class ContextAggregator:
                 PlayerMovement.movement_date >= start_date,
                 PlayerMovement.movement_date <= target_date,
             )
-            .order_by(desc(PlayerMovement.movement_date))
+            .order_by(PlayerMovement.movement_date.desc())
             .all()
         )
 
@@ -1010,7 +1010,7 @@ class ContextAggregator:
         if target_date:
             query = query.filter(Game.game_date <= target_date)
 
-        rows = query.order_by(desc(Game.game_date)).all()
+        rows = query.order_by(Game.game_date.desc()).all()
 
         games_dict = {}
         for r in rows:

@@ -205,6 +205,8 @@ class PlayerIdResolver:
 
         surrogates = {}
         for pid, kbo_id in rows:
+            if kbo_id is None:
+                continue
             try:
                 kbo_pid = int(kbo_id)
                 surrogates[pid] = kbo_pid
@@ -295,7 +297,7 @@ class PlayerIdResolver:
 
         season_index: dict[str, dict[str, object]] = {}
 
-        def add_index_entry(name: str, team: str, pid: int, *, is_pitcher: bool | None) -> None:
+        def add_index_entry(name: str, team: str | None, pid: int, *, is_pitcher: bool | None) -> None:
             """Add index entry.
 
             Args:
@@ -312,7 +314,7 @@ class PlayerIdResolver:
                 pid: Pid.
 
             """
-            cache_key = self._cache_key(name, team, season, None, is_pitcher=is_pitcher)
+            cache_key = self._cache_key(name, team or "", season, None, is_pitcher=is_pitcher)
 
             entry = season_index.setdefault(cache_key, {"name": name, "ids": set()})
             entry_ids = entry["ids"]

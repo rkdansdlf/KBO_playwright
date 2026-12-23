@@ -29,7 +29,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from sqlalchemy.orm import Session
+    from sqlalchemy.sql.expression import Executable
 
 logger = logging.getLogger(__name__)
 
@@ -221,8 +222,8 @@ def _classify_tombstone(
 
 def _execute_chunks(  # noqa: PLR0913 - the statement, its params, and the counter they feed are one unit
     session: Session,
-    statement: object,
-    params: list[dict[str, object]],
+    statement: Executable,
+    params: list[dict[str, Any]],
     report: VectorRekeyReport,
     *,
     attribute: str,
@@ -232,7 +233,7 @@ def _execute_chunks(  # noqa: PLR0913 - the statement, its params, and the count
     for start in range(0, len(params), chunk_size):
         chunk = params[start : start + chunk_size]
         try:
-            affected = session.execute(statement, chunk).rowcount or 0
+            affected = getattr(session.execute(statement, chunk), "rowcount", 0) or 0
             session.commit()
         except SQLAlchemyError:
             session.rollback()
@@ -263,8 +264,8 @@ def apply_entries(
     stamp = now or datetime.now(KST)
     report = VectorRekeyReport()
     state = _load_store_state(session)
-    rekey_params: list[dict[str, object]] = []
-    tombstone_params: list[dict[str, object]] = []
+    rekey_params: list[dict[str, Any]] = []
+    tombstone_params: list[dict[str, Any]] = []
     for entry in entries:
         action = _classify(entry, state, report)
         if not action:
