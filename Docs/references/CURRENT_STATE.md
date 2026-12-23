@@ -94,4 +94,7 @@ OPEN 인시던트 26→27. append-only 마커는 전부 증가 또는 동일이�
 
 - 비통합 전체: `./venv/bin/python -m pytest tests/ -q -m "not integration and not slow and not oci" -n 2`
 - 2026-12-18 HEAD: **16,668 passed, 14 skipped, exit 0** (16,578 기준선 대비 +90, 회귀 0).
-- 2026-12-21 병합 HEAD(`7d3cf481`)에서 전체 스위트는 아직 재실행하지 않았다.
+- 2026-12-24 재실행(공유 트리, 다른 세션 WIP 포함): **16,695 passed, 14 skipped, exit 0**
+  (12-18의 16,668 대비 +27, 회귀 0).
+- 2026-12-24 `ruff check`: 제 소유 파일 0 errors. 전체 트리의 잔여 오류는 다른 세션의
+  진행 중 파일(`quality_gate.py`, `quality_gate_futures.py`)에서 발생한다.
