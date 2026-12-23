@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 import argparse
 import csv
+import hashlib
 import os
 import shutil
 import sys
@@ -84,6 +85,33 @@ def _sqlite_path_from_url(db_url: str) -> Path | None:
     if not db_url.startswith("sqlite:///"):
         return None
     return Path(db_url.removeprefix("sqlite:///"))
+
+
+def _backup_postgres_null_rows(session, tables: Iterable[str], output_dir: Path, stamp: str) -> Path:
+    """Write the pre-image of every row the resolver can change on PostgreSQL.
+
+    The resolver only updates rows whose ``player_id`` is NULL, and a SQLite
+    file copy is meaningless for a server database. Dumping those rows per
+    target table is therefore a complete pre-image: every row the run can touch
+    satisfies ``player_id IS NULL``. A manifest records row counts and SHA-256
+    digests so a rollback can be proven against what was captured.
+    """
+    manifest = output_dir / f"null_player_id_pg_backup_{stamp}.txt"
+    lines: list[str] = []
+    for table in tables:
+        if not _table_columns(session, table):
+            continue
+        rows = session.execute(text(f"SELECT * FROM {table} WHERE player_id IS NULL")).mappings().all()
+        path = output_dir / f"{table}_null_pre_{stamp}.csv"
+        with path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(rows[0].keys() if rows else [])
+            for row in rows:
+                writer.writerow([row[key] for key in row])
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        lines.append(f"{path}\trows={len(rows)}\tsha256={digest}")
+    manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return manifest
 
 
 def _backup_sqlite_database(db_url: str, output_dir: Path) -> Path | None:
@@ -875,6 +903,8 @@ def resolve_null_player_ids(
 
     try:
         with session_factory() as session:
+            if apply and backup and backup_path is None:
+                backup_path = _backup_postgres_null_rows(session, tables, output_dir, stamp)
             for entry in row_overrides.values():
                 total_updated = _process_row_override_entry(
                     session,
