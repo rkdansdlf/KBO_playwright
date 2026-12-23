@@ -1013,13 +1013,15 @@ def apply_plan(session: Session, plan: RepairPlan) -> None:
             row.start_date = date.fromisoformat(values["start_date"]) if values["start_date"] else None
             row.end_date = date.fromisoformat(values["end_date"]) if values["end_date"] else None
     session.flush()
-    for change in plan.games:
-        game = session.query(Game).filter(Game.game_id == change.game_id).one()
+    for game_change in plan.games:
+        game = session.query(Game).filter(Game.game_id == game_change.game_id).one()
         current = None if game.season_id is None else int(game.season_id)
-        if current != change.old_season_id:
-            msg = f"{change.game_id}: season_id changed during the repair ({change.old_season_id} -> {current})"
+        if current != game_change.old_season_id:
+            msg = (
+                f"{game_change.game_id}: season_id changed during the repair ({game_change.old_season_id} -> {current})"
+            )
             raise RepairError(msg)
-        game.season_id = change.new_season_id
+        game.season_id = game_change.new_season_id
     session.flush()
 
 

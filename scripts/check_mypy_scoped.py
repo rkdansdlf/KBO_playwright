@@ -1132,6 +1132,9 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/cli/rag/plan_rag_rebuild.py",
     "src/cli/reports/missing_data_matrix.py",
     "src/cli/sync/sqlite_integrity_guard.py",
+    "src/cli/backfill/repair_season_classification.py",
+    "src/cli/incidents.py",
+    "src/cli/rag/backfill_missing_vectors.py",
 )
 
 

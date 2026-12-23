@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from sqlalchemy.orm import Session
+    from sqlalchemy.sql.elements import ColumnElement
 
 EXIT_OK = 0
 EXIT_NOT_FOUND = 1
@@ -334,57 +335,58 @@ class DeliveryAuditStats:
         }
 
 
-def _apply_filters(
-    stmt: object,
+def _incident_conditions(
     *,
     state: str | None,
     source: str | None,
     severity: str | None,
     notice: str | None = None,
-) -> object:
-    """Narrow the incident query by state/source/severity/notice.
+) -> list[ColumnElement[bool]]:
+    """Return the predicates narrowing the incident query by state/source/severity/notice.
 
     ``None`` for ``state`` means "no filter", which is why the caller maps the
     ``all`` choice to it rather than comparing against a literal.
     """
+    conditions: list[ColumnElement[bool]] = []
     if state is not None:
         if state == STATE_ACTIVE:
-            stmt = stmt.where(NotificationIncident.state.in_(tuple(ACTIVE_INCIDENT_STATES)))
+            conditions.append(NotificationIncident.state.in_(tuple(ACTIVE_INCIDENT_STATES)))
         else:
-            stmt = stmt.where(NotificationIncident.state == state)
+            conditions.append(NotificationIncident.state == state)
     if source is not None:
-        stmt = stmt.where(NotificationIncident.source == source)
+        conditions.append(NotificationIncident.source == source)
     if severity is not None:
-        stmt = stmt.where(NotificationIncident.severity == severity)
+        conditions.append(NotificationIncident.severity == severity)
     if notice == NOTICE_SILENT:
         # Expressed against the counters rather than the derived value so the
         # database does the filtering: this is the one question an operator
         # cannot answer by paging a rendered table.
-        stmt = stmt.where(NotificationIncident.notification_count == 0)
-    return stmt
+        conditions.append(NotificationIncident.notification_count == 0)
+    return conditions
 
 
-def _apply_delivery_filters(stmt: object, flt: DeliveryFilter, now: datetime) -> object:
-    """Narrow a delivery audit query by channel/status/error/owner and window.
+def _delivery_conditions(flt: DeliveryFilter, now: datetime) -> list[ColumnElement[bool]]:
+    """Return the predicates narrowing a delivery audit query.
 
     The time window is part of the filter rather than a separate argument: the
     audit is append-only and retained far longer than an incident, so every
     delivery answer needs an explicit "over what period" to mean anything.
     """
+    conditions: list[ColumnElement[bool]] = []
     if flt.channel is not None:
-        stmt = stmt.where(NotificationDelivery.channel == flt.channel)
+        conditions.append(NotificationDelivery.channel == flt.channel)
     if flt.status is not None:
-        stmt = stmt.where(NotificationDelivery.status == flt.status)
+        conditions.append(NotificationDelivery.status == flt.status)
     if flt.error_code is not None:
-        stmt = stmt.where(NotificationDelivery.error_code == flt.error_code)
+        conditions.append(NotificationDelivery.error_code == flt.error_code)
     if flt.incident_id is not None:
-        stmt = stmt.where(NotificationDelivery.incident_id == flt.incident_id)
+        conditions.append(NotificationDelivery.incident_id == flt.incident_id)
     if flt.batch_id is not None:
-        stmt = stmt.where(NotificationDelivery.batch_id == flt.batch_id)
+        conditions.append(NotificationDelivery.batch_id == flt.batch_id)
     since = flt.since(now)
     if since is not None:
-        stmt = stmt.where(NotificationDelivery.dispatched_at >= since)
-    return stmt
+        conditions.append(NotificationDelivery.dispatched_at >= since)
+    return conditions
 
 
 @dataclass(frozen=True)
@@ -417,34 +419,40 @@ class IncidentFilter:
 
 def _query_incidents(session: Session, flt: IncidentFilter) -> list[NotificationIncident]:
     """Return incidents most-recently-seen first."""
-    stmt = select(NotificationIncident)
-    stmt = _apply_filters(
-        stmt,
-        state=flt.state,
-        source=flt.source,
-        severity=flt.severity,
-        notice=flt.notice,
+    stmt = (
+        select(NotificationIncident)
+        .where(
+            *_incident_conditions(
+                state=flt.state,
+                source=flt.source,
+                severity=flt.severity,
+                notice=flt.notice,
+            )
+        )
+        .order_by(desc(NotificationIncident.last_seen_at))
+        .limit(flt.limit)
     )
-    stmt = stmt.order_by(desc(NotificationIncident.last_seen_at)).limit(flt.limit)
     return list(session.execute(stmt).scalars().all())
 
 
 def _query_deliveries(session: Session, flt: DeliveryFilter, limit: int, now: datetime) -> list[NotificationDelivery]:
     """Return the most recent delivery attempts matching ``flt``."""
-    stmt = select(NotificationDelivery)
-    stmt = _apply_delivery_filters(stmt, flt, now)
-    stmt = stmt.order_by(desc(NotificationDelivery.dispatched_at)).limit(limit)
+    stmt = (
+        select(NotificationDelivery)
+        .where(*_delivery_conditions(flt, now))
+        .order_by(desc(NotificationDelivery.dispatched_at))
+        .limit(limit)
+    )
     return list(session.execute(stmt).scalars().all())
 
 
 def collect_delivery_audit_stats(session: Session, flt: DeliveryFilter, now: datetime) -> DeliveryAuditStats:
     """Group delivery outcomes by channel and status inside the filter window."""
-    stmt = _apply_delivery_filters(
-        select(NotificationDelivery.channel, NotificationDelivery.status, func.count()),
-        flt,
-        now,
+    stmt = (
+        select(NotificationDelivery.channel, NotificationDelivery.status, func.count())
+        .where(*_delivery_conditions(flt, now))
+        .group_by(NotificationDelivery.channel, NotificationDelivery.status)
     )
-    stmt = stmt.group_by(NotificationDelivery.channel, NotificationDelivery.status)
     rows = session.execute(stmt).all()
 
     by_channel_status = {(str(channel), str(status)): int(count) for channel, status, count in rows}
