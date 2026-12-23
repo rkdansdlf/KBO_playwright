@@ -1095,6 +1095,8 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/validators/golden_game_oracle.py",
     "src/validators/pbp_state_machine.py",
     "src/validators/regression_check_registry.py",
+    "src/validators/regression_pack_baseline.py",
+    "src/validators/regression_pack_models.py",
     "src/validators/rules/__init__.py",
     "src/validators/rules/batting_rules.py",
     "src/validators/rules/pitching_rules.py",
