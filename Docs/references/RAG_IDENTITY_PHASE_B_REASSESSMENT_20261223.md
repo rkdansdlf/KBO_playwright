@@ -53,3 +53,24 @@
 - **`#partM` 표본 2건**(`id=1096` 마해영, `id=1098` 이승엽 — 둘 다 이미 `DELETED`): `[META]`에 `aliases`·`score`·`primary_stats`·원시 필드가 있고, 본문에는 `wRC+`·`OPS+`·`WAR` 등이 있습니다. legacy에만 있는 것은 **META의 `aliases`(검색 가능 텍스트)·`score`·`primary_stats`** 입니다.
 - **해석**: 계획 문서 §8의 "legacy가 더 풍부"는 `#partM` 집단에 대한 결론입니다. 현재 `#part` 잔여는 `id=7322#part1/2` 2건뿐이고, `existing_natural_target` 8,956건은 대부분 단일 `id=N`입니다. 표본상 단일 청크는 자연키 쪽이 더 풍부하므로, 퇴역 전에 **콘텐츠 매처로 이 집단을 다시 분류**해야 합니다.
 - **다음**: `match_legacy_content`(읽기 전용)로 8,956 집단의 `DUPLICATE`/`REKEY`/차이를 분류하고, `#part` 2건만 별도로 다룹니다.
+
+## 2단계: 콘텐츠 매처 분류 (2026-12-24)
+
+`match_legacy_content --source player_movements --source awards --source team_history` 결과:
+
+- `player_movements` legacy ACTIVE **0**, `team_history` legacy ACTIVE **0** → 이미 퇴역한 상태라 매처가 세지 않았습니다.
+- `awards` legacy 6건은 전부 `unmatched`.
+
+legacy numeric(`id=N`)의 상태 분포:
+
+| source | ACTIVE | DELETED |
+|---|---|---|
+| `player_movements` | 0 | 4,503 |
+| `team_history` | 0 | 10 |
+| `awards` | 6 | 0 |
+| `player_season_batting` | 2,572 | 1,537 |
+| `player_season_pitching` | 328 | 0 |
+
+**해석**: `existing_natural_target` 8,956 중 **6,050은 이미 DELETED된 tombstone**입니다. 실제 서빙 중 legacy 중복은 **2,906건**(배팅 2,572 · 피칭 328 · 어워즈 6)입니다. 콘텐츠 매처가 배팅/피칭을 지원하지 않아 이 집단은 아직 자동 분류되지 않았습니다.
+
+**다음**: ① `awards` 6건 개별 확인(계획 §13: 4 duplicate + 2 refused), ② 배팅/피칭 2,900건은 매처 확장 또는 표본 비교 후 퇴역 여부 결정.
