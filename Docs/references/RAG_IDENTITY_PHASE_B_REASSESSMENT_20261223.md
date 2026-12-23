@@ -46,3 +46,10 @@
 **재센서스**: `safe_rekey_candidates 0`(달성). collision은 **1키/3행**으로 남지만 내역은 `1637678` ACTIVE 1건(정본) + `1637679`·`1637680` DELETED 2건이고 세 행의 content hash가 동일합니다. 활성 충돌은 해소됐고 남은 2행은 삭제된 사본입니다.
 
 **collision 수치가 0이 아닌 이유**: 센서스는 legacy 행을 상태와 무관하게 자연 키로 묶으므로 DELETED 사본도 충돌 행으로 셉니다. 수치를 0으로 만들려면 DELETED 행의 hard purge가 필요한데, lifecycle 계약상 DELETED는 종착 상태이고 삭제 범위를 넓히지 않는다는 원칙에 따라 **purge하지 않았습니다**.
+
+## 생성기 풍부 형식 1단계: 필드 비교 (2026-12-24)
+
+- **단일 `id=N` 표본 3건**(`id=1000` 송혁, `id=1001` 조정권, `id=1002` 박우호): 자연키 생성기 출력이 legacy의 **상위집합**이었습니다. legacy에만 있는 필드 **0**, 자연키에만 있는 필드 `OPS`·`출루율`.
+- **`#partM` 표본 2건**(`id=1096` 마해영, `id=1098` 이승엽 — 둘 다 이미 `DELETED`): `[META]`에 `aliases`·`score`·`primary_stats`·원시 필드가 있고, 본문에는 `wRC+`·`OPS+`·`WAR` 등이 있습니다. legacy에만 있는 것은 **META의 `aliases`(검색 가능 텍스트)·`score`·`primary_stats`** 입니다.
+- **해석**: 계획 문서 §8의 "legacy가 더 풍부"는 `#partM` 집단에 대한 결론입니다. 현재 `#part` 잔여는 `id=7322#part1/2` 2건뿐이고, `existing_natural_target` 8,956건은 대부분 단일 `id=N`입니다. 표본상 단일 청크는 자연키 쪽이 더 풍부하므로, 퇴역 전에 **콘텐츠 매처로 이 집단을 다시 분류**해야 합니다.
+- **다음**: `match_legacy_content`(읽기 전용)로 8,956 집단의 `DUPLICATE`/`REKEY`/차이를 분류하고, `#part` 2건만 별도로 다룹니다.
