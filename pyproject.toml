@@ -37,7 +37,7 @@ dependencies = [
     "soupsieve>=4.0.0",  # CVE-2026-126190 (ReDoS descendant combinator) fixed in 4.0.0; audited by pip-audit
     "html5lib>=1.1",
     "lxml>=5.2.1",
-    "pypdf>=6.21.4",
+    "pypdf>=7.2.0",  # CVE-2026-150312 (crafted PDF -> large memory use); fixed in 7.2.0
     "tzdata>=2024.1",
     # Database. DATABASE_URL is the single application database; the dialect is
     # read from the URL itself. PostgreSQL is what this deployment runs, Oracle
