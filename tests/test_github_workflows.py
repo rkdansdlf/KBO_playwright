@@ -454,7 +454,7 @@ def test_database_workflows_notify_on_failure():
     let it run six weeks. The weekly live check now lives in
     `live_db_verification.yml`, so that is the file that must notify.
     """
-    for name in ("live_db_verification.yml", "oci_connection_probe.yml"):
+    for name in ("live_db_verification.yml",):
         workflow = _read(WORKFLOW_DIR / name)
         steps = _run_script_lines(workflow)
         notify = [i for i, line in enumerate(steps) if line.endswith("uses: ./.github/actions/notify")]

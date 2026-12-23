@@ -18,8 +18,8 @@ This repository is a Playwright-based KBO data crawler with a two-track pipeline
 - **Oracle is legacy, not gone.** It is no longer the operational store, but it is still in the tree and must not be described as absent:
   - `migrations/oracle/` is the longer and older chain (65 migrations, numbered up to `076`) against PostgreSQL's 13 (up to `059`).
   - `src/models/rag_chunk.py` maps the canonical dense column `rag_chunks.embedding` to PostgreSQL's pgvector `Vector(1536)` and to JSON on SQLite. The Oracle dialect is **refused outright** (`OracleEmbeddingColumnUnsupportedError`) because Oracle's physical `EMBEDDING` column is the legacy JSON one, not the native vector column — a silent write there would corrupt the vector index.
-  - `.github/workflows/oci_connection_probe.yml` still exercises Oracle via `OCI_DB_URL`. The weekly live acceptance is `live_db_verification.yml`: it runs **read-only** against PostgreSQL over Tailscale (`scripts/verification/verify_live_postgres.py`). Oracle live verification is retired with the Oracle phase-out.
-  - The Oracle ADB write path (writer, sync engine, verifier, CDC daemon, `kbo sync`) has been removed: only the migration chain and the connectivity probe remain.
+  - The Oracle ADB probe workflow was retired with the ADB. The weekly live acceptance is `live_db_verification.yml`: it runs **read-only** against PostgreSQL over Tailscale (`scripts/verification/verify_live_postgres.py`).
+  - The Oracle ADB write path (writer, sync engine, verifier, CDC daemon, `kbo sync`) has been removed: only the migration chain and its runner remain.
   - `src/orchestration/master.py` carries a note that its live Oracle sync stage is **unwired**; the DAG does not depend on it.
 - **`kbo migrate --dialect` is required, not defaulted** (`6137a8f8`): a bare `kbo migrate` stops at argparse (exit 2) instead of inspecting the wrong chain. Pass `--dialect postgresql` explicitly. Earlier revisions of this file recorded an `oracle` default — the flag became required, so that footgun no longer exists.
 - **Do not** describe a PostgreSQL production write as SQLite-lock protected, and do not reintroduce `OCI_DB_URL` as a primary URL.
@@ -226,7 +226,7 @@ These modules are operational or diagnostic entrypoints that are less frequently
 
 ## GitHub Actions Automation
 
-The CI/CD pipeline uses 20 workflows and 3 composite actions under `.github/` (count = `.github/workflows/*.yml`; `tests/test_github_workflows.py::test_documented_workflow_inventory_matches_the_repository` keeps this inventory honest):
+The CI/CD pipeline uses 19 workflows and 3 composite actions under `.github/` (count = `.github/workflows/*.yml`; `tests/test_github_workflows.py::test_documented_workflow_inventory_matches_the_repository` keeps this inventory honest):
 
 ### Composite Actions
 - `.github/actions/python-env/`: Shared setup — checkout, setup-python (3.14), pip install, Playwright (cached via actions/cache, ~5s on hit), init-db + seed (optional). Used via `uses: ./.github/actions/python-env` with `playwright`, `init-db` boolean inputs.
@@ -273,15 +273,11 @@ All six backfill types are defined in a single `backfill.yml` using a job matrix
 - `docker_build.yml`: Docker image build and push
 - `security_audit.yml`: Vulnerability scanning
 - `live_db_verification.yml`: Weekly Sunday 19:00 UTC (Monday 04:00 KST) + manual — read-only live acceptance against PostgreSQL with `LIVE_DB_READONLY_URL`; replaces the retired Oracle acceptance run
-- `oci_connection_probe.yml`: Manual — legacy Oracle ADB read-only connection probe (never use `OCI_DB_URL` as the primary URL)
 - `db_availability_watchdog.yml`: 30분 주기 PostgreSQL 도달성 워치독 — 호스트 독립(GitHub Actions), 전이 알림(첫 실패·회복만), 상태는 Actions 캐시. DB 만 침묵하는 상태(포트는 열리고 PG 무응답)를 밖에서 잡는다 (`Docs/runbooks/WINDOWS_DB_HOST_RECOVERY.md` §17.12)
 
 ### Required Secrets
 - `DATABASE_URL`: PostgreSQL URL for the Tailscale-hosted operational database. Carry the `keepalives` query parameters; without them idle connections get reaped mid-transaction.
 - `LIVE_DB_READONLY_URL`: read-only PostgreSQL role URL for `live_db_verification.yml` (never the writable `DATABASE_URL`). `TS_OAUTH_CLIENT_ID` / `TS_OAUTH_SECRET`: Tailscale OAuth client (`tag:ci`) that lets that job reach the Windows host. Setup: `Docs/runbooks/OPERATIONAL_RUNBOOK.md` §4.
-- `OCI_DB_URL`: legacy disposable Oracle schema URL, used only by `oci_connection_probe.yml`. Never use it as the application primary URL.
-- `ORACLE_WALLET_B64`: base64-encoded Oracle Wallet zip for the two legacy OCI workflows only.
-- `OCI_WALLET_PASSWORD`: Wallet password when the legacy OCI workflows require it.
 - `KBO_USER_ID`, `KBO_USER_PWD`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`
 - Per-category gap alert: `TELEGRAM_CHAT_ID_RELAY`, `TELEGRAM_CHAT_ID_STANDINGS`, `TELEGRAM_CHAT_ID_PROFILE`, `TELEGRAM_CHAT_ID_FRESHNESS`
 - External APIs: `YOUTUBE_API_KEY`, `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`

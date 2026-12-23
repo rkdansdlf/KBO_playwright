@@ -80,7 +80,7 @@ Get-Content .\logs\scheduler.log -Tail 50
 
 ## CI/CD Pipeline
 
-20 GitHub Actions workflows under `.github/workflows/`:
+19 GitHub Actions workflows under `.github/workflows/`:
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
@@ -100,7 +100,6 @@ Get-Content .\logs\scheduler.log -Tail 50
 | `backfill_season_team_codes.yml` | Manual | Futures season team-code repair |
 | `db_availability_watchdog.yml` | Every 30 min + manual | Host-independent PostgreSQL watchdog; transition-only alerts (first failure / recovery) |
 | `live_db_verification.yml` | Weekly Mon 04:00 KST + manual | Read-only live acceptance against PostgreSQL (`LIVE_DB_READONLY_URL`) |
-| `oci_connection_probe.yml` | Manual | Legacy Oracle ADB read-only connection probe |
 | `security_audit.yml` | Scheduled + manual | Dependency security audit |
 | `docker_build.yml` | Manual / push | Container build and publish |
 | `phase7_staging_rehearsal.yml` | Manual (`workflow_dispatch`) | Ephemeral PG16 + pgvector Phase 7 staging rehearsal (preflight, migrations, backup, restore-drill) |
