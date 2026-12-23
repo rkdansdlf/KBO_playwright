@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import cast
+from typing import TYPE_CHECKING, Any, cast
 
 from bs4 import BeautifulSoup
 
@@ -25,6 +25,9 @@ from src.crawlers.award_crawler import WIKI_USER_AGENT, AwardCrawler
 from src.crawlers.failure_taxonomy import FailureCode
 from src.crawlers.http_client import CrawlerHttpClient, HttpPolicy
 from src.crawlers.result import CrawlOutcome, CrawlResult
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +192,8 @@ class DraftWikiCrawler:
             page does not carry that table.
 
         """
-        soup = BeautifulSoup(payload["parse"]["text"]["*"], "html.parser")
+        parse_payload = cast("dict[str, Any]", payload["parse"])
+        soup = BeautifulSoup(parse_payload["text"]["*"], "html.parser")
         second_headers: list[str] = []
         second_rows: list[list[str]] = []
         first_rows: list[list[str]] = []
@@ -204,7 +208,11 @@ class DraftWikiCrawler:
         return second_headers, second_rows, first_rows
 
     def parse_season_records(
-        self, season: int, headers: list[str], rows: list[list[str]], team_resolver: object = None
+        self,
+        season: int,
+        headers: list[str],
+        rows: list[list[str]],
+        team_resolver: Callable[[str, int], str | None] | None = None,
     ) -> list[dict[str, object]]:
         """Convert a rendered draft table into repository-ready records."""
         from src.utils.team_codes import resolve_team_code

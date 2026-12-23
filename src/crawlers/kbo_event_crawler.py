@@ -336,9 +336,9 @@ class KboEventCrawler:
                     "status_code": 200,
                 },
             )
-            code, _terminal = classify_page_failure(read.reason or "")
+            page_code, _terminal = classify_page_failure(read.reason or "")
             logger.warning("[KBO_EVENT] %s is no longer a KBO page: %s", final_url, read.reason)
-            self._page_failures.append((final_url, code, "site frame missing"))
+            self._page_failures.append((final_url, page_code, "site frame missing"))
             return
 
         self._raw_pages.append(
@@ -380,7 +380,7 @@ class KboEventCrawler:
                 self._enqueue_dead_letter(run.run_id, KBO_EVENT_SOURCE_KEY, code.value, str(exc))
             # ``track_crawl_run`` reads ``error_code`` off the propagating
             # exception, so attach the taxonomy before re-raising.
-            exc.error_code = code.value
+            setattr(exc, "error_code", code.value)  # noqa: B010 - the exception type is a union; the attribute is read by track_crawl_run
             raise
         run.records_written = written
 

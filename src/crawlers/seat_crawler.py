@@ -151,7 +151,7 @@ class SeatCrawler(BaseHttpCrawler):
         # seats on it. The scheduler calls this daily and nothing in the ledger
         # recorded it, so the table simply aged and the reason was unknowable.
         with track_crawl_run(spec) as run:
-            self._team_failures: list[tuple[str, str, str]] = []
+            self._team_failures = []
             all_sections: list[dict[str, Any]] = []
             for team_code, info in selected.items():
                 try:

@@ -7,7 +7,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
 import httpx
@@ -255,7 +255,7 @@ class RealtimeIssueCrawler:
                 snapshots = self._raw_pages[raw_start:]
                 written, persist_failure, persist_exception = self._persist_snapshots(snapshots, source_url)
                 if persist_failure is None:
-                    run.records_written = written
+                    run.records_written = written or 0
                 elif result.outcome in {CrawlOutcome.SUCCESS, CrawlOutcome.EMPTY}:
                     self._fail_source_run(
                         run,
@@ -377,7 +377,9 @@ class RealtimeIssueCrawler:
             parsed = self._parse_naver_api_result(api_result)
             if parsed.outcome is CrawlOutcome.SUCCESS or parsed.outcome is CrawlOutcome.EMPTY:
                 return parsed
-            api_result = parsed
+            # The parsed payload is discarded on failure; only the classification
+            # and error text travel on into the combined result.
+            api_result = cast("CrawlResult[str]", parsed)
         elif api_result.outcome is CrawlOutcome.EMPTY:
             api_result = self._schema_failure(api_result, "Naver API returned an empty response body")
 
@@ -424,7 +426,7 @@ class RealtimeIssueCrawler:
         if not result.ok:
             if result.outcome is CrawlOutcome.EMPTY:
                 return self._schema_failure(result, "MLBPark returned an empty response body")
-            return result
+            return cast("CrawlResult[list[dict[str, Any]]]", result)
         if not isinstance(result.data, str):
             return self._schema_failure(result, "MLBPark returned non-text data")
         try:

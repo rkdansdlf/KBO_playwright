@@ -7,7 +7,6 @@ Collects game IDs from the KBO schedule page.
 from __future__ import annotations
 
 import asyncio
-import calendar
 import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -15,11 +14,25 @@ from typing import TYPE_CHECKING, Any
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
-from src.constants import DATE_STR_LEN, KST
+from src.constants import KST
 from src.crawlers.base import BasePlaywrightCrawler
 from src.crawlers.failure_taxonomy import FailureCode, stage_for_code
 from src.crawlers.http_client import CrawlerHttpClient, HttpPolicy
 from src.crawlers.result import CrawlOutcome, CrawlResult
+from src.crawlers.schedule_naver import (
+    KBO_HOME_STADIUM_BY_TEAM,
+    NAVER_DATETIME_MIN_LEN,
+    NAVER_EXHIBITION_MONTHS,
+    NAVER_GAME_DETAIL_API_URL,
+    NAVER_SCHEDULE_API_URL,
+    NAVER_SPORTS_HEADERS,
+    NAVER_STATUS_TO_GAME_STATUS,
+    crawl_naver_month,
+    enrich_allstar_stadium,
+    naver_day_round_type,
+    naver_game_to_payload,
+    naver_season_type,
+)
 from src.models.crawl_execution import RUN_STATUS_FAILED
 from src.repositories.crawl_dead_letter_repository import DeadLetterSpec
 from src.repositories.crawl_execution_repository import CrawlRunSpec
@@ -44,16 +57,10 @@ from src.utils.playwright_retry import SEL_TIMEOUT, SHORT_TIMEOUT
 from src.utils.request_policy import RequestPolicy
 from src.utils.schedule_validation import validate_schedule_game_payload
 from src.utils.season_classification import (
-    ALLSTAR,
-    EXHIBITION,
     POSTSEASON,
     POSTSEASON_STAGES,
-    REGULAR,
     calendar_season_type,
-    has_season_calendar,
     season_type_from_kbo_series,
-    season_type_from_naver_game_id,
-    season_type_from_naver_round_code,
 )
 from src.utils.stadium_codes import STADIUM_SHORT_NAME_MAP
 from src.utils.team_codes import normalize_kbo_game_id, resolve_team_code, team_code_from_game_id_segment
@@ -69,41 +76,20 @@ SCHEDULE_TARGET_TYPE = "schedule_month"
 
 SCHEDULE_CRAWLER_EXCEPTIONS = (PlaywrightError, TimeoutError, RuntimeError, ValueError, TypeError, KeyError, OSError)
 
-NAVER_SCHEDULE_API_URL = "https://api-gw.sports.naver.com/schedule/today-games"
-NAVER_GAME_DETAIL_API_URL = "https://api-gw.sports.naver.com/schedule/games/{game_id}"
-#: Months in which a date-prefixed Naver game may be an exhibition game. Outside
-#: them a date-prefixed id is always a regular-season game (postseason ids carry
-#: a series prefix), so no detail lookup is needed.
-NAVER_EXHIBITION_MONTHS = frozenset({2, 3, 4})
-NAVER_SPORTS_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) "
-    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
-    "Origin": "https://m.sports.naver.com",
-    "Referer": "https://m.sports.naver.com/",
-}
-NAVER_STATUS_TO_GAME_STATUS = {
-    "BEFORE": GAME_STATUS_SCHEDULED,
-    "LIVE": GAME_STATUS_LIVE,
-    "RESULT": GAME_STATUS_COMPLETED,
-    "CANCEL": GAME_STATUS_CANCELLED,
-}
-NAVER_DATETIME_MIN_LEN = 16
-KBO_HOME_STADIUM_BY_TEAM: dict[str, str] = {
-    "OB": "잠실",
-    "LG": "잠실",
-    "WO": "고척",
-    "SK": "문학",
-    "KT": "수원",
-    "HH": "한밭",
-    "HT": "광주",
-    "SS": "대구",
-    "LT": "사직",
-    "NC": "창원",
-    "MBC": "잠실",
-    "TH": "광주",
-    "BG": "한밭",
-    "CW": "인천",
-}
+__all__ = [
+    "KBO_HOME_STADIUM_BY_TEAM",
+    "NAVER_DATETIME_MIN_LEN",
+    "NAVER_EXHIBITION_MONTHS",
+    "NAVER_GAME_DETAIL_API_URL",
+    "NAVER_SCHEDULE_API_URL",
+    "NAVER_SPORTS_HEADERS",
+    "NAVER_STATUS_TO_GAME_STATUS",
+    "SCHEDULE_CRAWLER_EXCEPTIONS",
+    "SCHEDULE_CRAWLER_NAME",
+    "SCHEDULE_TARGET_TYPE",
+    "ScheduleCrawler",
+    "main",
+]
 
 
 class ScheduleCrawler(BasePlaywrightCrawler):
@@ -531,16 +517,11 @@ class ScheduleCrawler(BasePlaywrightCrawler):
         return True, "ok"
 
     async def _crawl_naver_month(self, year: int, month: int) -> CrawlResult[list[dict]]:
-        """Fetch a month of games from the Naver sports schedule API.
+        """Fetch a month of games from Naver, recording why it failed.
 
-        The API is queried day by day, so a month is only trustworthy when every
-        day answered. That is what separates the three outcomes the caller cares
-        about:
-
-        * games found -> ``SUCCESS``
-        * every day answered with no games -> ``EMPTY``, a real off-season month
-        * any day failed -> a failure, because the month is incomplete and the KBO
-          page should be tried instead of reporting a partial month as fact
+        Delegates to :func:`src.crawlers.schedule_naver.crawl_naver_month`. The
+        failure reason is recorded here because the crawler owns that state; the
+        Naver module returns it instead of reaching back into the instance.
 
         Args:
             year: Season year.
@@ -552,90 +533,14 @@ class ScheduleCrawler(BasePlaywrightCrawler):
         """
         crawl_key = self._schedule_key(year, month, "naver")
         self._last_failure_reason.pop(crawl_key, None)
-
-        games: list[dict] = []
-        dh_counts: dict[tuple[str, str, str], int] = {}
-        total_days = calendar.monthrange(year, month)[1]
-        failed_days = 0
-        first_code: str | None = None
-
-        for day in range(1, total_days + 1):
-            result = await self._http.fetch_json(
-                NAVER_SCHEDULE_API_URL,
-                params={
-                    "sectionId": "kbaseball",
-                    "categoryId": "kbo",
-                    "seasonYear": str(year),
-                    "date": f"{year}-{month:02d}-{day:02d}",
-                },
-            )
-            if result.outcome is CrawlOutcome.EMPTY:
-                # A date with no games is an answer, not an outage. Treating it
-                # as a failure would send every off-season day to the browser.
-                continue
-            if not result.ok:
-                failed_days += 1
-                if first_code is None:
-                    first_code = result.error_code
-                logger.warning(
-                    "Naver schedule day %s-%02d-%02d failed: %s",
-                    year,
-                    month,
-                    day,
-                    result.error,
-                )
-                continue
-            raw_games = (result.data.get("result") or {}).get("games") or []
-            day_season_type = await self._naver_day_round_type(year, month, raw_games)
-            for raw in raw_games:
-                enriched_raw = await self._enrich_allstar_stadium(raw)
-                game = self._naver_game_to_payload(
-                    enriched_raw,
-                    year,
-                    month,
-                    dh_counts,
-                    day_season_type=day_season_type,
-                )
-                if game is not None:
-                    games.append(game)
-
-        if failed_days:
-            self._last_failure_reason[crawl_key] = "naver_api_failure"
-            return CrawlResult.failure(
-                CrawlOutcome.PERMANENT_ERROR,
-                error=f"{failed_days} of {total_days} days failed (first: {first_code})",
-                error_code=first_code or FailureCode.FETCH_HTTP_ERROR.value,
-            )
-        if not games:
-            self._last_failure_reason[crawl_key] = "naver_api_empty"
-            return CrawlResult.empty()
-        return CrawlResult.success(games)
+        result, failure_reason = await crawl_naver_month(self._http, year, month)
+        if failure_reason is not None:
+            self._last_failure_reason[crawl_key] = failure_reason
+        return result
 
     async def _enrich_allstar_stadium(self, raw: dict[str, Any]) -> dict[str, Any]:
-        """Fill the stadium for an all-star row from the game detail.
-
-        The schedule list carries no stadium for all-star games and EA/WE have
-        no home-stadium map entry, so the payload validator drops the row
-        (missing_stadium) -- which is why the 2024/2025 all-star games never
-        reached the DB. The detail endpoint names the venue.
-        """
-        if season_type_from_naver_game_id(raw.get("gameId")) != ALLSTAR:
-            return raw
-        home_code = str(raw.get("homeTeamCode") or "").strip()
-        if raw.get("stadium") or home_code in KBO_HOME_STADIUM_BY_TEAM:
-            return raw
-        game_id = str(raw.get("gameId") or "").strip()
-        if not game_id:
-            return raw
-        result = await self._http.fetch_json(NAVER_GAME_DETAIL_API_URL.format(game_id=game_id))
-        if not result.ok or not isinstance(result.data, dict):
-            logger.warning("Naver game detail %s unavailable for stadium lookup: %s", game_id, result.error)
-            return raw
-        detail = (result.data.get("result") or {}).get("game") or {}
-        stadium = detail.get("stadium")
-        if stadium:
-            return {**raw, "stadium": stadium}
-        return raw
+        """Fill the stadium for an all-star row from the game detail."""
+        return await enrich_allstar_stadium(self._http, raw)
 
     async def _naver_day_round_type(
         self,
@@ -643,69 +548,13 @@ class ScheduleCrawler(BasePlaywrightCrawler):
         month: int,
         raw_games: list[dict[str, Any]],
     ) -> str | None:
-        """Ask Naver whether a pre-season day's date-prefixed games are exhibition games.
-
-        The schedule list does not say; the game detail's ``roundCode`` does.
-        Only needed for early-season months of a year without a season calendar,
-        and one lookup covers the whole day (exhibition and regular games never
-        share a date).
-
-        Returns:
-            ``exhibition`` / ``regular`` from the detail, or None when the lookup
-            is unnecessary or failed (the caller then falls back to the calendar).
-
-        """
-        if month not in NAVER_EXHIBITION_MONTHS or has_season_calendar(year):
-            return None
-        probe = next(
-            (
-                str(raw.get("gameId"))
-                for raw in raw_games
-                if raw.get("gameId") and season_type_from_naver_game_id(raw.get("gameId")) is None
-            ),
-            None,
-        )
-        if probe is None:
-            return None
-        result = await self._http.fetch_json(NAVER_GAME_DETAIL_API_URL.format(game_id=probe))
-        if not result.ok or not isinstance(result.data, dict):
-            logger.warning("Naver game detail %s unavailable for season-type lookup: %s", probe, result.error)
-            return None
-        detail = (result.data.get("result") or {}).get("game") or {}
-        season_type = season_type_from_naver_round_code(detail.get("roundCode"))
-        if season_type not in (EXHIBITION, REGULAR):
-            return None
-        return season_type
+        """Ask Naver whether a pre-season day's date-prefixed games are exhibition games."""
+        return await naver_day_round_type(self._http, year, month, raw_games)
 
     @staticmethod
     def _naver_season_type(raw: dict[str, Any], game_date: str, day_season_type: str | None) -> tuple[str, bool]:
-        """Classify one Naver schedule entry.
-
-        Postseason (and all-star) ids carry the KBO series id as a prefix, so a
-        date-prefixed id is never a postseason game; it is an exhibition game
-        when the detail lookup or the season calendar says so, otherwise regular.
-
-        Returns:
-            ``(season_type, confirmed)``. ``confirmed`` is True only when the type
-            was actually established from the game id prefix (a series prefix,
-            or a plain date id on a postseason/all-star calendar date, which the
-            id itself rules out) or from the detail ``roundCode``. A type taken
-            from the calendar or the regular default is not confirmed.
-
-        """
-        prefixed = season_type_from_naver_game_id(raw.get("gameId"))
-        if prefixed is not None:
-            return prefixed, True
-        if day_season_type is not None:
-            return day_season_type, True
-        calendar = calendar_season_type(game_date)
-        if calendar == EXHIBITION:
-            return EXHIBITION, False
-        if calendar is not None and raw.get("gameId"):
-            # The calendar says postseason/all-star but the id has no series
-            # prefix: the id proves it is not such a game.
-            return REGULAR, True
-        return REGULAR, False
+        """Classify one Naver schedule entry."""
+        return naver_season_type(raw, game_date, day_season_type)
 
     def _naver_game_to_payload(
         self,
@@ -716,84 +565,8 @@ class ScheduleCrawler(BasePlaywrightCrawler):
         *,
         day_season_type: str | None = None,
     ) -> dict[str, Any] | None:
-        """Map a Naver schedule entry to the KBO schedule payload schema.
-
-        Args:
-            raw: Naver schedule game entry.
-            year: Season year.
-            month: Month.
-            dh_counts: Double-header counter keyed by (date, away, home).
-            day_season_type: Exhibition/regular answer for the day, if looked up.
-
-        Returns:
-            Schedule payload or None when the entry is not a valid KBO game.
-
-        """
-        away_code = str(raw.get("awayTeamCode") or "").strip()
-        home_code = str(raw.get("homeTeamCode") or "").strip()
-        if not away_code or not home_code:
-            return None
-        game_date = str(raw.get("gameDate") or "").replace("-", "")
-        if len(game_date) != DATE_STR_LEN or not game_date.isdigit():
-            return None
-
-        dh_key = (game_date, away_code, home_code)
-        dh_no = dh_counts.get(dh_key, 0)
-        dh_counts[dh_key] = dh_no + 1
-
-        game_id = f"{game_date}{away_code}{home_code}{dh_no}"
-        raw_status_code = str(raw.get("statusCode") or "").strip()
-        status_code = raw_status_code.upper()
-        if bool(raw.get("suspended")):
-            status = GAME_STATUS_SUSPENDED
-        elif bool(raw.get("cancel")) or status_code == "CANCEL":
-            status = GAME_STATUS_CANCELLED
-        elif not status_code:
-            status = GAME_STATUS_SCHEDULED
-        elif status_code in NAVER_STATUS_TO_GAME_STATUS:
-            status = NAVER_STATUS_TO_GAME_STATUS[status_code]
-        else:
-            logger.warning(
-                "Unknown Naver schedule statusCode=%r for %s; classifying as %s",
-                raw_status_code,
-                game_id,
-                GAME_STATUS_UNRESOLVED,
-            )
-            status = GAME_STATUS_UNRESOLVED
-        game_time = None
-        date_time = str(raw.get("gameDateTime") or "")
-        if len(date_time) >= NAVER_DATETIME_MIN_LEN:
-            game_time = date_time[11:16]
-
-        season_type, season_type_confirmed = self._naver_season_type(raw, game_date, day_season_type)
-        schedule_game = {
-            "game_id": normalize_kbo_game_id(game_id),
-            "game_date": f"{game_date[:4]}-{game_date[4:6]}-{game_date[6:]}",
-            "season_year": year,
-            "season_type": season_type,
-            # Only a type established from the id prefix / roundCode is
-            # confirmed; the calendar must not override it, but may still
-            # decide a calendar-or-default guess (src.utils.season_classification).
-            "season_type_confirmed": season_type_confirmed,
-            "away_team_code": away_code,
-            "home_team_code": home_code,
-            "doubleheader_no": dh_no,
-            "game_status": status,
-            "crawl_status": "naver_api",
-            "game_time": game_time,
-            "stadium": KBO_HOME_STADIUM_BY_TEAM.get(home_code) or raw.get("stadium"),
-        }
-        if status == GAME_STATUS_UNRESOLVED and raw_status_code:
-            schedule_game["raw_game_status"] = raw_status_code
-        is_valid, failure_reason = validate_schedule_game_payload(
-            schedule_game,
-            expected_year=year,
-            expected_month=month,
-        )
-        if not is_valid:
-            logger.warning("Filtered Naver schedule row: %s reason=%s", game_id, failure_reason)
-            return None
-        return schedule_game
+        """Map a Naver schedule entry to the KBO schedule payload schema."""
+        return naver_game_to_payload(raw, year, month, dh_counts, day_season_type=day_season_type)
 
     async def _crawl_month(self, page: Page, year: int, month: int, series_id: str | None = None) -> list[dict]:
         """특정 월의 경기 일정 페이지에서 정보를 추출합니다.
@@ -1234,8 +1007,8 @@ class ScheduleCrawler(BasePlaywrightCrawler):
     def _build_extracted_game_payload(
         self,
         raw_game: dict[str, Any],
-        away_code: str,
-        home_code: str,
+        away_code: str | None,
+        home_code: str | None,
     ) -> dict[str, Any]:
         """Build a normalized schedule payload from one JS-extracted table row."""
         game_season_type, season_type_confirmed = self._kbo_page_season_type(

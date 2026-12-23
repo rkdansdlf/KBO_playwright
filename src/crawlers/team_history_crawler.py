@@ -223,13 +223,13 @@ class TeamHistoryCrawler:
                 # as a successful read of a page that carried nothing. The rows
                 # found and parsed are carried in the message because "no rows"
                 # and "rows but none readable" call for different responses.
-                code, _terminal = classify_history_failure(read.reason or "")
+                history_code, _terminal = classify_history_failure(read.reason or "")
                 run.status = RUN_STATUS_FAILED
-                run.error_code = code
+                run.error_code = history_code
                 run.error_message = f"{read.reason}: rows_found={read.rows_found} years_parsed={read.years_parsed}"
                 logger.warning("[TEAM_HISTORY] %s", run.error_message)
                 if record_dead_letters:
-                    self._enqueue_dead_letter(run.run_id, code, run.error_message)
+                    self._enqueue_dead_letter(run.run_id, history_code, run.error_message)
                 return []
 
             if save:

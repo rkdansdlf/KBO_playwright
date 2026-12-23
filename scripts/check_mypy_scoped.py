@@ -129,6 +129,7 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/crawlers/team_pitching_stats_crawler.py",
     "src/crawlers/registry.py",
     "src/crawlers/historical_season_crawler.py",
+    "src/crawlers/schedule_naver.py",
     "src/cli/rag/build_rag_index.py",
     "src/cli/rag/evaluate_rag_retrieval.py",
     "src/rag/indexer/knowledge_indexer.py",
@@ -1135,6 +1136,17 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/cli/backfill/repair_season_classification.py",
     "src/cli/incidents.py",
     "src/cli/rag/backfill_missing_vectors.py",
+    "src/crawlers/dynamic_data_crawler.py",
+    "src/crawlers/run_vocabulary.py",
+    "src/crawlers/relay_crawler.py",
+    "src/crawlers/team_history_crawler.py",
+    "src/crawlers/seat_crawler.py",
+    "src/crawlers/realtime_issue_crawler.py",
+    "src/crawlers/player_movement_crawler.py",
+    "src/crawlers/game_detail/naver_parser.py",
+    "src/crawlers/draft_wiki_crawler.py",
+    "src/crawlers/schedule_crawler.py",
+    "src/crawlers/kbo_event_crawler.py",
 )
 
 

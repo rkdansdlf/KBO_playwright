@@ -352,7 +352,7 @@ class RelayCrawler(BaseHttpCrawler):
             FailureCode.FETCH_TIMEOUT.value: "relay_timeout",
             FailureCode.FETCH_RATE_LIMITED.value: "relay_rate_limited",
             FailureCode.FETCH_BLOCKED.value: "blocked",
-        }.get(result.error_code)
+        }.get(result.error_code or "")
         if carried is not None:
             return carried
         status = result.http_status

@@ -23,8 +23,20 @@ from src.utils.type_helpers import parse_innings_to_outs
 
 if TYPE_CHECKING:
     from src.crawlers.http_client import CrawlerHttpClient
+    from src.crawlers.relay_crawler import RelayCrawler
 
 logger = logging.getLogger(__name__)
+
+
+def _hit_batters(combined: object, walks: object) -> int | None:
+    """Return the hit-by-pitch share of Naver's ``bbhp`` (walks + HBP) column."""
+    total = _as_int(combined)
+    if total is None:
+        return None
+    walked = _as_int(walks)
+    if walked is None:
+        return total
+    return max(total - walked, 0)
 
 
 class NaverRecordMixin:
@@ -93,7 +105,7 @@ class NaverRecordMixin:
             return frozenset()
         return frozenset({raw, KBO_TO_NAVER_TEAM_CODE.get(raw, raw)})
 
-    async def _resolve_record_naver_id(self, relay_cls: type, game_id: str) -> str:
+    async def _resolve_record_naver_id(self, relay_cls: type[RelayCrawler], game_id: str) -> str:
         """Return the Naver record ID for a game, preferring the schedule lookup."""
         computed_id = relay_cls._map_to_naver_id(game_id)  # noqa: SLF001
         try:
@@ -317,11 +329,7 @@ class NaverRecordMixin:
                         "strikeouts": _as_int(raw.get("kk")),
                         # ``bbhp`` is walks + hit-by-pitch combined, so the
                         # hit-by-pitch share is what remains after walks.
-                        "hit_batters": (
-                            max(_as_int(raw.get("bbhp")) - _as_int(raw.get("bb")), 0)
-                            if _as_int(raw.get("bbhp")) is not None and _as_int(raw.get("bb")) is not None
-                            else _as_int(raw.get("bbhp"))
-                        ),
+                        "hit_batters": _hit_batters(raw.get("bbhp"), raw.get("bb")),
                         "wins": _as_int(raw.get("w")),
                         "losses": _as_int(raw.get("l")),
                         "saves": _as_int(raw.get("s")),

@@ -104,7 +104,7 @@ class DynamicDataCrawler:
             # Match home team to ticketing rule
             home_name = None
             for key in TEAM_TICKET_RULES:
-                if key in g.home_team:
+                if g.home_team and key in g.home_team:
                     home_name = key
                     break
 
@@ -128,7 +128,7 @@ class DynamicDataCrawler:
 
             if existing_ticket:
                 # Update existing
-                existing_ticket.away_team = g.away_team
+                existing_ticket.away_team = g.away_team or ""
                 existing_ticket.stadium = g.stadium or ""
                 existing_ticket.open_time = open_time
                 existing_ticket.url = url

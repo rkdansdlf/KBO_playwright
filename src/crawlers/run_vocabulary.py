@@ -205,7 +205,7 @@ def run_facts(row: object) -> dict[str, object]:
     collected = bool((field("records_read") or 0) or (field("records_written") or 0))
     return {
         "status": str(status) if status is not None else None,
-        "refused": is_refusal(error_code=error_code, checkpoint=checkpoint),
+        "refused": is_refusal(error_code=error_code if isinstance(error_code, str) else None, checkpoint=checkpoint),
         "source_limited": is_source_limited(checkpoint),
         "collected": collected,
         "terminal": str(status) in {s.value for s in RunStatus if s.terminal},

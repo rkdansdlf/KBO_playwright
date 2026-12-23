@@ -214,9 +214,9 @@ class PlayerMovementCrawler:
                 run.error_message = f"years failed: {failed_years}"
                 logger.warning("[PLAYER_MOVEMENT] partial run, failed years: %s", failed_years)
                 if record_dead_letters:
-                    for year, exc in self._year_failures:
-                        _, code = classify_failure(exc)
-                        self._enqueue_dead_letter(run.run_id, str(year), code.value, str(exc), season=year)
+                    for year, failure in self._year_failures:
+                        _, code = classify_failure(failure)
+                        self._enqueue_dead_letter(run.run_id, str(year), code.value, str(failure), season=year)
                     # A drifted year is classified by the page read rather than by
                     # an exception, because nothing was raised: the page answered
                     # and what it answered was no longer the document.
