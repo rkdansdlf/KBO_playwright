@@ -192,7 +192,7 @@ game_lineups,2026,LG,리오스,56146,manual_match_rios_LG,manually_curated_20260
 game_batting_stats,2023,LG,고우석,2383,unique_profile_team_and_season_evidence,ambiguous_player_candidate_review_20260719
 game_lineups,2023,LG,고우석,2383,unique_profile_team_and_season_evidence,ambiguous_player_candidate_review_20260719
 game_pitching_stats,2021,KIA,김현수,69516,unique_profile_team_and_season_evidence,ambiguous_player_candidate_review_20260719
-game_pitching_stats,2021,LG,고우석,2383,unique_profile_team_and_season_evidence,ambiguous_player_candidate_review_20260719
+game_pitching_stats,2021,LG,고우석,67119,canonical_career_span_2017_2026,corrected_20261224_conflicts_with_2020_override
 game_pitching_stats,2021,LG,김대현,2207,unique_profile_team_and_season_evidence,ambiguous_player_candidate_review_20260719
 game_pitching_stats,2021,LG,김태형,2384,unique_profile_team_and_season_evidence,ambiguous_player_candidate_review_20260719
 game_pitching_stats,2021,LG,임준형,2678,unique_profile_team_and_season_evidence,ambiguous_player_candidate_review_20260719
@@ -424,7 +424,7 @@ player_season_pitching,2021,KT,지명성,51060,unique local game pitching eviden
 player_season_pitching,2021,KT,쿠에바스,69032,unique local game pitching evidence,local_game_pitching_stats
 player_season_pitching,2021,KT,하준호,78517,unique local game pitching evidence,local_game_pitching_stats
 player_season_pitching,2021,KT,한차현,51058,unique local game pitching evidence,local_game_pitching_stats
-player_season_pitching,2021,LG,고우석,2383,curated player ID override,curated_override
+player_season_pitching,2021,LG,고우석,67119,canonical_career_span_2017_2026,corrected_20261224
 player_season_pitching,2021,LG,고효준,72523,unique local game pitching evidence,local_game_pitching_stats
 player_season_pitching,2021,LG,김대유,60337,unique local game pitching evidence,local_game_pitching_stats
 player_season_pitching,2021,LG,김대현,2207,curated player ID override,curated_override
