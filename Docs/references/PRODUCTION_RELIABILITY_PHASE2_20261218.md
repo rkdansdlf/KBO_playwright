@@ -771,6 +771,17 @@ vs 게임 17승). 정재훈 2007은 basic2 원천 없이는 닫히지 않는다(
 4. `517531`을 가드(id + 333 + KH + AGGREGATED) 하에 삭제.
 5. 별도 연결 검증: 시즌 행 1개·343아웃, `quality_gate_check --year 2011`.
 
+### 5.33 D: 주간 state 복원 감지 잡 (`85c9777c`, 2026-12-24)
+
+- `src/scheduler/jobs/sentinel.py::state_check_weekly_job`:
+  - `ROLLBACK_SUSPECTED`·`IDENTITY_MISMATCH` → 경고(인시던트 `state:restore_detection`)
+  - `MATCH` → 같은 키로 회복 통지(경고가 영구히 남지 않도록)
+  - 원장이 없는 `UNKNOWN` → 로그만(새 호스트에서 매주 경고하는 소음을 피한다)
+  - 수리·재적용 없음(OBSERVE 전용)
+- `src/scheduler/registry.py` tier2에 **일요일 03:55** 등록(야간 체인 이후, 기존 슬롯과 비충돌).
+- 검증: 신규 6건 + 스케줄러 전체 **480 passed**, ruff clean.
+- **배포 필요**: 호스트 스케줄러에 반영되려면 다음 배포 때 이 커밋이 포함돼야 한다.
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
