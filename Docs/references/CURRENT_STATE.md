@@ -45,7 +45,7 @@
 | 게이트 | 결과 | 측정 |
 |---|---|---|
 | 회귀 팩 전역 (`--require-schema`) | 23 checks · **fail 2** (NULL 투수 8, 투구 불가능 결정 **37**) · warn 3 (pre-2001 2,119 · 팀 투구 67 · result without body 8,278) | 2026-12-21 |
-| 품질 게이트 45시즌 | 12-21: **깨끗한 시즌 14/45** (12-18은 10/45). 2026: `team_batting` **9** · `team_pitching` **2** mismatch (`ok=false`) — 12-18과 동일 | 12-21 |
+| 품질 게이트 45시즌 | 12-23: 2011 clean(재집계 후). 12-21: **깨끗한 시즌 14/45** (12-18은 10/45). 2026: `team_batting` **9** · `team_pitching` **2** mismatch (`ok=false`) — 12-18과 동일 | 12-21 |
 | 품질 게이트 한계 | 스윕이 다른 세션의 동시 편집 중에 실행돼 연도별 코드 버전이 섞였을 수 있다. 2026 값은 12-18과 정확히 일치해 재현됨 | 12-21 |
 | RAG 인덱스 감사 | 380,774 / damage **0** / incomplete **140** (embedding missing 119, stale 21) / deleted 15,219 / postings 게이트 exit 0 | 2026-12-21 |
 | RAG 커버리지 | missing **0** | 2026-12-21 |
