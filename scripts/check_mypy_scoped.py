@@ -193,6 +193,7 @@ SCOPED_FILES: tuple[str, ...] = (
     "src/validators/quality_gate_common.py",
     "src/validators/quality_gate_futures.py",
     "src/validators/quality_gate_season.py",
+    "src/validators/quality_gate_team.py",
     "src/validators/season_team_code.py",
     "scripts/maintenance/audit_pa_formula.py",
     "scripts/maintenance/resolve_null_player_ids_conservative.py",
