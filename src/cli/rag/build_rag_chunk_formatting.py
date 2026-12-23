@@ -188,8 +188,12 @@ def _derive_batting_metrics(batting: object) -> dict[str, float | None]:
     gdp = getattr(batting, "gdp", None)
 
     has_pa_or_ab = (ab_num is not None and ab_num > 0) or (pa_num is not None and pa_num > 0)
+    # XR is an event sum, not a rate: it stays meaningful when PA/AB are zero
+    # but hits/walks/HBP were recorded. Every other ratio below keeps its own
+    # has_pa_or_ab guard, so only XR changes for those rows.
+    has_xr_inputs = hits is not None or walks is not None or hbp is not None
     ratios: dict[str, float | None] = {}
-    if has_pa_or_ab:
+    if has_pa_or_ab or has_xr_inputs:
         ratios = BattingStatCalculator.calculate_ratios(
             {
                 "at_bats": ab_num or 0,
@@ -229,7 +233,7 @@ def _derive_batting_metrics(batting: object) -> dict[str, float | None]:
         babip = ratios.get("babip")
 
     xr = _numeric_or_none(extra.get("xr"))
-    if xr is None and has_pa_or_ab and (hits is not None or walks is not None or hbp is not None):
+    if xr is None and has_xr_inputs:
         xr = ratios.get("xr")
 
     return {
