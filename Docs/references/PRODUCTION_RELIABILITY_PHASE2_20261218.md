@@ -711,6 +711,17 @@ vs 게임 17승). 정재훈 2007은 basic2 원천 없이는 닫히지 않는다(
 (3) bega_AI의 `retire_cross_team_duplicates.py`를 그 프로젝트의 DB URL로 실행해야 한다.
 이는 KBO_playwright 밖의 저장소·DB이므로 명시적 지시 없이 수정하지 않는다.
 
+### 5.29 은퇴 실행의 DB 접근 실측 (2026-12-22)
+
+- Docker가 이 Mac에서 사용 가능해졌고 AI 스택 컨테이너가 실행 중이다.
+- `ai-chatbot` 컨테이너 환경: `AI_BASEBALL_DB_URL` = `host.docker.internal:57186/bega_dev`,
+  `POSTGRES_DB_URL` = `postgres:5432/bega_backend`(로컬 55437로 게시).
+- 은퇴 스크립트 드라이런은 **36개 은퇴 대상을 정확히 로드**했다(REVIEW_REQUIRED 37·KEEP 4 무시).
+- 그러나 `127.0.0.1:57186`은 TCP만 열려 있고 **PostgreSQL 핸드셰이크가 타임아웃**한다
+  (15432 SSH 터널과 같은 유형). 따라서 preflight·백업·전이는 아직 실행할 수 없다.
+- 해결: 57186 포워딩의 대상을 복구하거나 살아 있는 `AI_BASEBALL_DB_URL`을 제공해야 한다.
+  그때 같은 드라이런 → `--apply` → `finalize-pending` 순서로 진행한다.
+
 ## 8. 복원 감지와 수리 원장 설계
 
 ### 8.1 복원 감지 (`kbo state`, OBSERVE 전용)
