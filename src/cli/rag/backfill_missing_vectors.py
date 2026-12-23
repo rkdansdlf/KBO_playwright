@@ -1,4 +1,4 @@
-"""Embed the identities the Oracle copy could not supply, into the vector store.
+"""Embed the identities the sparse store could not supply, into the vector store.
 
 Reads the sparse store (``DATABASE_URL``), finds the ``ACTIVE`` identities the
 pgvector store does not hold, embeds their ``content`` with the configured

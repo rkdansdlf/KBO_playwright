@@ -24,7 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from src.db.engine import Engine, SessionLocal
 from src.models.game import Game, GameBattingStat, GamePitchingStat
 from src.models.player import PlayerSeasonBatting, PlayerSeasonPitching
-from src.repositories.oracle_upsert import upsert_model_by_unique_keys
+from src.repositories.dialect_upsert import upsert_model_by_unique_keys
 from src.utils.game_status import COMPLETED_LIKE_GAME_STATUSES
 
 if TYPE_CHECKING:

@@ -1,11 +1,10 @@
-"""Embed the identities the Oracle copy could not supply.
+"""Embed the identities the sparse store holds without a dense vector.
 
-The Oracle store is the vector source, but it is not the whole corpus. The
-sparse store keeps taking new rows after Oracle's last indexing run, so a small
-set of identities exists only there -- with ``embedding_vector`` NULL, which is
-exactly what the copy skipped. A finished copy is therefore still missing dense
-coverage for those rows, and ``verify_target`` will not catch it: every row it
-sees has a vector, it simply cannot know about rows that are absent.
+The sparse store is not the whole corpus by itself: rows are published there
+first, and the embedding column is filled afterwards. A set of identities can
+therefore exist only as text -- with the embedding NULL -- and ``verify_target``
+will not catch it: every row it sees has a vector, it simply cannot know about
+rows that are absent.
 
 They are embedded from their own content here, with the same provider, model,
 dimension and fingerprint the rest of the index was built with, so the gap closes
@@ -171,8 +170,8 @@ def _embed_batch(
     """Return the chunks with a validated embedding and builder-equivalent metadata.
 
     Only ``content`` is embedded: that is what ``build_rag_index`` sends, so a
-    row embedded here lands in the same neighbourhood as the 222,987 rows the
-    Oracle copy brought over.
+    row embedded here lands in the same neighbourhood as the rows indexed by the
+    regular build.
     """
     texts = [chunk.content for chunk in chunks]
     embeddings = embedding_service.get_embeddings_batch(texts)  # type: ignore[attr-defined]

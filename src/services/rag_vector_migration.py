@@ -1,30 +1,26 @@
-"""Copy Oracle dense vectors into a PostgreSQL pgvector store without re-embedding.
+"""Shape sparse-store RAG rows into pgvector rows and upsert them without re-embedding.
 
-Oracle holds 222,987 RAG chunks in ``KBO_APP.RAG_CHUNKS`` with a native
-``VECTOR`` column and an HNSW index on it; the pgvector store holds the same
-223,114 identities but only 167 embeddings. Re-embedding would spend money to
-reproduce bytes that already exist, and would leave the two stores holding
-vectors that differ for no reason -- so the vectors are copied as they are.
+The operational store keeps the chunk text, metadata and lifecycle status; the
+vector column is filled separately. Re-embedding every row would spend money to
+reproduce bytes that already exist, and would leave the two sides holding
+vectors that differ for no reason -- so rows are carried over as they are.
 
 Three details are worth stating up front, because each one silently corrupts a
 destination when it is wrong:
 
-* The source column is a native ``VECTOR``. The driver returns it as a float32
-  ``array('f')``, which is serialized to the ``[0.1,...]`` text form pgvector
-  accepts. A vector whose length is not the target dimension is rejected here
-  rather than becoming a NULL embedding that reads as "indexed" while being
-  unsearchable.
-* ``DELETED`` rows are copied with their status intact. Retrieval already
-  excludes them, and rewriting them as ``ACTIVE`` would resurrect tombstones.
-* The source has no ``document_type``/``game_date`` columns -- those live inside
-  the ``META`` JSON document -- while the pgvector schema wants them as real
-  columns so retrieval can filter on them. They are promoted on the way in, and
-  the whole META document is kept alongside.
+* The source vector may arrive as a driver array or as text. A vector whose
+  length is not the target dimension is rejected here rather than becoming a
+  NULL embedding that reads as "indexed" while being unsearchable.
+* ``DELETED`` rows keep their status. Retrieval already excludes them, and
+  rewriting them as ``ACTIVE`` would resurrect tombstones.
+* The source keeps ``document_type``/``game_date`` inside the ``META`` JSON
+  document, while the destination wants them as real columns so retrieval can
+  filter on them. They are promoted on the way in, and the whole META document
+  is kept alongside.
 
 Writes are batched and idempotent: the upsert keys on
-``(source_table, source_row_id)``, so an interrupted run resumes by passing the
-last committed Oracle ``id`` back as ``after_id`` and re-running never
-duplicates.
+``(source_table, source_row_id)``, so an interrupted run resumes from the last
+committed id and re-running never duplicates.
 """
 
 from __future__ import annotations
@@ -105,7 +101,7 @@ _ZERO_VECTOR_SQL = text(
 
 @dataclass(frozen=True)
 class SourceChunk:
-    """One Oracle RAG row already shaped for the pgvector destination."""
+    """One RAG row already shaped for the pgvector destination."""
 
     source_id: int
     season_year: int | None
@@ -296,7 +292,7 @@ def vector_literal(values: Sequence[float], *, dimension: int = EMBEDDING_DIMENS
 
 
 def chunk_from_row(row: Mapping[str, Any]) -> SourceChunk:
-    """Convert one Oracle row mapping into a :class:`SourceChunk`."""
+    """Convert one RAG row mapping into a :class:`SourceChunk`."""
     return SourceChunk(
         source_id=int(row["id"]),
         season_year=row.get("season_year"),

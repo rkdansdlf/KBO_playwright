@@ -223,7 +223,7 @@ resolved / ignored = terminal
 |---|---|---|
 | 00:00 | `crawl_daily_games` | DAILY_LOCK |
 | 00:30 standings → 00:45 team defense → 01:00 rankings → 01:15 auto_heal → 01:30 heal_pbp → 01:45 integrity | 야간 체인 | MAINTENANCE_LOCK |
-| 02:00 RAG publish → 02:10 source_coverage → 02:30 rag_vector_backfill → 02:40 sparse_terms_catchup | RAG 체인 | MAINTENANCE_LOCK |
+| 02:00 RAG publish → 02:10 source_coverage → 02:30 rag_vector_backfill | RAG 체인 | MAINTENANCE_LOCK |
 | 06:05~06:45 | rag_audit / coverage / identity / schema_drift / snapshot_drift | MAINTENANCE_LOCK |
 | 10분마다 | `heartbeat_ping` (`sentinel.py:197`, 외부 dead-man's switch) | 없음(의도적) |
 | 15분마다 | `db_reachability_check` | 없음 |

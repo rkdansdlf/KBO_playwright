@@ -97,6 +97,13 @@ KIND_APPEND_ONLY = "append_only"
 KIND_SCHEMA = "schema"
 KIND_ROW_COUNT = "row_count"
 
+#: How a fingerprint's direction is judged.
+FINGERPRINT_INVARIANT = "invariant"
+"""A repaired value: any change means the repair is no longer present."""
+
+FINGERPRINT_DEFECT_BASELINE = "defect_baseline"
+"""A known defect backlog: a decrease is progress, an increase is a regression."""
+
 #: Delta classifications.
 DELTA_MATCH = "match"
 DELTA_REGRESSION = "regression"
@@ -174,6 +181,7 @@ class FingerprintSpec:
     name: str
     description: str
     sql: str
+    direction: str = FINGERPRINT_INVARIANT
 
 
 DEFAULT_FINGERPRINTS: tuple[FingerprintSpec, ...] = (
@@ -203,8 +211,9 @@ DEFAULT_FINGERPRINTS: tuple[FingerprintSpec, ...] = (
     ),
     FingerprintSpec(
         "null_player_id_pitching",
-        "Game pitching rows without a player_id (8 known, unresolved by design).",
+        "Game pitching rows without a player_id (a known backlog, not a repaired value).",
         "select count(*) from game_pitching_stats where player_id is null",
+        FINGERPRINT_DEFECT_BASELINE,
     ),
     FingerprintSpec(
         "psb_2026_walks_hbp_null",
@@ -628,22 +637,37 @@ def _compare_contract(trusted: dict[str, Any], observed: dict[str, Any]) -> Delt
     return Delta(key, "contract", trusted, observed, DELTA_MATCH)
 
 
-def _compare_fingerprint(name: str, trusted: object, observed: object) -> Delta:
+def _compare_fingerprint(name: str, trusted: object, observed: object, direction: str = FINGERPRINT_INVARIANT) -> Delta:
     """Compare a repair fingerprint with its approved value.
 
     The fingerprint must still hold even when the ids kept growing.
 
     As with markers, ``None`` is a measured empty value. Only an absent key
     (``observed is _MISSING``) means unmeasurable.
+
+    A ``defect_baseline`` fingerprint is a known backlog, not a repaired value:
+    a decrease is progress and an increase is the regression. Measured values
+    only -- a non-numeric fingerprint keeps the invariant judgement.
     """
+    key = f"fingerprint:{name}"
     if observed is _MISSING:
-        return Delta(f"fingerprint:{name}", "fingerprint", trusted, None, DELTA_UNAVAILABLE, "not measurable")
+        return Delta(key, "fingerprint", trusted, None, DELTA_UNAVAILABLE, "not measurable")
     if trusted == observed:
-        return Delta(f"fingerprint:{name}", "fingerprint", trusted, observed, DELTA_MATCH)
+        return Delta(key, "fingerprint", trusted, observed, DELTA_MATCH)
     if trusted is None:
-        return Delta(f"fingerprint:{name}", "fingerprint", trusted, observed, DELTA_MATCH, "first value appeared")
+        return Delta(key, "fingerprint", trusted, observed, DELTA_MATCH, "first value appeared")
+    numeric = (
+        isinstance(trusted, int | float)
+        and isinstance(observed, int | float)
+        and not isinstance(trusted, bool)
+        and not isinstance(observed, bool)
+    )
+    if direction == FINGERPRINT_DEFECT_BASELINE and numeric:
+        if observed < trusted:
+            return Delta(key, "fingerprint", trusted, observed, DELTA_MATCH, "defect backlog decreased: progress")
+        return Delta(key, "fingerprint", trusted, observed, DELTA_REGRESSION, "defect backlog increased")
     return Delta(
-        f"fingerprint:{name}",
+        key,
         "fingerprint",
         trusted,
         observed,
@@ -708,8 +732,16 @@ def compare_states(
                 )
             )
     deltas.append(_compare_contract(trusted.contract, observed.contract))
+    directions = {spec.name: spec.direction for spec in DEFAULT_FINGERPRINTS}
     for name, value in trusted.fingerprints.items():
-        deltas.append(_compare_fingerprint(name, value, observed.fingerprints.get(name, _MISSING)))
+        deltas.append(
+            _compare_fingerprint(
+                name,
+                value,
+                observed.fingerprints.get(name, _MISSING),
+                directions.get(name, FINGERPRINT_INVARIANT),
+            )
+        )
 
     explained = {str(item.get("signature")) for item in explanations if item.get("signature")}
     regressions = [d for d in deltas if d.classification == DELTA_REGRESSION]

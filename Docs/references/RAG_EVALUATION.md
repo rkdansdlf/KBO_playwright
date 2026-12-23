@@ -184,7 +184,12 @@ The current live Oracle audit therefore reports `207,435` identities and
 the operator confirms whether these 165 rows are part of the permanent
 production corpus.
 
-### Oracle Sparse Term Index (2026-08-22)
+### Oracle Sparse Term Index (2026-08-22) — 2026-12-23 제거
+
+> **제거됨**: Oracle ADB 쓰기 경로와 함께 `RAG_CHUNK_TERMS` postings 인덱스,
+> `build_oracle_sparse_index`, 스케줄러 `sparse_terms_catchup_job`, `RAG_ORACLE_SPARSE_MODE`
+> 가 제거되었습니다. PostgreSQL sparse 검색은 `content_tsv` / GIN 이 담당합니다.
+> 아래는 당시의 설계·측정 기록입니다.
 
 Oracle Text is unavailable in the production service, so the opt-in sparse
 term path uses the derived `RAG_CHUNK_TERMS` postings table. Migrations
@@ -327,27 +332,6 @@ cycle preserved the quality metrics and reported p95 values of `512ms`,
 permanent latency SLO remains pending. The post-cycle audit grew to `221,565`
 rows with `postings_missing=0`, `consistent=true`, and zero unexplained
 tombstones.
-
-Postings freshness is operationally guarded:
-
-```bash
-# Daily 02:40 KST job — insert-only resume after the last indexed chunk
-python3 -m src.cli.rag.build_oracle_sparse_index --apply --catch-up --batch-size 40
-
-# Coverage gate — fails when retrievable chunks lack postings
-python3 -m src.cli.audit_rag_index --require-nonempty --require-postings --json
-```
-
-`sparse_terms_catchup_job` runs after the 02:00 incremental publish so chunks
-added without the terms flag are indexed on the same schedule;
-`--catch-up` resolves the resume point from `max(rag_chunk_id)` and never
-rewrites existing postings (the Oracle delete-then-reinsert path deadlocks).
-The audit reports `postings_missing` on every run and `--require-postings`
-turns any gap into an exit-code failure for CI/alerting.
-APScheduler loads jobs at process startup, so a running scheduler must be
-restarted once before the 02:40 registration takes effect (Windows host:
-`Docs/runbooks/WINDOWS_SCHEDULER.md` §5); until then run the catch-up command
-above manually after each publish.
 
 Audit the awards source path before attempting a production save:
 

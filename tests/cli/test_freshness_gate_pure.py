@@ -461,3 +461,37 @@ class TestApplyFreshnessDateFilter:
         query = MagicMock()
         result = _apply_freshness_date_filter(query, target_date=None, days=None, max_hours=None)
         assert result == query
+
+
+class TestReviewWpaWindow:
+    """Review WPA is a day-of artifact: only recent games are required to have it."""
+
+    @staticmethod
+    def _session() -> MagicMock:
+        session = MagicMock()
+        session.query.return_value.filter.return_value.first.return_value = None
+        return session
+
+    @staticmethod
+    def _game(days_ago: int) -> object:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            game_id="20260101AAAA0",
+            game_date=datetime.now(KST).date() - timedelta(days=days_ago),
+        )
+
+    def test_a_recent_game_without_review_is_flagged(self) -> None:
+        issues = _empty_issue_map()
+        _check_review_summary(self._session(), self._game(1), issues)
+        assert issues["missing_review_wpa"] == ["20260101AAAA0"]
+
+    def test_the_window_boundary_is_still_checked(self) -> None:
+        issues = _empty_issue_map()
+        _check_review_summary(self._session(), self._game(30), issues)
+        assert issues["missing_review_wpa"] == ["20260101AAAA0"]
+
+    def test_an_older_game_without_review_is_not_flagged(self) -> None:
+        issues = _empty_issue_map()
+        _check_review_summary(self._session(), self._game(31), issues)
+        assert issues["missing_review_wpa"] == []

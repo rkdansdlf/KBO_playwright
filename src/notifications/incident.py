@@ -30,11 +30,10 @@ mutation.
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from src.models.notification_incident import (
@@ -247,8 +246,6 @@ class IncidentManager:
             from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
             statement = sqlite_insert(NotificationIncident).values(**values).on_conflict_do_nothing()
-        elif dialect == "oracle":
-            return self._oracle_merge_insert(values)
         else:
             # Unknown dialect: fall back to a savepoint-scoped insert and catch the
             # unique violation. Safe on dialects with real SAVEPOINT semantics.
@@ -262,38 +259,6 @@ class IncidentManager:
         # A skipped insert returns no row, which is the one thing rowcount cannot
         # be trusted to report on every driver.
         return self.session.execute(statement.returning(NotificationIncident.id)).first() is not None
-
-    def _oracle_merge_insert(self, values: dict[str, object]) -> bool:
-        """Oracle `MERGE` equivalent of INSERT ... ON CONFLICT DO NOTHING."""
-        columns = (
-            "incident_key",
-            "source",
-            "component",
-            "severity",
-            "state",
-            "title",
-            "message",
-            "details_hash",
-            "occurrence_count",
-            "notification_count",
-            "first_opened_at",
-            "last_seen_at",
-            "metadata",
-        )
-        column_list = ", ".join(columns)
-        bind_list = ", ".join(f":{name}" for name in columns)
-        statement = text(
-            "MERGE INTO notification_incidents t "  # noqa: S608 - fixed literal column tuple, bound values
-            "USING (SELECT :incident_key AS incident_key FROM dual) s "
-            "ON (t.incident_key = s.incident_key) "
-            "WHEN NOT MATCHED THEN INSERT "
-            f"({column_list}) VALUES ({bind_list})",
-        )
-        payload = dict(values)
-        metadata_value = payload.pop("metadata_json", None)
-        payload["metadata"] = json.dumps(metadata_value) if metadata_value else None
-        result = self.session.execute(statement, payload)
-        return bool(result.rowcount)
 
     def _recover_from_create_race(
         self,

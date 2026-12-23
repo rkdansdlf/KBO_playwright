@@ -614,9 +614,15 @@ class TestUpstreamImpactRanking:
         so each crawler claimed the other's readers. The step knows which result
         goes where -- the repository it hands each one to -- and that is the only
         evidence that can separate them.
+
+        Neither crawler module writes a model itself any more: the step owns
+        persistence through ``PlayerSeasonFieldingRepository`` and
+        ``PlayerSeasonBaserunningRepository``, and the legacy CLI save path --
+        whose Oracle-only ORM branch was the last direct write -- is gone. A
+        shared caller therefore credits neither crawler with the other's table.
         """
-        assert written_models("baserunning_stats_crawler") == {"PlayerSeasonBaserunning"}
-        assert written_models("fielding_stats_crawler") == {"PlayerSeasonFielding"}
+        assert written_models("baserunning_stats_crawler") == frozenset()
+        assert written_models("fielding_stats_crawler") == frozenset()
 
     def test_another_crawlers_result_stops_at_the_derivation(self) -> None:
         """Deriving from one crawler's rows does not adopt another's fetch.

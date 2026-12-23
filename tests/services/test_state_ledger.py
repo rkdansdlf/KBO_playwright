@@ -391,6 +391,42 @@ class TestComparisonPrimitives:
         assert len(names) == len(set(names))
         assert "allstar_season_rows" in names
 
+
+class TestFingerprintDirection:
+    """A repaired value and a defect backlog are judged in different directions."""
+
+    def test_an_invariant_regresses_on_any_change(self) -> None:
+        decreased = state_ledger._compare_fingerprint("x", 8, 6)
+        increased = state_ledger._compare_fingerprint("x", 6, 8)
+        assert decreased.classification == state_ledger.DELTA_REGRESSION
+        assert increased.classification == state_ledger.DELTA_REGRESSION
+
+    def test_a_defect_baseline_can_decrease(self) -> None:
+        delta = state_ledger._compare_fingerprint("x", 8, 6, state_ledger.FINGERPRINT_DEFECT_BASELINE)
+        assert delta.classification == state_ledger.DELTA_MATCH
+        assert "progress" in delta.detail
+
+    def test_a_defect_baseline_increase_is_the_regression(self) -> None:
+        delta = state_ledger._compare_fingerprint("x", 6, 24, state_ledger.FINGERPRINT_DEFECT_BASELINE)
+        assert delta.classification == state_ledger.DELTA_REGRESSION
+
+    def test_a_defect_baseline_that_matches_is_a_match(self) -> None:
+        delta = state_ledger._compare_fingerprint("x", 24, 24, state_ledger.FINGERPRINT_DEFECT_BASELINE)
+        assert delta.classification == state_ledger.DELTA_MATCH
+
+    def test_a_non_numeric_defect_baseline_keeps_the_invariant_judgement(self) -> None:
+        delta = state_ledger._compare_fingerprint("x", "a", "b", state_ledger.FINGERPRINT_DEFECT_BASELINE)
+        assert delta.classification == state_ledger.DELTA_REGRESSION
+
+    def test_null_player_id_pitching_is_a_defect_baseline(self) -> None:
+        spec = next(spec for spec in DEFAULT_FINGERPRINTS if spec.name == "null_player_id_pitching")
+        assert spec.direction == state_ledger.FINGERPRINT_DEFECT_BASELINE
+
+    def test_the_other_default_fingerprints_stay_invariants(self) -> None:
+        directions = {spec.name: spec.direction for spec in DEFAULT_FINGERPRINTS}
+        assert directions["allstar_season_rows"] == state_ledger.FINGERPRINT_INVARIANT
+        assert directions["psb_2026_walks_hbp_null"] == state_ledger.FINGERPRINT_INVARIANT
+
     def test_verdict_exit_codes_are_distinct(self) -> None:
         assert Verdict(state_ledger.VERDICT_MATCH).exit_code == 0
         assert Verdict(state_ledger.VERDICT_ROLLBACK).exit_code == 1

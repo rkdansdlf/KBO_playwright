@@ -1,4 +1,4 @@
-"""Dialect-neutral fallback upsert used by Oracle-backed repositories."""
+"""Dialect-neutral fallback upsert for repositories without a native conflict clause."""
 
 from __future__ import annotations
 

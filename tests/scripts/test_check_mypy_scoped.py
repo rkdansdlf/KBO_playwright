@@ -27,7 +27,8 @@ class TestClassifyMypyResult:
         assert attributed == [_scoped_line()]
 
     def test_error_only_in_a_transitive_dependency_is_ignored(self) -> None:
-        output = "src/repositories/game_save.py:40: error: Incompatible types  [assignment]\n"
+        """A file outside the allowlist is a dependency, not a certified module."""
+        output = "src/transitive_dependency_example.py:40: error: Incompatible types  [assignment]\n"
 
         assert classify_mypy_result(1, output) == (0, [])
 

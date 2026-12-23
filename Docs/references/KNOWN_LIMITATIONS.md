@@ -51,6 +51,50 @@ A second class stored season innings/PA *below* the sum of the game rows.
 
 ---
 
+## Freshness gate `missing_review_wpa`: 30-day operational window (2026-12-23)
+
+**Status**: Policy codified (`f1d80813`). Historical gap accepted.
+
+`daily_review_batch` generates `리뷰_WPA` summaries only for same-day games
+whose relay validation is trusted, and it does not backfill historical seasons
+(283 rows total in `game_summary`, including 111 across Aug-Oct 2026).
+`src/services/freshness_gate.py::_check_review_summary` now restricts the
+`missing_review_wpa` check to games within the last 30 days
+(`REVIEW_WPA_WINDOW_DAYS`), while undated rows are still checked. This aligns
+the gate with its 12-hour operational freshness SLA; historical seasons
+without `리뷰_WPA` remain a known limitation rather than a freshness failure.
+
+---
+
+## QualityGate row selection, 0-PA appearances, and team rollup preservation (2026-12-23)
+
+**Status**: Documented; no gate-rule rewrite.
+
+- **Traded-player single-row selection (1 case across 45 seasons):**
+  `QualityGate._cumulative_map` deterministically collapses multiple rows per
+  player-season to one row before comparing against the player's full-season
+  game sum. Across all 45 seasons, only **1** mismatch is a pure multi-team
+  split illusion (`2001` player `2453`: `LG` 59 outs + `SSG` 86 outs = 145,
+  matching the game sum; the rows are also noted in the pitching section
+  above). Keeping the determinism contract avoids weakening the source-priority
+  and duplicate-code tiebreaks; traded-player splits are read by summing valid
+  distinct-team rows operationally.
+- **0-PA pitcher batting appearances (3 cases):** `2018` 함덕주 (3G),
+  `2018` 장필준 (1G) and `2023` 고우석 (1G) appear in `game_batting_stats` with
+  `0 PA / 0 AB / 0 H`. All-zero `player_season_batting` rows are intentionally
+  not created, so the gate's `Missing cumulative record` for these three is
+  expected. Genuine missing rows created on 2026-12-23 (4 rows: `2017` 박성한
+  4 PA, `2007` 신승현 3 outs, `2014` 박정배 105 outs, `2025` 서진용 4 outs)
+  used `--create-missing` with two guards; backup
+  `season_row_create_20261223T011023.csv`.
+- **Team rollup preservation after the 4-row creation:**
+  `recalc_team_stats --save` was intentionally withheld for `2014` and `2025`.
+  It would reconcile `2014` SSG (+105 outs) and `2025` SSG (+4 outs) but would
+  overwrite official team W/L (`2014` 65/70, `2025` 76/68) with incomplete
+  player-summed W/L (`73/82`, `46/31`).
+
+---
+
 ## All-Star game stats are not merged into regular-season rows (2026-12-23)
 
 **Status**: Investigated; no regular-season stat contamination found, no
