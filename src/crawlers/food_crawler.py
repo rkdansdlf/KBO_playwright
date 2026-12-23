@@ -58,6 +58,10 @@ TEAM_FOOD_SOURCES: dict[str, dict[str, Any]] = {
     # LT's old URL (giantsclub.com/food) answers HTTP 200 with the site's
     # "page removed" screen (measured 2026-12-07); the stadium guide page
     # (pcode=207) is the live page and carries the 롯데리아 광장점 menu.
+    # Since 2026-12-24 the whole site redirects to close.html ("운영 중단 안내",
+    # "시즌을 준비하고 있습니다"), so an empty parse there is the site's state,
+    # not a parser regression -- see ``CLOSED_SITE_MARKERS``. The source stays
+    # registered so the crawl resumes by itself when the site reopens.
     "LT": {
         "source_key": "lotte_giants_fnb",
         "stadium_id": "SAJIK",
@@ -66,6 +70,12 @@ TEAM_FOOD_SOURCES: dict[str, dict[str, Any]] = {
 }
 
 MENU_PATTERN = re.compile(r"([가-힣a-zA-Z0-9\s]{2,30})\s*:?\s*(\d{1,3}(?:,\d{3})*)\s*(?:원)")
+
+#: Text a team site shows while it is shut down. The Lotte Giants site redirects
+#: every page to its closure screen, so a menu parse there is empty by design.
+#: Only a page that says so is exempt from ``PARSE_EMPTY``: an empty page without
+#: one of these markers is still a parser regression and must stay a failure.
+CLOSED_SITE_MARKERS: tuple[str, ...] = ("운영 중단 안내", "종료 안내")
 
 
 class FoodCrawler(BaseHttpCrawler):
@@ -313,11 +323,35 @@ class FoodCrawler(BaseHttpCrawler):
             # attempt either. Without this the empty parse passed silently and
             # the run closed as `success` with `records_written=0`, which is
             # how three unusable sources stayed invisible for a month.
+            if self._is_closed_site(html):
+                # The site says it is shut. That is not a failure this run can
+                # fix by retrying, and reporting it daily turns a real signal
+                # into noise. Keep it out of the ledger and the DLQ; the source
+                # stays registered, so the crawl resumes when the site reopens.
+                logger.info(
+                    "[FOOD] %s source is closed at %s; skipping without a failure",
+                    team_code,
+                    info["url"],
+                )
+                return []
             self._team_failures.append(
                 (team_code, FailureCode.PARSE_EMPTY.value, f"no menu items found at {info['url']}"),
             )
             logger.warning("[FOOD] %s returned no menu items at %s", team_code, info["url"])
         return vendors
+
+    def _is_closed_site(self, html: str) -> bool:
+        """Return whether the page is the site's shutdown notice.
+
+        Args:
+            html: The fetched page.
+
+        Returns:
+            True when the page announces an operational shutdown.
+
+        """
+        text = BeautifulSoup(html, "html.parser").get_text(separator=" ", strip=True)
+        return any(marker in text for marker in CLOSED_SITE_MARKERS)
 
     def _parse_food_page(self, html: str, info: dict) -> list[dict[str, Any]]:
         soup = BeautifulSoup(html, "html.parser")

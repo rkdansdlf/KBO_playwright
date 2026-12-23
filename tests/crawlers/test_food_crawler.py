@@ -8,6 +8,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from src.crawlers.failure_taxonomy import FailureCode
 from src.crawlers.food_crawler import TEAM_FOOD_SOURCES, FoodCrawler
 from src.crawlers.result import CrawlOutcome, CrawlResult
 from src.models.crawl_dead_letter import CrawlDeadLetter
@@ -122,6 +123,40 @@ class TestFoodCrawlerOperations:
 
         assert vendors == []
         assert any("structure changed" in record.getMessage() for record in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_a_closed_site_is_skipped_without_a_failure(self):
+        """The Lotte site redirects to its shutdown notice; that is not a defect."""
+        crawler = FoodCrawler()
+        crawler._http.fetch_text = AsyncMock(
+            return_value=CrawlResult.success(
+                "<html><body>운영 중단 안내 이미지. 시즌을 준비하고 있습니다.</body></html>",
+                http_status=200,
+                url="https://www.giantsclub.com/close.html",
+            ),
+        )
+
+        vendors = await crawler._crawl_team_food("LT", TEAM_FOOD_SOURCES["LT"])
+
+        assert vendors == []
+        assert crawler._team_failures == []
+
+    @pytest.mark.asyncio
+    async def test_an_empty_page_without_the_closure_notice_still_fails(self):
+        """Exempting the closure page must not exempt a parser regression."""
+        crawler = FoodCrawler()
+        crawler._http.fetch_text = AsyncMock(
+            return_value=CrawlResult.success(
+                "<html><body>메뉴 정보가 없습니다.</body></html>",
+                http_status=200,
+                url="https://www.giantsclub.com/html/?pcode=207",
+            ),
+        )
+
+        vendors = await crawler._crawl_team_food("LT", TEAM_FOOD_SOURCES["LT"])
+
+        assert vendors == []
+        assert [failure[1] for failure in crawler._team_failures] == [FailureCode.PARSE_EMPTY.value]
 
     @pytest.mark.asyncio
     async def test_run_saves_filtered_team_results(self):
