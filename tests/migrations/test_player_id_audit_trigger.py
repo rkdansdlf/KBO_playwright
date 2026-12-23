@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from src.db.sql_statements import split_sql_statements
+
 ROOT = Path(__file__).resolve().parents[2]
 SQLITE_MIGRATION = ROOT / "migrations/sqlite/075_audit_player_id_changes.sql"
 POSTGRES_MIGRATION = ROOT / "migrations/postgresql/074_audit_player_id_changes.sql"
@@ -97,6 +99,15 @@ class TestPostgresMigration:
     def test_it_only_records_an_actual_change(self) -> None:
         sql = POSTGRES_MIGRATION.read_text(encoding="utf-8")
         assert "NEW.player_id IS DISTINCT FROM OLD.player_id" in sql
+
+    def test_the_runner_splits_it_into_whole_statements(self) -> None:
+        """The function body must survive the migration runner's scanner."""
+        statements = split_sql_statements(POSTGRES_MIGRATION.read_text(encoding="utf-8"))
+        functions = [statement for statement in statements if "CREATE OR REPLACE FUNCTION" in statement]
+        assert len(functions) == 1
+        assert functions[0].rstrip().endswith("LANGUAGE plpgsql")
+        assert "END;" in functions[0]
+        assert sum("CREATE TRIGGER" in statement for statement in statements) == 2
 
 
 if __name__ == "__main__":

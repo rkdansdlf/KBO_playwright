@@ -10,8 +10,13 @@
 -- It records rather than rejects: setting player_id is a legitimate repair
 -- (merges, backfills), and a trigger that blocks it would push the repair to
 -- raw SQL elsewhere. The audit trail is the durable evidence.
+--
+-- The function body is single-quoted on purpose: the migration runner's
+-- statement scanner does not understand dollar quoting ($$), so a dollar-quoted
+-- body is split at its inner semicolons. tests/migrations/test_player_id_audit_trigger.py
+-- asserts the split.
 
-CREATE OR REPLACE FUNCTION log_player_id_change() RETURNS trigger AS $$
+CREATE OR REPLACE FUNCTION log_player_id_change() RETURNS trigger AS '
 BEGIN
     IF NEW.player_id IS DISTINCT FROM OLD.player_id THEN
         INSERT INTO correction_audit_trail (
@@ -22,21 +27,20 @@ BEGIN
             NEW.game_id,
             TG_TABLE_NAME,
             NEW.id::text,
-            'player_id',
+            ''player_id'',
             OLD.player_id::text,
-            'trigger',
+            ''trigger'',
             NEW.player_id::text,
-            'trigger',
-            'player_id changed by ' || current_user || '/'
-                || coalesce(current_setting('application_name', true), ''),
+            ''trigger'',
+            ''player_id changed by '' || current_user || ''/'' || coalesce(current_setting(''application_name'', true), ''unknown''),
             1.0,
-            (now() AT TIME ZONE 'UTC'),
-            (now() AT TIME ZONE 'UTC')
+            (now() AT TIME ZONE ''UTC''),
+            (now() AT TIME ZONE ''UTC'')
         );
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+' LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS trg_audit_player_id_change ON game_batting_stats;
 CREATE TRIGGER trg_audit_player_id_change
