@@ -425,3 +425,17 @@ B8 적용 후 남은 REVIEW 273행(타격 171 · 투구 102)은 **자동 처리�
   빨간불이 된다. 커버리지가 변하는 사건(원천 복구)에 수동으로 실행한다.
 - **현재 상태 기록**: 2026-12-23 기준 마지막 재감사에서 타격 REVIEW 171 · 투구 REVIEW 103,
   그중 18행은 B8로 처리됐고 나머지가 이 정책의 대상이다.
+
+### 13.8 후속 트랙 조정 결과 (2026-12-23)
+
+- **일반 RAG 고아 135개(타격 10 · 투구 125)**: 병행 세션의 `RAG_IDENTITY_PHASE_B_PLAN.md` §14가
+  `player_season_batting/pitching`의 레거시·분할 청크를 "생성기 고도화 전까지 단순 재키나 삭제를
+  엄격히 차단(Fail-Closed)"으로 규정하고 있다. 따라서 이 계획에서는 **삭제하지 않는다**. 올스타
+  범위(EA/WE·placeholder·47청크)만 이미 정리됐다.
+- **placeholder `player_basic` 6행**: `scripts/maintenance/audit_pseudo_players.py`를 읽기 전용으로
+  실행한 결과 의사 선수 98행 중 **경기 증거로 유일하게 결정된 행 0건**이었다
+  (`no_counterpart` 58 · `no_game_overlap` 28 · `no_game_refs` 9 · `ambiguous_game_overlap` 2 ·
+  `partial_unique_overlap` 1). 현재 증거로는 병합을 정당화할 수 없어 **유지**한다.
+- **`state` 지문**: `null_player_id_pitching`이 6 → 23 → 24로 계속 변한다(20초 간격 재조회 24/24).
+  리졸버 드라이런에서 24행 중 23행이 동명이인으로 모호하고 수아레즈(LG, 2021) 1행만 유일 해석된다.
+  병행 세션의 수리가 끝난 뒤 원인을 확인하고 원장을 갱신한다.
