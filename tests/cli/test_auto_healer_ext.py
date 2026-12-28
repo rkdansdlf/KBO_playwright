@@ -37,15 +37,42 @@ def _session_factory() -> tuple[MagicMock, MagicMock]:
     return MagicMock(return_value=context), session
 
 
-def _db_factory(rows: list) -> MagicMock:
+def _db_factory(rows: list, dialect_name: str = "sqlite") -> MagicMock:
     session = MagicMock()
     result = MagicMock()
     result.fetchall.return_value = rows
     session.execute.return_value = result
+    # ``session.get_bind().dialect.name`` -- the PBP scan reads this to pick
+    # ``->>`` (PostgreSQL) or ``json_extract`` (SQLite) for source_payload.
+    bind = MagicMock()
+    bind.dialect.name = dialect_name
+    session.get_bind.return_value = bind
     ctx = MagicMock()
     ctx.__enter__.return_value = session
     ctx.__exit__.return_value = False
     return MagicMock(return_value=ctx)
+
+
+class TestPbpScanDialectContract:
+    """The nightly 01:30 heal_pbp run died on PostgreSQL because the scan used
+    SQLite's ``json_extract``. The SQL must branch on the bind's dialect.
+    """
+
+    def test_postgresql_bind_uses_the_arrow_operator(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        factory = _db_factory([], dialect_name="postgresql")
+        monkeypatch.setattr(auto_healer, "SessionLocal", factory)
+        _find_unverified_pbp_games(lookback_days=3)
+        sql = str(factory.return_value.__enter__.return_value.execute.call_args[0][0])
+        assert "source_payload->>'pbp_validation_status'" in sql
+        assert "json_extract" not in sql
+
+    def test_sqlite_bind_keeps_json_extract(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        factory = _db_factory([], dialect_name="sqlite")
+        monkeypatch.setattr(auto_healer, "SessionLocal", factory)
+        _find_unverified_pbp_games(lookback_days=3)
+        sql = str(factory.return_value.__enter__.return_value.execute.call_args[0][0])
+        assert "json_extract(m.source_payload" in sql
+        assert "->>" not in sql
 
 
 def _row(payload: object, game_id: str = "G1") -> SimpleNamespace:

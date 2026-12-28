@@ -782,27 +782,38 @@ def _find_unverified_pbp_games(lookback_days: int = 3) -> list[dict]:
     """
     cutoff = (datetime.now(KST).date() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
 
-    query = text(
-        """
-        SELECT
-
-            g.game_id,
-            g.game_date,
-            g.away_team,
-            g.home_team,
-            m.source_payload
-        FROM game g
-        JOIN game_metadata m ON g.game_id = m.game_id
-        WHERE g.game_status IN ('COMPLETED', 'DRAW')
-          AND g.game_date >= :cutoff
-          AND json_extract(m.source_payload, '$.pbp_validation_status') = 'unverified'
-        ORDER BY g.game_date, g.game_id
-        """,
-    )
-
-    results = []
+    # ``json_extract`` is SQLite-only; the production database is PostgreSQL,
+    # whose ``json`` column answers ``->>`` instead. Measured 2026-12-29: the
+    # nightly 01:30 heal_pbp run died with ``function json_extract(json,
+    # unknown) does not exist`` on this line, leaving 1,502 unverified games
+    # unhealed. The dialect is read from the bind so the same code serves both.
     with SessionLocal() as session:
+        dialect_name = getattr(getattr(session.get_bind(), "dialect", None), "name", "sqlite")
+        status_filter = (
+            "m.source_payload->>'pbp_validation_status' = 'unverified'"
+            if dialect_name == "postgresql"
+            else "json_extract(m.source_payload, '$.pbp_validation_status') = 'unverified'"
+        )
+        query = text(
+            f"""
+            SELECT
+
+                g.game_id,
+                g.game_date,
+                g.away_team,
+                g.home_team,
+                m.source_payload
+            FROM game g
+            JOIN game_metadata m ON g.game_id = m.game_id
+            WHERE g.game_status IN ('COMPLETED', 'DRAW')
+              AND g.game_date >= :cutoff
+              AND {status_filter}
+            ORDER BY g.game_date, g.game_id
+            """,  # noqa: S608 -- status_filter is a dialect literal, cutoff is bound
+        )
         rows = session.execute(query, {"cutoff": cutoff}).fetchall()
+
+        results = []
         for row in rows:
             payload = row.source_payload
             if isinstance(payload, str):
