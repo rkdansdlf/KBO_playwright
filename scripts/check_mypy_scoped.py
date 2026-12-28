@@ -370,6 +370,7 @@ SCOPED_FILES: tuple[str, ...] = (
     "scripts/certification/phase105/run_staging_rehearsal_gate4.py",
     "scripts/certification/phase106/__init__.py",
     "scripts/certification/phase106/classify_deselected_tests.py",
+    "scripts/certification/phase106/run_gate_r2_live_relay.py",
     "scripts/certification/phase106/run_historical_census.py",
     "scripts/certification/phase106/run_scheduler_lock_certification.py",
     "scripts/check_db_schema.py",
