@@ -244,7 +244,10 @@ def _player_season_batting_index(session: Session) -> dict:
         }
         if stats["avg"] is None and row[6]:
             stats["avg"] = round((row[7] or 0) / row[6], 3)
-        index.setdefault((int(row[2]), row[3]), []).append(
+        team_code = row[3]
+        if team_code is None:
+            continue
+        index.setdefault((int(row[2]), team_code), []).append(
             LegacySourceRow(
                 int(row[0]),
                 stable_player_season_batting_source_row_id(row[1], row[2], row[3], row[4]),

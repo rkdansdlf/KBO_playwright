@@ -40,22 +40,22 @@ def _ensure_dirs():
 
 
 async def fetch_naver_schedule(game_id: str, crawler: RelayCrawler) -> dict[str, Any] | None:
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient():
         query_dates = crawler._schedule_query_dates(game_id)
         for qd in query_dates:
             query = crawler._schedule_query_context(game_id, query_date=qd)
-            payload, _ = await crawler._request_json(client, crawler.schedule_api_base_url, params=query)
+            payload, _ = await crawler._request_json(crawler.schedule_api_base_url, params=query)
             if payload and payload.get("result", {}).get("games"):
                 return payload
     return None
 
 
 async def fetch_naver_relay(naver_id: str, crawler: RelayCrawler) -> dict[str, Any] | None:
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient():
         innings_data: dict[str, Any] = {}
         for inn in range(1, 16):
             url = f"{crawler.api_base_url.format(game_id=naver_id)}?inning={inn}"
-            data, _ = await crawler._request_json(client, url)
+            data, _ = await crawler._request_json(url)
             if data is None:
                 break
             result = data.get("result") or {}
@@ -77,9 +77,9 @@ async def _resolve_game_ids(args) -> list[str]:
         return [args.game_id]
     crawler = RelayCrawler()
     game_ids: list[str] = []
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient():
         query = crawler._schedule_query_context(query_date=args.date.replace("-", ""))
-        payload, _ = await crawler._request_json(client, crawler.schedule_api_base_url, params=query)
+        payload, _ = await crawler._request_json(crawler.schedule_api_base_url, params=query)
         if payload:
             for g in (payload.get("result") or {}).get("games") or []:
                 game_ids.append(str(g.get("gameId", "")))

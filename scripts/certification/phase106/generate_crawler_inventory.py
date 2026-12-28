@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any, cast
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DOCS_DIR = REPO_ROOT / "Docs" / "certification" / "phase-106"
 DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
-CRAWLERS = [
+CRAWLERS: list[dict[str, Any]] = [
     {
         "crawler_id": "schedule_crawler",
         "name": "KBO Schedule Crawler",
@@ -673,8 +674,13 @@ CRAWLERS = [
 
 def main() -> None:
     # Compute metrics
-    crawlers_with_fixtures = [c for c in CRAWLERS if len(c["fixture_ids"]) > 0]
-    crawlers_without_fixtures = [c for c in CRAWLERS if len(c["fixture_ids"]) == 0]
+    crawlers_with_fixtures = [c for c in CRAWLERS if len(cast("list", c["fixture_ids"])) > 0]
+    crawlers_without_fixtures = [c for c in CRAWLERS if len(cast("list", c["fixture_ids"])) == 0]
+
+    by_category: dict[str, list[str]] = {}
+    for c in CRAWLERS:
+        cat = c["category"]
+        by_category.setdefault(cat, []).append(c["crawler_id"])
 
     inventory_payload = {
         "schema_version": "1.1.0",
@@ -687,13 +693,9 @@ def main() -> None:
             "crawler_fault_injection_verified": len(crawlers_with_fixtures),
             "crawler_ephemeral_persistence_verified": 2,  # game_detail_crawler & ticket_crawler
         },
-        "by_category": {},
+        "by_category": by_category,
         "crawlers": CRAWLERS,
     }
-
-    for c in CRAWLERS:
-        cat = c["category"]
-        inventory_payload["by_category"].setdefault(cat, []).append(c["crawler_id"])
 
     (DOCS_DIR / "crawler-inventory.json").write_text(
         json.dumps(inventory_payload, indent=2, ensure_ascii=False) + "\n",
@@ -717,8 +719,8 @@ def main() -> None:
                 "name": c["name"],
                 "category": c["category"],
                 "supported_seasons": c["supported_seasons"],
-                "has_offline_fixtures": len(c["fixture_ids"]) > 0,
-                "fixture_ids": c["fixture_ids"],
+                "has_offline_fixtures": len(cast("list", c["fixture_ids"])) > 0,
+                "fixture_ids": cast("list", c["fixture_ids"]),
                 "unit_test": c["unit_test"],
                 "integration_test": c["integration_test"],
                 "live_test": c["live_test"],
