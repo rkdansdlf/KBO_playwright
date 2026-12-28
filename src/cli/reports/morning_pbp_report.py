@@ -86,13 +86,22 @@ def _query_pbp_validation_summary() -> dict[str, int]:
                 """),
             ).fetchall()
             if not rows:
+                # ``json_extract`` is SQLite-only; PostgreSQL answers ``->>``.
+                # The primary table is populated (12k+ rows measured), so this
+                # fallback only fires on a fresh database -- but it must not
+                # die there just because the dialect changed.
+                dialect_name = getattr(getattr(session.get_bind(), "dialect", None), "name", "sqlite")
+                if dialect_name == "postgresql":
+                    payload_status = "m.source_payload->>'pbp_validation_status'"
+                else:
+                    payload_status = "json_extract(m.source_payload, '$.pbp_validation_status')"
                 rows = session.execute(
-                    text("""
-                        SELECT json_extract(m.source_payload, '$.pbp_validation_status') AS status, COUNT(*)
+                    text(f"""
+                        SELECT {payload_status} AS status, COUNT(*)
                         FROM game_metadata m
-                        WHERE json_extract(m.source_payload, '$.pbp_validation_status') IS NOT NULL
-                        GROUP BY json_extract(m.source_payload, '$.pbp_validation_status')
-                    """),
+                        WHERE {payload_status} IS NOT NULL
+                        GROUP BY {payload_status}
+                    """),  # noqa: S608 -- payload_status is a dialect literal, no user input
                 ).fetchall()
             for status, cnt in rows:
                 key = status if status in counts else "other"
