@@ -152,13 +152,10 @@ class TestNonTargetProtection:
     """Verify non-approved sources and malformed legacy keys are never rekeyed."""
 
     def test_unsupported_sources_return_unmatched_in_match_one(self) -> None:
-        """Non-target sources like game_summary or batting must never match."""
+        """Non-target sources like game_summary or pitching must never match."""
         content = "2024-05-01 KIA vs 삼성 경기 요약"
         res_game = _match_one("game_summary", content, {})
         assert res_game.reason == UNMATCHED
-
-        res_bat = _match_one("player_season_batting", "2024 시즌 타격 기록 강백호", {})
-        assert res_bat.reason == UNMATCHED
 
         res_pitch = _match_one("player_season_pitching", "2024 시즌 투구 기록 원태인", {})
         assert res_pitch.reason == UNMATCHED
@@ -169,7 +166,7 @@ class TestNonTargetProtection:
         ``team_events`` joined it once its chunks could be paired by content
         (title + team) rather than by the numeric ``id`` the census trusts.
         """
-        assert set(SOURCES) == {"player_movements", "awards", "team_history", "team_events"}
+        assert set(SOURCES) == {"player_movements", "awards", "team_history", "team_events", "player_season_batting"}
 
     def test_part_split_keys_are_filtered_from_legacy_chunks(self) -> None:
         """#part keys (e.g. id=123#part1) are NOT matched by ^id=[0-9]+$ regex."""

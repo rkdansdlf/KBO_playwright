@@ -74,7 +74,7 @@ ARCHIVE_FIELD_SOURCES = {
     "game_pitching_stats.*": "synthetic:placeholder_boxscore_values",
     "player_season_batting.*": "synthetic:placeholder_season_values",
     "player_season_pitching.*": "synthetic:placeholder_season_values",
-    "team_season_batting.*": "synthetic:placeholder_team_values",
+    "team_season_batting.*": "source_limited:external_source_required",
 }
 
 

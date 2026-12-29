@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+__all__ = ["_resolve_winner"]
+
 import json
 import logging
 from dataclasses import dataclass
@@ -38,6 +40,7 @@ from src.repositories.game_helper_normalization import (
     _records_match_existing,
     _records_match_existing_objects,
     _resolve_terminal_status,
+    _resolve_winner,
     _safe_time,
     _stat_float,
     _stat_int,

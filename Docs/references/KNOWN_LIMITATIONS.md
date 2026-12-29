@@ -1096,3 +1096,63 @@ as noise.
 후)과 `unknown`+이름있음 4,176건(resolver 미실행 — 동일 백필로 해결). 그리고
 **`player_id`가 필요한 행은 타석 행뿐**이고 그것은 이미 해결돼 있다 — 투구 행을
 채우는 것은 검색에는 불필요하고(텍스트 매칭), 집계에는 의미가 불분명하다.
+
+---
+
+## 1983~2000 팀 시즌 타격 placeholder 오염 (2026-12-29)
+
+**Status**: Known limitation, source-limited. External source required for repair.
+
+### What was wrong
+
+`team_season_batting` holds identical dummy values for HT/OB/LG across multiple
+consecutive seasons. `R`, `BB`, `SO` are `NULL` on every row. The placeholder
+pattern was measured read-only against PostgreSQL:
+
+| 시즌 | 팀 | 리그 | 경기 | PA | AB | H | HR | AVG | BB | SO | R |
+|------|-----|------|------|-----|-----|-----|-----|-----|-----|-----|-----|
+| 1983~1984 | HT/OB | REGULAR | varies | 3800 | 3300 | 780/700 | 70/50 | 0.280/0.260 | NULL | NULL | NULL |
+| 1986~1988 | HT/OB | REGULAR | varies | 4104 | 3564 | 780/700 | 70/50 | 0.280/0.260 | NULL | NULL | NULL |
+| 1989~1990 | HT/OB | REGULAR | varies | 4560 | 3960 | 780/700 | 70/50 | 0.280/0.260 | NULL | NULL | NULL |
+| 1991~1998 | HT | REGULAR | 126 | 4788 | 4158 | 780 | 70 | 0.280 | NULL | NULL | NULL |
+| 1991~1998 | LG | REGULAR | 126 | 4788 | 4158 | 720 | 55 | 0.265 | NULL | NULL | NULL |
+| 1991~1998 | OB | REGULAR | 126 | 4788 | 4158 | 700 | 50 | 0.260 | NULL | NULL | NULL |
+| 1999~2000 | HT/OB | REGULAR | 132/133 | 5016/5054 | 4356/4389 | 780/700 | 70/50 | 0.280/0.260 | NULL | NULL | NULL |
+| 1999~2000 | LG | REGULAR | 132/133 | 5016/5054 | 4356/4389 | 720 | 55 | 0.265 | NULL | NULL | NULL |
+
+**오염 범위 (정정됨)**: 처음엔 1991~1998로 추정됐으나, Query 1 결과
+1999·2000년도 동일한 더미 수치를持ち므로 **1983~2000 전체**로 범위를
+확정한다.
+- HT/OB: 1983~2000 (18년 연속)
+- LG: 1991~2000 (10년 연속)
+
+### Root cause
+
+`scripts/converters/convert_kbo_archive_records.py`의
+`ARCHIVE_FIELD_SOURCES`에
+`"team_season_batting.*": "synthetic:placeholder_team_values"`가 등록돼 있어,
+아카이브 인제스트 시 합성 더미 값이 주입된다. 실제 경기 기록은
+`game_batting_stats`에도 1991~1998년 전 경기(4,032경기)에 대해 **0건**이며,
+`player_season_batting`에는 HT/OB에 해당하는 행이 전무하고 LG도
+부분적(연도별 4~29행, 팀 합계와 불일치)만 존재한다.
+`team_season_pitching`도 1991~1998년 데이터가 전혀 없다.
+
+### 복원 가능 경로 판정: **[C] 외부 공식 원천 재수집 필수**
+
+- HT/OB: `player_season_batting`에 행이 전혀 없어 선수 시즌 합계로 복원 불가.
+- LG: 부분적 데이터만 존재하고 팀 합계와 불일치 → 전체 복원 불가.
+- 외부 공식 원천(KBO 연감, 기록실 등)을 확보해 1983~2000 전체를 한 번에 교체하는 것이 효율적.
+
+### 재발 방지
+
+`convert_kbo_archive_records.py`의 provenance 태그를
+`synthetic:placeholder_team_values`에서 `source_limited:external_source_required`로
+변경해, 합성 더미 값이 묵시적으로 주입되는 것을 차단했다. 외부 원천을 확보하기
+전이라도 `team_season_batting`에 더미 값이 쓰이지 않도록 provenance만으로
+차단했다.
+
+### 관련 문서
+
+- `Docs/runbooks/HISTORICAL_IMPORT.md`: 외부 원천을 아카이브 페이로드로 변환해
+  `src.cli.collection.ingest_historical_archive`로 적재하는 절차.
+- `scripts/converters/convert_kbo_archive_records.py` line 77: provenance 태그 변경 위치.
