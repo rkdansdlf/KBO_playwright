@@ -24,10 +24,13 @@ module resolves:
   three kinds (``수비상``, ``올스타전MVP``, ``한국시리즈MVP``) have no legacy
   chunks at all.
 
-``player_season_batting``/``pitching`` are deliberately **not** here. Their key
-ends in ``_{league}`` and the legacy text does not carry the league, so the row
-is narrowed rather than identified — a different question with a different
-answer.
+``player_season_batting``/``pitching`` were deliberately **not** here until
+2026-12-24/29. Their key ends in ``_{league}`` and the legacy text does not carry
+the league, so a name alone narrows the row rather than identifying it. The
+respective matchers now split same-name candidates by the numbers the chunk text
+states (batting: 타율·홈런·타점·도루·타석, pitching: 평균자책점·승·패·세이브) — a
+candidate whose stored numbers are absent can never agree, so an unknown record
+cannot pass by being unknown.
 """
 
 from __future__ import annotations
@@ -38,7 +41,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 #: ``matched`` — exactly one source row. ``ambiguous`` — two or more, and the
 #: team name did not split them. ``unmatched`` — none. ``parse_failed`` — the
@@ -163,6 +166,12 @@ BATTING_STAT_PATTERNS: Mapping[str, re.Pattern[str]] = {
     "rbi": re.compile(r"타점 ([0-9]+)"),
     "stolen_bases": re.compile(r"도루 ([0-9]+)"),
     "plate_appearances": re.compile(r"([0-9]+)타석"),
+}
+PITCHING_STAT_PATTERNS: Mapping[str, re.Pattern[str]] = {
+    "era": re.compile(r"평균자책점 ([0-9.]+)"),
+    "wins": re.compile(r"(\d+)승"),
+    "losses": re.compile(r"(\d+)패"),
+    "saves": re.compile(r"(\d+)세이브"),
 }
 #: A legacy label and a source column are the same fact when they agree this closely.
 STAT_TOLERANCE = 0.0015
@@ -423,6 +432,40 @@ def _stats_agree(legacy: Mapping[str, float | int], candidate: Mapping[str, floa
     return True
 
 
+def _pitching_stats(content: str) -> dict[str, float | int]:
+    """Read the pitching numbers the legacy text states, keeping only what it says."""
+    stats: dict[str, float | int] = {}
+    for name, pattern in PITCHING_STAT_PATTERNS.items():
+        matched = pattern.search(content)
+        if matched is not None:
+            stats[name] = float(matched.group(1)) if name == "era" else int(matched.group(1))
+    return stats
+
+
+def match_player_season_pitching(
+    content: str,
+    by_key: Mapping[tuple[int, str], Sequence[LegacySourceRow]],
+    team_name_to_code: Mapping[str, str],
+) -> LegacyMatchOutcome:
+    """Pair a legacy pitching-season chunk with its row, using the stated numbers to split namesakes."""
+    core = PLAYER_SEASON_CORE.search(content)
+    if core is None:
+        return LegacyMatchOutcome(PARSE_FAILED)
+    season = int(core.group(1))
+    team_name = core.group(2).strip()
+    player = core.group(3).strip()
+    team_code = team_name_to_code.get(team_name) or team_name_to_code.get(team_name.split()[0]) if team_name else None
+    candidates = by_key.get((season, team_code), ()) if team_code else ()
+    if not candidates:
+        return LegacyMatchOutcome(UNMATCHED)
+    named = [row for row in candidates if row.player_name == player]
+    if not named:
+        return LegacyMatchOutcome(UNMATCHED)
+    if len(named) == 1:
+        return _unique_or_ambiguous(named, matched_fields=("season", "team", "player"), content=content)
+    return _match_named_season_rows(named, content, _pitching_stats)
+
+
 def match_player_season_batting(
     content: str,
     by_key: Mapping[tuple[int, str], Sequence[LegacySourceRow]],
@@ -442,14 +485,18 @@ def match_player_season_batting(
     named = [row for row in candidates if row.player_name == player]
     if not named:
         return LegacyMatchOutcome(UNMATCHED)
-    return _match_named_season_rows(named, content)
-
-
-def _match_named_season_rows(named: Sequence[LegacySourceRow], content: str) -> LegacyMatchOutcome:
-    """Split same-name rows by the numbers the legacy text states."""
     if len(named) == 1:
         return _unique_or_ambiguous(named, matched_fields=("season", "team", "player"), content=content)
-    legacy_stats = _batting_stats(content)
+    return _match_named_season_rows(named, content, _batting_stats)
+
+
+def _match_named_season_rows(
+    named: Sequence[LegacySourceRow], content: str, read_stats: Callable[[str], Mapping[str, float | int]]
+) -> LegacyMatchOutcome:
+    """Split same-name rows by the numbers ``read_stats`` pulls from the legacy text."""
+    if len(named) == 1:
+        return _unique_or_ambiguous(named, matched_fields=("season", "team", "player"), content=content)
+    legacy_stats = read_stats(content)
     agreeing = [row for row in named if _stats_agree(legacy_stats, row.stats)]
     if len(agreeing) == 1:
         return _unique_or_ambiguous(agreeing, matched_fields=("season", "team", "player", "stats"), content=content)

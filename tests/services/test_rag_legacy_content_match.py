@@ -17,6 +17,7 @@ from src.services.rag_legacy_content_match import (
     match_award,
     match_movement,
     match_player_season_batting,
+    match_player_season_pitching,
     match_team_event,
     match_team_history,
     normalize_award_category,
@@ -558,3 +559,67 @@ class TestPlayerSeasonBatting:
             ).reason
             == UNMATCHED
         )
+
+
+PITCHING_BODY = (
+    "[TL;DR] 4이닝 평균자책점 0.00 0승 0패 1세이브\n"
+    "[핵심 문장] 2022년 LG 트윈스 고우석은 4이닝 평균자책점 0.00 0승 0패 1세이브입니다.\n"
+    "[상세]\n- 6탈삼진을 기록했습니다.\n"
+)
+PITCHING_TEAM_MAP = {"LG 트윈스": "LG"}
+
+
+def _pitcher(pk: int, *, era: float | None, wins: int | None, losses: int | None, saves: int | None) -> LegacySourceRow:
+    return LegacySourceRow(
+        pk,
+        f"{pk}_2022_LG_REGULAR",
+        team_code="LG",
+        player_name="고우석",
+        season=2022,
+        stats={"era": era, "wins": wins, "losses": losses, "saves": saves},
+    )
+
+
+class TestPlayerSeasonPitching:
+    """A namesake is split by the numbers the legacy text states."""
+
+    def test_a_single_candidate_is_matched(self) -> None:
+        outcome = match_player_season_pitching(
+            PITCHING_BODY, {(2022, "LG"): [_pitcher(1, era=0.0, wins=0, losses=0, saves=1)]}, PITCHING_TEAM_MAP
+        )
+        assert outcome.reason == MATCHED
+        assert outcome.natural_source_row_id == "1_2022_LG_REGULAR"
+
+    def test_the_stated_numbers_split_two_namesakes(self) -> None:
+        candidates = [
+            _pitcher(1, era=0.0, wins=0, losses=0, saves=1),
+            _pitcher(2, era=27.0, wins=0, losses=1, saves=0),
+        ]
+        outcome = match_player_season_pitching(PITCHING_BODY, {(2022, "LG"): candidates}, PITCHING_TEAM_MAP)
+        assert outcome.reason == MATCHED
+        assert outcome.natural_source_row_id == "1_2022_LG_REGULAR"
+        assert "stats" in outcome.matched_fields
+
+    def test_no_candidate_agrees_is_a_conflict(self) -> None:
+        candidates = [
+            _pitcher(1, era=1.0, wins=2, losses=0, saves=0),
+            _pitcher(2, era=3.0, wins=1, losses=1, saves=2),
+        ]
+        outcome = match_player_season_pitching(PITCHING_BODY, {(2022, "LG"): candidates}, PITCHING_TEAM_MAP)
+        assert outcome.reason == FIELD_CONFLICT
+
+    def test_missing_candidate_stats_never_prove_a_match(self) -> None:
+        candidates = [
+            _pitcher(1, era=None, wins=None, losses=None, saves=None),
+            _pitcher(2, era=None, wins=None, losses=None, saves=None),
+        ]
+        outcome = match_player_season_pitching(PITCHING_BODY, {(2022, "LG"): candidates}, PITCHING_TEAM_MAP)
+        assert outcome.reason == AMBIGUOUS
+
+    def test_unparsable_text_and_unknown_team(self) -> None:
+        assert match_player_season_pitching("no core line", {}, PITCHING_TEAM_MAP).reason == PARSE_FAILED
+        unknown = PITCHING_BODY.replace("LG 트윈스", "없는 팀")
+        outcome = match_player_season_pitching(
+            unknown, {(2022, "LG"): [_pitcher(1, era=0.0, wins=0, losses=0, saves=1)]}, PITCHING_TEAM_MAP
+        )
+        assert outcome.reason == UNMATCHED
