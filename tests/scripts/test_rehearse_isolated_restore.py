@@ -62,6 +62,12 @@ class TestEvaluateAnnContract:
 
 
 class TestRehearsalGuards:
+    def test_identity_regression_signature_is_treated_as_identity_only(self) -> None:
+        assert rehearsal._non_identity_unexplained(["identity:regression"]) == []
+        assert rehearsal._non_identity_unexplained(["identity:regression", "game.max_id:regression"]) == [
+            "game.max_id:regression"
+        ]
+
     def test_refuses_default_port_and_prod_database(self) -> None:
         with pytest.raises(ValueError, match=re.escape("5432") + "|" + re.escape("bega_prod")):
             rehearsal.build_rehearsal_db_url(

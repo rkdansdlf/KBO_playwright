@@ -280,6 +280,7 @@ def build_isolated_restore_cmd(
         "-d",
         target_db,
         "--no-owner",
+        "--no-privileges",
         "--exit-on-error",
         "-j",
         str(jobs),

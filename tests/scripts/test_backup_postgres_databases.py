@@ -433,6 +433,7 @@ class TestIsolatedRestoreGuard:
         assert "PGOPTIONS=-c maintenance_work_mem=256MB" in cmd
         assert "pg_restore" in cmd
         assert "--no-owner" in cmd
+        assert "--no-privileges" in cmd
         assert "--exit-on-error" in cmd
         assert cmd[cmd.index("-h") + 1] == "127.0.0.1"
         assert cmd[cmd.index("-p") + 1] == "55432"

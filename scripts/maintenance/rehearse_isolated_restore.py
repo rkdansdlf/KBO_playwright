@@ -188,6 +188,17 @@ def _open_session(db_url: str) -> Any:
     return sessionmaker(bind=engine)()
 
 
+def _non_identity_unexplained(unexplained: list[str]) -> list[str]:
+    """Return unexplained delta signatures other than cluster identity.
+
+    ``state_ledger.Delta.signature`` is ``"<key>:<classification>"``, so an
+    identity mismatch is reported as ``"identity:regression"``. Isolated
+    rehearsal clusters are expected to differ in ``system_identifier`` and
+    database name; any other unexplained delta still fails the rehearsal.
+    """
+    return [sig for sig in unexplained if not sig.startswith(("identity:", "system_identifier", "database"))]
+
+
 def _run_post_restore_verification(
     db_url: str,
     *,
@@ -244,9 +255,7 @@ def _run_post_restore_verification(
         else:
             # Isolated initdb cluster naturally has a different system_identifier/database,
             # but non-identity unexplained deltas (e.g. marker regression) must still fail.
-            non_identity = [
-                sig for sig in unexplained if not sig.startswith(("identity.", "system_identifier", "database"))
-            ]
+            non_identity = _non_identity_unexplained(unexplained)
             if non_identity:
                 failures.append(f"state check had unexplained non-identity deltas: {non_identity}")
     elif verdict == "UNKNOWN" and ledger_path is not None:
