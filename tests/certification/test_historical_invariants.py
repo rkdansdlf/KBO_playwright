@@ -18,6 +18,23 @@ from src.certification.historical.invariants import (
     ScheduleCoverageInvariant,
     SeasonTotalsReconciliationInvariant,
 )
+from src.certification.historical.manifest import SeasonManifestItem, SeasonManifestRegistry
+from src.certification.historical.models import DataDisposition, SeasonStatus
+
+
+def _test_manifest(season: int) -> SeasonManifestItem:
+    return SeasonManifestItem(
+        season=season,
+        status=SeasonStatus.FINAL,
+        expected_games_min=1,
+        expected_games_max=10000,
+        pbp_disposition=DataDisposition.REQUIRED,
+        lineup_disposition=DataDisposition.REQUIRED,
+        boxscore_disposition=DataDisposition.REQUIRED,
+        season_totals_disposition=DataDisposition.REQUIRED,
+        source_evidence="test",
+        notes="test",
+    )
 
 
 @pytest.fixture
@@ -84,9 +101,27 @@ def test_db_engine():
             CREATE TABLE player_season_batting (
                 player_id INT,
                 season INT,
+                league VARCHAR(20),
+                level VARCHAR(20),
+                source VARCHAR(20),
+                team_code VARCHAR(10),
                 hits INT,
                 home_runs INT,
                 PRIMARY KEY (player_id, season)
+            )
+        """)
+        )
+        conn.execute(
+            text("""
+            CREATE TABLE kbo_seasons (
+                season_id INT PRIMARY KEY,
+                season_year INT,
+                league_type_code INT,
+                league_type_name VARCHAR(50),
+                start_date DATE,
+                end_date DATE,
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP
             )
         """)
         )
@@ -292,3 +327,162 @@ def test_h07_season_totals_reconciliation(test_db_engine) -> None:
         assert len(results) == 1
         assert results[0].status in {"PASS", "NOT_COMPARABLE"}
         assert results[0].violation_count == 0
+
+
+def _set_test_manifest(season: int) -> dict[int, SeasonManifestItem]:
+    """Temporarily replace the manifest for a season; caller must restore via _restore_manifest."""
+    original = dict(SeasonManifestRegistry._MANIFEST)
+    SeasonManifestRegistry._MANIFEST[season] = _test_manifest(season)
+    return original
+
+
+def _restore_manifest(original: dict[int, SeasonManifestItem]) -> None:
+    SeasonManifestRegistry._MANIFEST = original
+
+
+def test_h07_excludes_non_regular_season(test_db_engine) -> None:
+    """H07: non-regular-season games (e.g. exhibition) must be excluded from reconciliation."""
+    orig = _set_test_manifest(2019)
+    try:
+        with test_db_engine.begin() as conn:
+            # kbo_seasons: 2019 regular season (code=0) + exhibition (code=1)
+            conn.execute(
+                text("""
+                INSERT INTO kbo_seasons (season_id, season_year, league_type_code, league_type_name)
+                VALUES (2019, 2019, 0, '정규시즌'), (20191, 2019, 1, '시범경기')
+            """)
+            )
+            # Regular season game: 2 hits, 1 HR
+            conn.execute(
+                text("""
+                INSERT INTO game (game_id, season_id, game_date, home_team, away_team, home_score, away_score, game_status)
+                VALUES ('20190901SKNC0', 2019, '2019-09-01', 'SK', 'NC', 4, 1, 'COMPLETED')
+            """)
+            )
+            # Exhibition game: inflated stats that must NOT be counted
+            conn.execute(
+                text("""
+                INSERT INTO game (game_id, season_id, game_date, home_team, away_team, home_score, away_score, game_status)
+                VALUES ('20190309SKNC0', 20191, '2019-03-09', 'SK', 'NC', 20, 1, 'COMPLETED')
+            """)
+            )
+            conn.execute(
+                text("""
+                INSERT INTO game_batting_stats (id, game_id, player_id, player_name, team_code, hits, home_runs)
+                VALUES (51, '20190901SKNC0', 501, '최정', 'SK', 2, 1)
+            """)
+            )
+            conn.execute(
+                text("""
+                INSERT INTO game_batting_stats (id, game_id, player_id, player_name, team_code, hits, home_runs)
+                VALUES (52, '20190309SKNC0', 501, '최정', 'SK', 99, 99)
+            """)
+            )
+            conn.execute(
+                text("""
+                INSERT INTO player_season_batting (player_id, season, league, level, source, team_code, hits, home_runs)
+                VALUES (501, 2019, 'REGULAR', 'KBO1', 'CRAWLER', 'SK', 2, 1)
+            """)
+            )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            context = CertificationContext(target="production", artifact_dir=Path(tmpdir))
+            inv = SeasonTotalsReconciliationInvariant()
+            results = inv.evaluate_seasons(test_db_engine, [2019], context)
+
+            assert len(results) == 1
+            assert results[0].status == "PASS"
+            assert results[0].violation_count == 0
+    finally:
+        _restore_manifest(orig)
+
+
+def test_h07_dedupes_multiple_sources(test_db_engine) -> None:
+    """H07: duplicate player_season_batting rows for same key are deduped by source priority."""
+    orig = _set_test_manifest(2019)
+    try:
+        with test_db_engine.begin() as conn:
+            conn.execute(
+                text("""
+                INSERT INTO kbo_seasons (season_id, season_year, league_type_code, league_type_name)
+                VALUES (2019, 2019, 0, '정규시즌')
+            """)
+            )
+            conn.execute(
+                text("""
+                INSERT INTO game (game_id, season_id, game_date, home_team, away_team, home_score, away_score, game_status)
+                VALUES ('20190901SKNC0', 2019, '2019-09-01', 'SK', 'NC', 4, 1, 'COMPLETED')
+            """)
+            )
+            conn.execute(
+                text("""
+                INSERT INTO game_batting_stats (id, game_id, player_id, player_name, team_code, hits, home_runs)
+                VALUES (51, '20190901SKNC0', 501, '최정', 'SK', 2, 1)
+            """)
+            )
+            # Two season rows for same player/season/team: first source wins
+            conn.execute(
+                text("""
+                INSERT INTO player_season_batting (player_id, season, league, level, source, team_code, hits, home_runs)
+                VALUES (501, 2019, 'REGULAR', 'KBO1', 'AGGREGATED', 'SK', 2, 1)
+            """)
+            )
+            conn.execute(
+                text("""
+                INSERT INTO player_season_batting (player_id, season, league, level, source, team_code, hits, home_runs)
+                VALUES (502, 2019, 'REGULAR', 'KBO1', 'CRAWLER', 'SK', 99, 99)
+            """)
+            )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            context = CertificationContext(target="production", artifact_dir=Path(tmpdir))
+            inv = SeasonTotalsReconciliationInvariant()
+            results = inv.evaluate_seasons(test_db_engine, [2019], context)
+
+            assert len(results) == 1
+            assert results[0].status == "PASS"
+            assert results[0].violation_count == 0
+    finally:
+        _restore_manifest(orig)
+
+
+def test_h07_detects_mismatch(test_db_engine) -> None:
+    """H07: a game-to-season total mismatch is flagged as a violation."""
+    orig = _set_test_manifest(2019)
+    try:
+        with test_db_engine.begin() as conn:
+            conn.execute(
+                text("""
+                INSERT INTO kbo_seasons (season_id, season_year, league_type_code, league_type_name)
+                VALUES (2019, 2019, 0, '정규시즌')
+            """)
+            )
+            conn.execute(
+                text("""
+                INSERT INTO game (game_id, season_id, game_date, home_team, away_team, home_score, away_score, game_status)
+                VALUES ('20190901SKNC0', 2019, '2019-09-01', 'SK', 'NC', 4, 1, 'COMPLETED')
+            """)
+            )
+            conn.execute(
+                text("""
+                INSERT INTO game_batting_stats (id, game_id, player_id, player_name, team_code, hits, home_runs)
+                VALUES (51, '20190901SKNC0', 501, '최정', 'SK', 5, 2)
+            """)
+            )
+            conn.execute(
+                text("""
+                INSERT INTO player_season_batting (player_id, season, league, level, source, team_code, hits, home_runs)
+                VALUES (501, 2019, 'REGULAR', 'KBO1', 'CRAWLER', 'SK', 3, 1)
+            """)
+            )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            context = CertificationContext(target="production", artifact_dir=Path(tmpdir))
+            inv = SeasonTotalsReconciliationInvariant()
+            results = inv.evaluate_seasons(test_db_engine, [2019], context)
+
+            assert len(results) == 1
+            assert results[0].status == "FAIL"
+            assert results[0].violation_count == 1
+    finally:
+        _restore_manifest(orig)
