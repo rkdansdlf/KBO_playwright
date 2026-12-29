@@ -74,7 +74,7 @@ def _looks_like_synthetic_team_batting_row(row: object) -> bool:
     hits = row.get("hits", row.get("h"))
     home_runs = row.get("hr", row.get("home_runs"))
     avg = row.get("avg")
-    if isinstance(hits, bool) or isinstance(home_runs, bool):
+    if isinstance(hits, bool) or isinstance(home_runs, bool) or hits is None or home_runs is None or avg is None:
         return False
     try:
         signature = (int(hits), int(home_runs), round(float(avg), 3))
