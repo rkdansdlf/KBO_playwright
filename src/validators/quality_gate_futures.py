@@ -235,6 +235,7 @@ def validate_futures_pitching(session: Session, season: int) -> dict[str, Any]:
                 PlayerSeasonPitching.home_runs_allowed,
                 PlayerSeasonPitching.walks_allowed,
                 PlayerSeasonPitching.strikeouts,
+                PlayerSeasonPitching.games_started,
                 PlayerSeasonPitching.hit_batters,
                 PlayerSeasonPitching.era,
                 PlayerSeasonPitching.whip,

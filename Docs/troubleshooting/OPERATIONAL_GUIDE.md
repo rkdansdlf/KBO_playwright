@@ -202,7 +202,7 @@ Execute only after reviewing the targets:
 ./venv/bin/python -m src.cli.retry_daily_failures --date YYYYMMDD --apply
 ```
 
-This CLI reads `logs/daily_update_summary/YYYYMMDD.json`, retries only `retry_candidates.detail` and `retry_candidates.relay`, and requires `--apply` before it runs any recovery command. The retry commands write directly to the Oracle primary database through `DATABASE_URL`.
+This CLI reads `logs/daily_update_summary/YYYYMMDD.json`, retries only `retry_candidates.detail` and `retry_candidates.relay`, and requires `--apply` before it runs any recovery command. The retry commands write directly to the PostgreSQL primary database through `DATABASE_URL`.
 
 ## 4. Failure Reason Reference
 

@@ -24,6 +24,74 @@ if TYPE_CHECKING:
 
 
 HISTORICAL_ARCHIVE_SOURCE = "OFFICIAL_ARCHIVE"
+_SYNTHETIC_FIELD_SOURCE_PREFIX = "synthetic:"
+_SYNTHETIC_TEAM_BATTING_SIGNATURES = frozenset(
+    {
+        (700, 50, 0.26),
+        (720, 55, 0.265),
+        (780, 70, 0.28),
+    }
+)
+
+
+def _is_synthetic_archive_payload(payload: dict[str, Any], provenance: dict[str, Any] | None) -> bool:
+    """Return True when payload or provenance identifies synthetic fixture data."""
+    candidates = [provenance] if isinstance(provenance, dict) else []
+    payload_provenance = payload.get("provenance")
+    if isinstance(payload_provenance, dict):
+        candidates.append(payload_provenance)
+    for candidate in candidates:
+        if (
+            candidate.get("source_name") == "fixture"
+            or candidate.get("data_class") == "synthetic_fixture"
+            or candidate.get("verified") is False
+        ):
+            return True
+        field_sources = candidate.get("field_sources")
+        if isinstance(field_sources, dict):
+            for field, source in field_sources.items():
+                if (
+                    isinstance(field, str)
+                    and field.startswith("team_season_batting")
+                    and isinstance(source, str)
+                    and source.startswith(_SYNTHETIC_FIELD_SOURCE_PREFIX)
+                ):
+                    return True
+    return False
+
+
+def _looks_like_synthetic_team_batting_row(row: object) -> bool:
+    """Detect legacy placeholder rows generated for 1983~2000 team batting."""
+    if not isinstance(row, dict):
+        return False
+    games = row.get("games")
+    if isinstance(games, bool) or not isinstance(games, int) or games <= 0:
+        return False
+    pa = row.get("pa", row.get("plate_appearances"))
+    ab = row.get("ab", row.get("at_bats"))
+    if pa != games * 38 or ab != games * 33:
+        return False
+    hits = row.get("hits", row.get("h"))
+    home_runs = row.get("hr", row.get("home_runs"))
+    avg = row.get("avg")
+    if isinstance(hits, bool) or isinstance(home_runs, bool) or hits is None or home_runs is None or avg is None:
+        return False
+    try:
+        signature = (int(hits), int(home_runs), round(float(avg), 3))
+    except TypeError, ValueError:
+        return False
+    return signature in _SYNTHETIC_TEAM_BATTING_SIGNATURES
+
+
+def _reject_synthetic_payload(payload: dict[str, Any], provenance: dict[str, Any] | None) -> None:
+    """Refuse archive payloads or team batting rows that carry synthetic fixtures."""
+    if _is_synthetic_archive_payload(payload, provenance):
+        error_msg = "Synthetic archive payload"
+        raise ValueError(error_msg)
+    team_batting = payload.get("team_season_batting", [])
+    if isinstance(team_batting, list) and any(_looks_like_synthetic_team_batting_row(row) for row in team_batting):
+        error_msg = "Synthetic team_season_batting placeholder rows are not allowed"
+        raise ValueError(error_msg)
 
 
 @dataclass
@@ -396,11 +464,7 @@ class HistoricalArchiveIngestor:
             error_msg = "provenance is required"
             raise ValueError(error_msg)
         src_name = source_name or (provenance.get("source_name") if provenance else "") or ""
-        if src_name == "fixture" or (
-            provenance and (provenance.get("data_class") == "synthetic_fixture" or provenance.get("verified") is False)
-        ):
-            error_msg = "Synthetic archive payload"
-            raise ValueError(error_msg)
+        _reject_synthetic_payload(payload, provenance)
 
         games = payload.get("games", [])
         innings = payload.get("game_inning_scores", [])
@@ -563,6 +627,11 @@ def main(argv: list[str] | None = None) -> int:
     if provenance_input is None:
         return 2
     provenance, manifest_loaded = provenance_input
+
+    try:
+        _reject_synthetic_payload(payload, provenance)
+    except ValueError:
+        return 2
 
     source_name = str(provenance.get("source_name") or args.source_name)
     if args.dry_run:

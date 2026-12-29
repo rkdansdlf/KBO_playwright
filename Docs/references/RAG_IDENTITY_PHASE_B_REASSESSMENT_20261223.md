@@ -47,6 +47,77 @@
 
 **collision 수치가 0이 아닌 이유**: 센서스는 legacy 행을 상태와 무관하게 자연 키로 묶으므로 DELETED 사본도 충돌 행으로 셉니다. 수치를 0으로 만들려면 DELETED 행의 hard purge가 필요한데, lifecycle 계약상 DELETED는 종착 상태이고 삭제 범위를 넓히지 않는다는 원칙에 따라 **purge하지 않았습니다**.
 
+## 배팅 legacy 전량 퇴역 (2026-12-24 ~ 12-29)
+
+배팅 시즌 매처가 `DUPLICATE`로 확정한 **2,176건을 연도 단위 배치로 전부 퇴역**했습니다. 매 배치는 ① 저장된 자연키 청크와 현재 생성기 출력 비교 → 차분 재인덱싱 ② 골든 참조 0건 확인 ③ 전건 JSON 백업 ④ lifecycle 폐기 ⑤ 자연키 ACTIVE 유지 확인 순서로 진행했습니다.
+
+| 연도 | 폐기 | 재인덱싱 | 백업 |
+|---|---|---|---|
+| 2012 | 25 | — | `batting_legacy_2012_20261223T191716Z.json` |
+| 2011 | 26 | — | `batting_legacy_2011_20261223T191821Z.json` |
+| 2018 | 28 | 3 | `batting_legacy_2018_20261223T192219Z.json` |
+| 1998 | 30 | 3 | `batting_legacy_1998_20261228T174201Z.json` |
+| 1999 | 47 | 9 | `batting_legacy_1999_20261228T174620Z.json` |
+| 2000 | 51 | 4 | `batting_legacy_2000_20261228T174654Z.json` |
+| 2001 | 210 | 71 | `batting_legacy_2001_20261228T234808Z.json` |
+| 2002 | 164 | 65 | `batting_legacy_2002_20261229T144311Z.json` |
+| 2003 | 170 | 63 | `batting_legacy_2003_20261229T144422Z.json` |
+| 2004 | 208 | 84 | `batting_legacy_2004_20261229T144623Z.json` |
+| 2005 | 181 | 81 | `batting_legacy_2005_20261229T144929Z.json` |
+| 2006 | 169 | 72 | `batting_legacy_2006_20261229T145334Z.json` |
+| 2007 | 171 | 73 | `batting_legacy_2007_20261229T145610Z.json` |
+| 2008 | 175 | 63 | `batting_legacy_2008_20261229T145723Z.json` |
+| 2009 | 33 | 4 | `batting_legacy_2009_20261229T145812Z.json` |
+| 2010 | 37 | 3 | `batting_legacy_2010_20261229T145816Z.json` |
+| 2013 | 35 | 3 | `batting_legacy_2013_20261229T152348Z.json` |
+| 2014 | 37 | 4 | `batting_legacy_2014_20261229T152354Z.json` |
+| 2015 | 39 | 4 | `batting_legacy_2015_20261229T153113Z.json` |
+| 2016 | 46 | 8 | `batting_legacy_2016_20261229T153118Z.json` |
+| 2017 | 37 | 3 | `batting_legacy_2017_20261229T153123Z.json` |
+| 2019 | 40 | 2 | `batting_legacy_2019_20261229T153310Z.json` |
+| 2020 | 44 | 7 | `batting_legacy_2020_20261229T153315Z.json` |
+| 2021 | 42 | 3 | `batting_legacy_2021_20261229T163443Z.json` |
+| 2022 | 41 | 5 | `batting_legacy_2022_20261229T163450Z.json` |
+| 2023 | 47 | 3 | `batting_legacy_2023_20261229T171711Z.json` |
+| 2024 | 43 | 4 | `batting_legacy_2024_20261229T171753Z.json` |
+| **합계** | **2,176** | **637** | |
+
+- **배팅 legacy ACTIVE 0.** 2002(164→163)·2004(208→207)는 1쌍 중복이었습니다.
+- 2024-10-01LTNC0(전역 감사에서 발견)의 이닝 18행 재수집·임베딩 보충도 함께 마감.
+
+## 최종 재센서스 (2026-12-29)
+
+| 소스 | legacy numeric | 서빙 중(ACTIVE) | disposition |
+|---|---|---|---|
+| `player_season_batting` | 4,109 | **0** | TARGET_EXISTS_CONTENT_MISMATCH (전부) |
+| `player_season_pitching` | 328 | 328 | TARGET_EXISTS_CONTENT_MISMATCH |
+| `awards` | 6 | **0** | TARGET_EXISTS_CONTENT_MISMATCH |
+| `player_movements` | 4,503 | **0** | TARGET_EXISTS_CONTENT_MISMATCH |
+| `team_history` | 10 | **0** | TARGET_EXISTS_CONTENT_MISMATCH |
+| `team_events` | 2 | 0 | SOURCE_COLLISION (DELETED 사본) |
+| **합계** | 8,958 | **328** | |
+
+- **safe_rekey_candidates 0** 유지. `orphan_rows 0`.
+- 서빙 중 legacy 중복은 **피칭 328건만** 남았습니다. 배팅·어워즈·무브먼트·팀역사·팀이벤트는 모두 자연키 단일 서빙으로 정리됐습니다.
+- `unsafe 8,958`은 `existing_natural_target`과 동일한 값으로, DELETED tombstone까지 셉니다.
+
+## 피칭 매처 확장과 전체 실행 (2026-12-30)
+
+`match_player_season_pitching`을 추가했습니다(평균자책점·승·패·세이브로 동명 후보 분리). `_match_named_season_rows`가 통계 추출기를 파라미터로 받도록 고쳤습니다 — 배팅 확장판이 피칭 본문에서 아무 숫자도 읽지 못해 전건 모호로 판정하던 결함이었습니다. 회귀 테스트 5건 추가, 매처 스위트 **66 passed**.
+
+전체 328 ACTIVE legacy 피칭 실행 결과:
+
+| 결과 | 건수 |
+|---|---|
+| matched — 전부 `DUPLICATE` | **200** |
+| `unmatched` | 94 |
+| `ambiguous` | 34 |
+
+연도별 DUPLICATE: 2018 11 · 2019 28 · 2020 38 · 2021 33 · 2022 11 · 2023 45 · 2024 30 + `2580`/`3499` 시즌 ID 형식 4건.
+
+- `unmatched` 94건의 다수는 legacy 본문의 팀 표기와 시즌 행의 팀 코드가 어긋난 구간입니다(팀 이적·원천 미기재).
+- 다음: `DUPLICATE` 200건을 연도 단위 배치로 퇴역(배팅과 동일 절차), 128건은 개별 검토.
+
 ## 생성기 풍부 형식 1단계: 필드 비교 (2026-12-24)
 
 - **단일 `id=N` 표본 3건**(`id=1000` 송혁, `id=1001` 조정권, `id=1002` 박우호): 자연키 생성기 출력이 legacy의 **상위집합**이었습니다. legacy에만 있는 필드 **0**, 자연키에만 있는 필드 `OPS`·`출루율`.
@@ -129,3 +200,32 @@ legacy numeric(`id=N`)의 상태 분포:
 - **85%는 신원이 확인된 중복**입니다(자연키 대상 존재).
 - 남은 396건은 팀 코드 표기 불일치·선수 미등록·통계 동률 등으로 별도 검토가 필요합니다.
 - 다음: `DUPLICATE` 2,176건을 연도 단위 배치로 lifecycle 폐기(전건 백업·재센서스)하고, 396건은 개별 검토합니다.
+
+## 피칭 legacy 200건 퇴역 (2026-12-30)
+
+배팅과 동일 절차로 **7개 연도 배치**를 실행했습니다. 피칭은 저장된 자연키 청크가 현재 생성기 출력과 전부 일치해 **재인덱싱 0건**이었습니다.
+
+| 연도 | 폐기 | 재인덱싱 | 백업 |
+|---|---|---|---|
+| 2018 | 11 | 0 | `pitching_legacy_2018_20261229T174340Z.json` |
+| 2019 | 30 (자연키 29 — 1쌍 중복) | 0 | `pitching_legacy_2019_20261229T174427Z.json` |
+| 2020 | 38 | 0 | `pitching_legacy_2020_20261229T174500Z.json` |
+| 2021 | 34 | 0 | `pitching_legacy_2021_20261229T174557Z.json` |
+| 2022 | 11 | 0 | `pitching_legacy_2022_20261229T174624Z.json` |
+| 2023 | 45 | 0 | `pitching_legacy_2023_20261229T174639Z.json` |
+| 2024 | 31 | 0 | `pitching_legacy_2024_20261229T174707Z.json` |
+| **합계** | **200** | **0** | |
+
+## legacy numeric 최종 상태 (2026-12-30)
+
+| 소스 | ACTIVE | DELETED |
+|---|---|---|
+| `player_season_batting` | 396 | 3,713 |
+| `player_season_pitching` | 128 | 200 |
+| `awards` | 0 | 6 |
+| `player_movements` | 0 | 4,503 |
+| `team_history` | 0 | 10 |
+| **합계** | **524** | 8,432 |
+
+- 서빙 중 legacy 중복은 배팅 396(매처 `field_conflict` 271 + `unmatched` 82 + `ambiguous` 43)과 피칭 128(`unmatched` 94 + `ambiguous` 34)입니다.
+- 전부 원천 매칭이 실패한 집단으로, 별도 검토 전까지 수용합니다.

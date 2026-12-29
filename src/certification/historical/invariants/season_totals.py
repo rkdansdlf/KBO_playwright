@@ -147,6 +147,7 @@ class SeasonTotalsReconciliationInvariant(BaseHistoricalInvariant):
                         SELECT
                             CAST(SUBSTR(b.game_id, 1, 4) AS INT) AS season,
                             b.player_id,
+                            COALESCE(b.team_code, '__NULL__') AS team_code,
                             SUM(b.hits) AS sum_hits,
                             SUM(b.home_runs) AS sum_hr
                         FROM game_batting_stats b
@@ -155,19 +156,39 @@ class SeasonTotalsReconciliationInvariant(BaseHistoricalInvariant):
                         WHERE b.player_id IS NOT NULL
                           AND g.game_status IN ('COMPLETED', 'FINISHED', '종료', 'DRAW')
                           AND (ks.league_type_code IS NULL OR ks.league_type_code = 0)
-                        GROUP BY CAST(SUBSTR(b.game_id, 1, 4) AS INT), b.player_id
+                        GROUP BY CAST(SUBSTR(b.game_id, 1, 4) AS INT), b.player_id, COALESCE(b.team_code, '__NULL__')
+                    ),
+                    player_season_deduped AS (
+                        SELECT
+                            player_id,
+                            season,
+                            league,
+                            level,
+                            COALESCE(team_code, '__NULL__') AS team_code,
+                            hits AS official_hits,
+                            home_runs AS official_hr,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY player_id, season, league, level,
+                                COALESCE(team_code, '__NULL__')
+                                ORDER BY source
+                            ) AS rn
+                        FROM player_season_batting
+                        WHERE league = 'REGULAR' AND level = 'KBO1'
                     ),
                     diffs AS (
                         SELECT
                             rgt.season,
                             rgt.player_id,
                             rgt.sum_hits,
-                            psb.hits AS official_hits,
+                            psb.official_hits,
                             rgt.sum_hr,
-                            psb.home_runs AS official_hr
+                            psb.official_hr
                         FROM regular_game_totals rgt
-                        INNER JOIN player_season_batting psb
-                            ON rgt.player_id = psb.player_id AND rgt.season = psb.season
+                        INNER JOIN player_season_deduped psb
+                            ON rgt.player_id = psb.player_id
+                            AND rgt.season = psb.season
+                            AND rgt.team_code = psb.team_code
+                            AND psb.rn = 1
                     )
                     SELECT
                         season,

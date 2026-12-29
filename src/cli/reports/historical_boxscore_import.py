@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +16,14 @@ from src.constants import GAME_ID_YEAR_END, GAME_ID_YEAR_LEN
 from src.crawlers.legacy_game_detail_crawler import LegacyGameDetailCrawler
 from src.db.engine import SessionLocal
 from src.repositories.game_repository import save_game_detail
+from src.services.historical_boxscore_repair import (
+    GUARD_ENV_HISTORICAL_IMPORT,
+    PlannedBoxscoreItem,
+    default_probe_games,
+    execute_historical_boxscore_repair,
+)
 from src.services.player_id_resolver import PlayerIdResolver
+from src.services.repair_ledger import RepairLedger
 from src.validators.boxscore_payload import validate_boxscore_payload
 
 if TYPE_CHECKING:
@@ -405,16 +413,16 @@ def _process_single_entry(entry: dict[str, Any], ctx: ImportContext) -> dict[str
             "reason": err_reason,
         }
 
-    if not ctx.dry_run and ctx.session:
-        saved = save_game_detail(payload)
-        status = "saved" if saved else "save_failed"
-    else:
-        status = "valid"
-
+    planned_item = PlannedBoxscoreItem(
+        game_id=game_id,
+        payload=payload,
+        source_sha256=str(entry.get("sha256") or ""),
+    )
     return {
         "game_id": game_id,
         "season": season,
-        "status": status,
+        "status": "valid",
+        "_planned_item": planned_item,
         "away_hitters": len(payload.get("hitters", {}).get("away", [])),
         "home_hitters": len(payload.get("hitters", {}).get("home", [])),
         "away_pitchers": len(payload.get("pitchers", {}).get("away", [])),
@@ -422,7 +430,7 @@ def _process_single_entry(entry: dict[str, Any], ctx: ImportContext) -> dict[str
     }
 
 
-def process_historical_manifest(
+def process_historical_manifest(  # noqa: C901, PLR0912 - repair ledger branch adds necessary complexity
     manifest_path: Path,
     *,
     dry_run: bool = True,
@@ -447,6 +455,7 @@ def process_historical_manifest(
 
     results: list[dict[str, Any]] = []
     counts = {"valid": 0, "empty": 0, "errors": 0, "saved": 0}
+    planned_items: list[PlannedBoxscoreItem] = []
 
     try:
         for entry in entries:
@@ -460,6 +469,9 @@ def process_historical_manifest(
 
             try:
                 res = _process_single_entry(entry, ctx)
+                planned_item = res.pop("_planned_item", None)
+                if planned_item is not None:
+                    planned_items.append(planned_item)
                 results.append(res)
                 st = res.get("status")
                 if st in ("valid", "saved"):
@@ -476,6 +488,25 @@ def process_historical_manifest(
     finally:
         if session:
             session.close()
+
+    repair_outcome_dict: dict[str, Any] | None = None
+    if not dry_run and planned_items and (not strict or counts["errors"] == 0):
+        ledger = RepairLedger()
+        outcome = execute_historical_boxscore_repair(
+            ledger=ledger,
+            manifest_name=manifest_path.name,
+            items=planned_items,
+            probe_fn=partial(default_probe_games, SessionLocal),
+            save_fn=partial(save_game_detail),
+            backup_dir=ledger.root / "backups",
+            apply_requested=True,
+            seasons=sorted(seasons) if seasons else None,
+            guard_env=GUARD_ENV_HISTORICAL_IMPORT,
+        )
+        repair_outcome_dict = outcome if isinstance(outcome, dict) else getattr(outcome, "to_dict", dict)()
+        applied = getattr(outcome, "applied", 0)
+        if applied:
+            counts["saved"] = int(applied)
 
     summary = {
         "manifest": str(manifest_path),
@@ -495,6 +526,7 @@ def process_historical_manifest(
 
     return {
         "summary": summary,
+        "repair_outcome": repair_outcome_dict,
         "load_diagnostics": [diagnostic.to_dict() for diagnostic in load_result.diagnostics],
         "games": results,
     }
@@ -515,6 +547,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--season", action="append", type=int, dest="seasons", help="Filter by season year (e.g. 2001)")
     parser.add_argument("--game-ids", help="Comma-separated game IDs filter")
     parser.add_argument("--report-out", type=Path, help="Write JSON summary report to file")
+    parser.add_argument("--reconcile", action="store_true", help="Reconcile an interrupted historical boxscore repair")
 
     args = parser.parse_args(argv)
 

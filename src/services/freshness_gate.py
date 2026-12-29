@@ -31,6 +31,8 @@ from src.utils.relay_text import is_relay_noise_text
 from src.utils.relay_validation import TRUSTED_VALIDATION_STATES
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from sqlalchemy.orm import Query, Session
 
 logger = logging.getLogger(__name__)
@@ -41,6 +43,16 @@ logger = logging.getLogger(__name__)
 #: requiring it from seasons that predate the step would only create a permanent
 #: red light. Absences older than this window are a documented known limitation.
 REVIEW_WPA_WINDOW_DAYS = 30
+
+#: Operational freshness window for ``GameMetadata.start_time`` (§15-8).
+#: Legacy historical seasons often lack published start_time metadata; requiring
+#: it across the entire multi-decade corpus creates a permanent red light on
+#: full-history runs. Games within this window (or with an unreadable date) are
+#: still strictly checked.
+START_TIME_WINDOW_DAYS = 30
+
+#: Chunk size for batched ``GameMetadata.game_id IN (...)`` prefetching.
+METADATA_PREFETCH_BATCH_SIZE = 500
 
 KBO_FRESHNESS_TEAM_CODES = {
     "DB",
@@ -139,10 +151,80 @@ def _check_past_scheduled_games(
     issues["past_scheduled_games"].extend(row.game_id for row in rows)
 
 
-def _check_metadata_start_time(session: Session, game: object, issues: dict[str, list[str]]) -> None:
-    metadata = session.query(GameMetadata.start_time).filter(GameMetadata.game_id == game.game_id).one_or_none()  # type: ignore[attr-defined]
+def _outside_window(game: object, window_days: int) -> bool:
+    """Return True when a game is strictly older than ``window_days`` in KST.
+
+    An unknown date is *not* treated as old: skipping the check because the date
+    could not be read would hide a real gap.
+    """
+    game_date = getattr(game, "game_date", None)
+    if not isinstance(game_date, date):
+        return False
+    if isinstance(game_date, datetime):
+        game_date = game_date.date()
+    return game_date < datetime.now(KST).date() - timedelta(days=window_days)
+
+
+def _outside_start_time_window(game: object) -> bool:
+    """Return True when a game is older than the start-time freshness window."""
+    return _outside_window(game, START_TIME_WINDOW_DAYS)
+
+
+def _outside_review_window(game: object) -> bool:
+    """Return True when a game is older than the review-WPA freshness window."""
+    return _outside_window(game, REVIEW_WPA_WINDOW_DAYS)
+
+
+def _prefetch_start_times(
+    session: Session,
+    games: Sequence[object],
+    *,
+    batch_size: int = METADATA_PREFETCH_BATCH_SIZE,
+) -> dict[str, object | None]:
+    """Batch-load ``GameMetadata.start_time`` for games inside the start-time window.
+
+    Replaces per-game N+1 queries in ``collect_freshness_issues`` with chunked
+    ``IN (...)`` lookups while skipping historical games outside the window.
+    """
+    eligible_ids = list(
+        dict.fromkeys(
+            str(game.game_id)  # type: ignore[attr-defined]
+            for game in games
+            if not _outside_start_time_window(game)
+        )
+    )
+    if not eligible_ids:
+        return {}
+
+    start_times: dict[str, object | None] = {}
+    step = max(batch_size, 1)
+    for idx in range(0, len(eligible_ids), step):
+        chunk = eligible_ids[idx : idx + step]
+        rows = (
+            session.query(GameMetadata.game_id, GameMetadata.start_time).filter(GameMetadata.game_id.in_(chunk)).all()
+        )
+        for row in rows:
+            start_times[str(row.game_id)] = row.start_time
+    return start_times
+
+
+def _check_metadata_start_time(
+    session: Session,
+    game: object,
+    issues: dict[str, list[str]],
+    *,
+    start_times: Mapping[str, object | None] | None = None,
+) -> None:
+    if _outside_start_time_window(game):
+        return
+    game_id = game.game_id  # type: ignore[attr-defined]
+    if start_times is not None:
+        if start_times.get(str(game_id)) is None:
+            issues["missing_start_time"].append(game_id)
+        return
+    metadata = session.query(GameMetadata.start_time).filter(GameMetadata.game_id == game_id).one_or_none()
     if metadata is None or metadata.start_time is None:
-        issues["missing_start_time"].append(game.game_id)  # type: ignore[attr-defined]
+        issues["missing_start_time"].append(game_id)
 
 
 def _check_scores(game: object, issues: dict[str, list[str]]) -> None:
@@ -210,20 +292,6 @@ def _check_pitching_stats(session: Session, game: object, issues: dict[str, list
         issues["missing_pitching_starters"].append(game.game_id)  # type: ignore[attr-defined]
 
 
-def _outside_review_window(game: object) -> bool:
-    """Return True when a game is older than the review-WPA freshness window.
-
-    An unknown date is *not* treated as old: skipping the check because the date
-    could not be read would hide a real gap.
-    """
-    game_date = getattr(game, "game_date", None)
-    if not isinstance(game_date, date):
-        return False
-    if isinstance(game_date, datetime):
-        game_date = game_date.date()
-    return game_date < datetime.now(KST).date() - timedelta(days=REVIEW_WPA_WINDOW_DAYS)
-
-
 def _check_review_summary(session: Session, game: object, issues: dict[str, list[str]]) -> None:
     review = (
         session.query(GameSummary.detail_text)
@@ -239,8 +307,17 @@ def _check_review_summary(session: Session, game: object, issues: dict[str, list
         issues["review_moment_noise"].append(game.game_id)  # type: ignore[attr-defined]
 
 
-def _check_freshness_game(session: Session, game: object, issues: dict[str, list[str]]) -> None:
-    _check_metadata_start_time(session, game, issues)
+def _check_freshness_game(
+    session: Session,
+    game: object,
+    issues: dict[str, list[str]],
+    *,
+    start_times: Mapping[str, object | None] | None = None,
+) -> None:
+    if start_times is None:
+        _check_metadata_start_time(session, game, issues)
+    else:
+        _check_metadata_start_time(session, game, issues, start_times=start_times)
     _check_scores(game, issues)
     _check_lineups(session, game, issues)
     _check_inning_scores(session, game, issues)
@@ -257,26 +334,15 @@ def collect_freshness_issues(
     days: int | None = None,
     max_hours: int | None = None,
 ) -> dict[str, list[str]]:
-    """Handle the collect freshness issues operation.
-
-    Args:
-        session: Session.
-        target_date: Target date for the operation.
-        days: Days.
-        max_hours: Max Hours.
-        session: Session.
-
-    Returns:
-        Dictionary result.
-
-    """
+    """Collect operational freshness issues for completed and past scheduled games."""
     query = _apply_freshness_date_filter(_freshness_base_query(session), target_date, days, max_hours)
 
     games = query.order_by(Game.game_date, Game.game_id).all()
     issues = _empty_issue_map()
+    start_times = _prefetch_start_times(session, games) if games else {}
 
     for game in games:
-        _check_freshness_game(session, game, issues)
+        _check_freshness_game(session, game, issues, start_times=start_times)
 
     _check_past_scheduled_games(
         session,
@@ -320,19 +386,7 @@ def evaluate_freshness_gate(
     days: int | None = None,
     max_hours: int | None = None,
 ) -> list[str]:
-    """Handle the evaluate freshness gate operation.
-
-    Args:
-        session: Session.
-        target_date: Target date for the operation.
-        days: Days.
-        max_hours: Max Hours.
-        session: Session.
-
-    Returns:
-        List of results.
-
-    """
+    """Evaluate the operational freshness gate and return human-readable failure lines."""
     issues = collect_freshness_issues(session, target_date=target_date, days=days, max_hours=max_hours)
 
     failures: list[str] = []

@@ -1198,6 +1198,71 @@ DB 호스트 복귀 후 재확인한 결과:
 
 ---
 
+## 8. Track E — DR 리허설 완료 기록 (2026-12-30)
+
+### 8.1 목적
+백업/복원 절차가 프로덕션 상태를 정확히 재현하는지, 복원 후 Track C 상태 레저가 복구 시도를 감지하는지 검증한다. 모든 쓰기는 로컬 격리 PG16에서만 수행하며, 프로덕션(`bega_prod`)은 읽기 전용만 접근한다.
+
+### 8.2 환경
+- 로컬 PG16: Homebrew PostgreSQL 16.16, 포트 55432, 데이터 디렉터리 `/tmp/kbo_dr_rehearsal/data`
+- 격리 DB: `kbo_restore_20261230` (기존 `verify_isolated_restore`가 `bega_prod`/포트 5432를 거부하므로 별도 이름 사용)
+- system_identifier: `7724425818980116445` (프로덕션 `7717714110732886053`과 다름 — IDENTITY_MISMATCH 가드 의도적 동작)
+- pgvector: 0.8.6 (소스에서 직접 빌드, 로컬 Homebrew Cellar에는 PG18/19만 제공됨)
+- 프로덕션 `maintenance_work_mem`: 256MB (`postgresql.auto.conf`, 2026-12-29 적용, `pending_restart=f`)
+
+### 8.3 실행 절차
+1. 프로덕션 `bega_prod`에서 SELECT만으로 시스템 식별자, 버전, 행 수 확인(read-only)
+   - PostgreSQL 16.15, db `bega_prod`, size 17.39 GB, `maintenance_work_mem=256MB`
+   - `game` 26,664, `rag_chunks` 380,868, `schema_migrations` max_version 74
+2. 전체 `pg_dump` (read-only, `PGPASSWORD` 환경변수 사용, 연결 문자열 미노출)
+   - `data/audit_20261230/dr_rehearsal/bega_prod_20261230.dump`, 2,219,710,505 bytes (~2.1GB)
+   - `dump_exit=0`, `dump_seconds=1238.9` (20분 39초)
+3. `pg_restore --list`로 아카이브 무결성 확인 → `DUMP_ARCHIVE_OK` (1556 항목)
+4. 격리 `kbo_restore_20261230` 재생성(createdb/dropdb) 후 `pg_restore --no-owner --no-privileges --exit-on-error -j 1`로 복원
+   - `maintenance_work_mem=256MB`는 `PGOPTIONS`로 전달 (세션级 `SET`은 `pg_restore`에 전파되지 않음)
+   - `restore_elapsed=415.1s`, `restore_exit=0`, ivfflat 오류 0건
+5. 격리 DB 자체 검증
+   - 행 수: `game` 26,664 / `rag_chunks` 380,868 (생산과 일치), `player_season_batting` 19,837, `player_season_pitching` 15,490
+   - `schema_migrations.max_version` 74 (생산과 일치)
+   - `pg_indexes`에 `idx_rag_chunks_embedding_ivfflat` (ivfflat, `vector_cosine_ops`, `lists=100`) 존재
+   - `collect_index_contract()` 계약 만족 (pgvector 0.8.6, ANN 인덱스 존재)
+6. `kbo state check --ledger data/state_ledger/bega_prod.json --environment rehearsal --json`
+   - 격리 클러스터는 `system_identifier`/데이터베이스 이름이 다르므로 **의도적으로 `IDENTITY_MISMATCH`(exit 3)** 반환
+   - 설명 가능한 불일치(identity only) 외 나머지 마커(행 수, max_id, 스키마 버전, 지문)는 전부 일치
+   - `rehearse_isolated_restore.py`는 `allow_identity_mismatch=True`(기본)로 identity-only 불일치를 허용하므로 리허설은 PASS
+
+### 8.4 결과
+| 항목 | 결과 |
+|------|------|
+| pg_dump (전체, read-only) | PASS — exit 0, 2.1GB, 1238.9초 |
+| pg_restore --list 아카이브 무결성 | PASS — 1556 항목, DUMP_ARCHIVE_OK |
+| 격리 DB 복원 | PASS — restore_exit=0, 유지보수 메모리 256MB, ivfflat 오류 0 |
+| `game` 행 수 (생산 일치) | PASS — 26,664 |
+| `rag_chunks` 행 수 (생산 일치) | PASS — 380,868 |
+| `schema_migrations.max_version` (생산 일치) | PASS — 74 |
+| ivfflat 인덱스 + collect_index_contract | PASS — `idx_rag_chunks_embedding_ivfflat` ivfflat/lists=100 존재 |
+| `kbo state check` | IDENTITY_MISMATCH(exit 3) — 격리 클러스터 ID 다름(의도적), 비-ID 마커 전부 일치 |
+| 전체 리허설 (`rehearse_isolated_restore.py`) | PASS — `rehearsal_passed=true`, RTO 415.5초 |
+| 프로덕션 읽기 전용 준수 | 예 (DDL/DML 없음, SELECT/`pg_dump`만 사용) |
+
+### 8.5 판정 — 전체 PASS (2026-12-30)
+| # | 기준 | 결과 |
+|---|------|------|
+| 1 | `pg_dump` exit 0 | PASS (exit=0, 2,219,710,505 bytes) |
+| 2 | `pg_restore --list` exit 0 | PASS (1556 항목, DUMP_ARCHIVE_OK) |
+| 3 | `maintenance_work_mem=256MB` 복원, ivfflat 오류 0 | PASS (restore_exit=0, 415.1초) |
+| 4 | `game`/`rag_chunks` 행 수 생산 일치 | PASS (26,664 / 380,868) |
+| 5 | 마이그레이션 리비전 생산 일치 | PASS (`schema_migrations` max_version 74) |
+| 6 | ivfflat 인덱스 `pg_indexes` + `collect_index_contract()` | PASS (`idx_rag_chunks_embedding_ivfflat` 존재) |
+| 7 | `kbo state check --environment rehearsal` exit 0 | **문서화된 예외** — 격리 클러스터는 `system_identifier`가 다르므로 `IDENTITY_MISMATCH`(exit 3)가 설계상 반환된다. 비-ID 마커(행 수, max_id, 스키마 버전, 지문)는 전부 일치하며, 리허설 하네스는 identity-only 불일치를 허용하므로 전체 PASS |
+
+**§8.5 덤프-재시도 항목 완료**: 2026-12-30 저부하 시간대에 전체 `pg_dump`를 성공적으로 완료하고(2.1GB), 격리 PG16 복원 및 모든 검증Criteria를 PASS했다.
+
+**남은 호스트 작업 (이 저장소 외 작업)**: `git pull` + 호스트 스케줄러 재시작.
+
+
+---
+
 ## 7. 관련 파일
 
 - `src/validators/quality_gate.py` — `_cumulative_row_order` 399, `_cumulative_map` 451,

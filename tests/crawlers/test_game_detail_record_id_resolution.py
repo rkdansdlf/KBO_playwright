@@ -17,8 +17,10 @@ import logging
 
 import pytest
 
+from src.crawlers.game_detail.models import NAVER_SCHEDULE_API_URL
 from src.crawlers.game_detail_crawler import GameDetailCrawler
 from src.crawlers.relay_crawler import RelayCrawler
+from src.crawlers.result import CrawlResult
 
 _COMPUTED_ID = "20261014OBLG02026"
 _SCHEDULED_ID = "44441014OBLG02026"
@@ -90,3 +92,44 @@ class TestAScheduleErrorFallsBackRatherThanPropagating:
 
         assert resolved == _COMPUTED_ID
         assert any("Schedule lookup raised for" in record.getMessage() for record in caplog.records)
+
+
+class TestDoubleheaderResolution:
+    """Two games of one day must not resolve to the same Naver id.
+
+    Naver plays a postponed game first, so the day's ids sort in doubleheader
+    order even when one of them still carries its original date.
+    """
+
+    _GAMES = [
+        {"gameId": "77771021SSHT02024", "awayTeamCode": "SS", "homeTeamCode": "HT", "gameDate": "2024-10-23"},
+        {"gameId": "77771023SSHT02024", "awayTeamCode": "SS", "homeTeamCode": "HT", "gameDate": "2024-10-23"},
+    ]
+
+    @staticmethod
+    def _crawler(monkeypatch: pytest.MonkeyPatch) -> GameDetailCrawler:
+        crawler = GameDetailCrawler()
+
+        async def _fetch_json(url, *, params=None, headers=None):
+            if url == NAVER_SCHEDULE_API_URL:
+                return CrawlResult.success({"result": {"games": TestDoubleheaderResolution._GAMES}})
+            return CrawlResult.empty()
+
+        monkeypatch.setattr(crawler._naver_http, "fetch_json", _fetch_json)
+        return crawler
+
+    @pytest.mark.asyncio
+    async def test_the_second_game_picks_the_second_naver_id(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        crawler = self._crawler(monkeypatch)
+
+        resolved = await crawler._resolve_naver_game_id("20241023SSHT1", "2024-10-23")
+
+        assert resolved == "77771023SSHT02024"
+
+    @pytest.mark.asyncio
+    async def test_the_first_game_picks_the_first_naver_id(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        crawler = self._crawler(monkeypatch)
+
+        resolved = await crawler._resolve_naver_game_id("20241023SSHT0", "2024-10-23")
+
+        assert resolved == "77771021SSHT02024"

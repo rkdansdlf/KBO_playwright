@@ -27,7 +27,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
 import httpx
@@ -302,7 +302,7 @@ def normalize_to_canonical_event(
         "event_seq": seq,
         "inning": int(raw.get("inning") or 0),
         "inning_half": str(raw.get("inning_half") or raw.get("half") or "").lower(),
-        "outs": int(raw.get("outs") if raw.get("outs") is not None else 0),
+        "outs": int(cast("int | None", raw.get("outs")) or 0),
         "at_bat_seq": int(raw.get("at_bat_seq") or raw.get("at_bat_num") or seq),
         "batter_id": str(raw.get("batter_id") or "") or None,
         "batter_name": str(raw.get("batter_name") or ""),
@@ -886,11 +886,12 @@ async def run_live_smoke() -> int:  # noqa: C901
 
             if resp_relay and resp_relay.request.redirected_from:
                 redir = resp_relay.request.redirected_from
+                redirected_response = await redir.response()
                 ledger.redirect_chains.append(
                     {
                         "from_url": redir.url,
                         "to_url": resp_relay.url,
-                        "status": redir.response().status if redir.response() else None,
+                        "status": redirected_response.status if redirected_response else None,
                     }
                 )
 
@@ -990,7 +991,9 @@ async def run_live_smoke() -> int:  # noqa: C901
                         "home_score": TARGET_GAME["home_score"],
                         "away_score": TARGET_GAME["away_score"],
                     }
-                    kbo_events.append(normalize_to_canonical_event(kbo_ev, TARGET_GAME["kbo_game_id"], kbo_seq))
+                    kbo_events.append(
+                        normalize_to_canonical_event(kbo_ev, cast("str", TARGET_GAME["kbo_game_id"]), kbo_seq)
+                    )
                     kbo_seq += 1
 
                 kbo_raw_manifest = {
@@ -1084,7 +1087,9 @@ async def run_live_smoke() -> int:  # noqa: C901
         # Filter to comparison scope (9th inning top)
         for _seq_i, ev in enumerate(raw_parsed, start=1):
             if ev.get("inning") == 9 and str(ev.get("inning_half")).lower() == "top":
-                norm_ev = normalize_to_canonical_event(ev, TARGET_GAME["kbo_game_id"], len(naver_events) + 1)
+                norm_ev = normalize_to_canonical_event(
+                    ev, cast("str", TARGET_GAME["kbo_game_id"]), len(naver_events) + 1
+                )
                 naver_events.append(norm_ev)
 
         naver_raw_manifest = {
@@ -1136,8 +1141,8 @@ async def run_live_smoke() -> int:  # noqa: C901
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
 
     with (TARGET_DIR / "pageerror-ledger.jsonl").open("w", encoding="utf-8") as f:
-        for p in ledger.page_errors:
-            f.write(json.dumps(p, ensure_ascii=False) + "\n")
+        for entry in ledger.page_errors:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     with (TARGET_DIR / "kbo-raw-response-manifest.json").open("w", encoding="utf-8") as f:
         f.write(json.dumps(kbo_raw_manifest, indent=2, ensure_ascii=False) + "\n")
@@ -1303,9 +1308,9 @@ async def run_live_smoke() -> int:  # noqa: C901
 
     # 9. Dynamic Checksums & Verification
     print("[9/9] Generating SHA256SUMS dynamically and verifying...")
-    for p in [TARGET_DIR / "SHA256SUMS", TARGET_DIR / "checksum-verification.txt"]:
-        if p.exists():
-            p.unlink()
+    for path in [TARGET_DIR / "SHA256SUMS", TARGET_DIR / "checksum-verification.txt"]:
+        if path.exists():
+            path.unlink()
 
     payload_files = sorted(
         item

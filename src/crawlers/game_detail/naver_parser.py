@@ -131,6 +131,12 @@ class NaverRecordMixin:
             scan_dates.append(base + timedelta(days=offset))
             scan_dates.append(base - timedelta(days=offset))
 
+        # The last digit of the KBO id is the doubleheader index. Two games of
+        # one day share teams and date, so the first team match is not enough to
+        # tell them apart: 20241023SSHT1 was collected as the first game twice
+        # because Naver plays the postponed game first. The Naver ids of one day
+        # sort in DH order, so pick the match at the requested index.
+        dh_index = int(game_id[-1]) if game_id and game_id[-1].isdigit() else 0
         for query_date in scan_dates:
             result = await self._naver_http.fetch_json(
                 NAVER_SCHEDULE_API_URL,
@@ -144,6 +150,7 @@ class NaverRecordMixin:
             if not result.ok:
                 continue
             games = (result.data.get("result") or {}).get("games") or []
+            matches: list[dict[str, object]] = []
             for game in games:
                 g_away = str(game.get("awayTeamCode") or "").strip()
                 g_home = str(game.get("homeTeamCode") or "").strip()
@@ -154,8 +161,13 @@ class NaverRecordMixin:
                     g_away in home_codes and g_home in away_codes
                 )
                 if teams_match and str(game.get("gameDate") or "").replace("-", "") == date_str:
-                    logger.debug("Schedule resolution: %s matched gameId=%s on %s", game_id, g_id, query_date)
-                    return g_id
+                    matches.append(game)
+            if not matches:
+                continue
+            matches.sort(key=lambda game: str(game.get("gameId") or ""))
+            chosen_id = str(matches[min(dh_index, len(matches) - 1)].get("gameId") or "").strip()
+            logger.debug("Schedule resolution: %s matched gameId=%s on %s", game_id, chosen_id, query_date)
+            return chosen_id
 
         logger.debug("Schedule resolution found no match for %s", game_id)
         return None

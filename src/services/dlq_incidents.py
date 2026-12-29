@@ -37,6 +37,8 @@ from src.notifications.bridge import apply_incidents
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from sqlalchemy.orm import Session
+
     from src.services.crawl_dead_letter_stats import DlqStats
 
 logger = logging.getLogger(__name__)
@@ -191,7 +193,7 @@ def apply_dlq_incidents(
     *,
     stale_retry_threshold: int,
     backlog_age_threshold: int = BACKLOG_AGE_WARNING_SECONDS,
-    session_factory: Callable[[], object] | None = None,
+    session_factory: Callable[[], Session] | None = None,
 ) -> list[AlertEvent]:
     """Publish the queue's state as incidents, recovering what has cleared.
 

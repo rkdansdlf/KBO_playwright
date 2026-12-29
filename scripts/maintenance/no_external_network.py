@@ -31,11 +31,15 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
+from typing import Any
 
 _original_connect = socket.socket.connect
 _original_connect_ex = socket.socket.connect_ex
 _original_create_connection = socket.create_connection
 _original_getaddrinfo = socket.getaddrinfo
+
+# `socket.create_connection`/`socket.getaddrinfo`가 받는 주소/호스트 표현.
+_ConnectAddress = tuple[str | None, bytes | str | int | None]
 
 LOOPBACK_HOSTNAMES = frozenset({"localhost", "localhost.localdomain", "", "ip6-localhost"})
 
@@ -71,38 +75,40 @@ def _deny(host: object, caller: str) -> None:
     raise ExternalNetworkBlocked(detail)
 
 
-def _connect(self: socket.socket, address: object) -> object:
+def _connect(self: socket.socket, address: _ConnectAddress) -> None:
     _deny(_host_of(address), "socket.connect")
-    return _original_connect(self, address)
+    _original_connect(self, address)
 
 
-def _connect_ex(self: socket.socket, address: object) -> object:
+def _connect_ex(self: socket.socket, address: _ConnectAddress) -> int:
     _deny(_host_of(address), "socket.connect_ex")
     return _original_connect_ex(self, address)
 
 
-def _create_connection(address: object, *args: object, **kwargs: object) -> object:
+def _create_connection(address: _ConnectAddress, *args: Any, **kwargs: Any) -> socket.socket:
     _deny(address, "socket.create_connection")
     return _original_create_connection(address, *args, **kwargs)
 
 
-def _getaddrinfo(host: object, port: object, *args: object, **kwargs: object) -> object:
+def _getaddrinfo(host: bytes | str | None, port: Any, *args: Any, **kwargs: Any) -> object:
     _deny(host, "socket.getaddrinfo")
     return _original_getaddrinfo(host, port, *args, **kwargs)
 
 
 def pytest_configure(config: object) -> None:
     """Install the outbound-deny hooks for the whole session."""
-    socket.socket.connect = _connect
-    socket.socket.connect_ex = _connect_ex
+    # 소켓 API를 의도적으로 monkey-patch 하므로 mypy 할당 불일치를 무시한다.
+    socket.socket.connect = _connect  # type: ignore[assignment]
+    socket.socket.connect_ex = _connect_ex  # type: ignore[assignment]
     socket.create_connection = _create_connection
     if os.environ.get("KBO_BLOCK_DNS") == "1":
-        socket.getaddrinfo = _getaddrinfo
+        socket.getaddrinfo = _getaddrinfo  # type: ignore[assignment]
 
 
 def pytest_unconfigure(config: object) -> None:
     """Restore the stock socket API so the process can shut down cleanly."""
-    socket.socket.connect = _original_connect
-    socket.socket.connect_ex = _original_connect_ex
+    # 위에서 monkey-patch 한 소켓 API를 원래대로 돌린다.
+    socket.socket.connect = _original_connect  # type: ignore[method-assign]
+    socket.socket.connect_ex = _original_connect_ex  # type: ignore[method-assign]
     socket.create_connection = _original_create_connection
     socket.getaddrinfo = _original_getaddrinfo

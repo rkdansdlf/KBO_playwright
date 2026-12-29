@@ -30,6 +30,7 @@ import urllib.request
 logger = logging.getLogger(__name__)
 from collections import Counter, defaultdict
 from pathlib import Path
+from typing import Any, cast
 
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
 REQUEST_DELAY_S = 1.5
@@ -245,7 +246,7 @@ STADIUM_FIXES: dict[tuple[int, str, str], str] = {
 # 실제 더블헤더가 아니라 한쪽 문서의 스코어 오기인 경우 — 폐기할 (date, team_doc, matchup).
 # matchup은 정렬된 팀코드를 "-"로 연결 ("BE-CB"). 날짜 오기 유령은 동일 박스가 문서마다
 # 다른 날짜로 기재되므로, 같은 날짜의 정상 박스 보호를 위해 매치업까지 지정한다.
-DROP_BOXES: dict[int, set[tuple[str, str, str]]] = {
+DROP_BOXES: dict[int, set[tuple[Any, ...]]] = {
     1985: {
         # 07-14 CB-OB (동대문): OB 문서가 7:5, 청보 문서가 7:6. 당일 스케줄·청보
         # 문서 헤더("위닝 시리즈")는 단일 경기. 청보 문서가 선발/승패까지 상세하므로 채택.
@@ -655,12 +656,12 @@ def merge_games(raw: list[dict]) -> list[dict]:
         by_doc: dict[str, list[dict]] = defaultdict(list)
         for g in v:
             if not g.get("r_mismatch"):
-                doc_key = g.get("team_doc", g.get("team1"))
+                doc_key = cast("str", g.get("team_doc", g.get("team1")))
                 by_doc[doc_key].append(g)
 
         if not by_doc:
             for g in v:
-                doc_key = g.get("team_doc", g.get("team1"))
+                doc_key = cast("str", g.get("team_doc", g.get("team1")))
                 by_doc[doc_key].append(g)
 
         max_boxes = max(len(boxes) for boxes in by_doc.values())

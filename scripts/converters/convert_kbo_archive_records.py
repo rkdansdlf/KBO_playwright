@@ -6,6 +6,7 @@ pipeline fixtures only and must not be ingested as historical fact.
 
 from __future__ import annotations
 
+import argparse
 import json
 from datetime import date, timedelta
 from pathlib import Path
@@ -52,6 +53,8 @@ GAMES_PER_TEAM = {
 }
 
 ARCHIVE_DATA_CLASS = "synthetic_fixture"
+TEAM_SEASON_BATTING_SOURCE_LIMITED = "source_limited:external_source_required"
+TEAM_SEASON_BATTING_SYNTHETIC_SOURCE = "synthetic:placeholder_team_values"
 ARCHIVE_PROVENANCE = {
     "data_class": ARCHIVE_DATA_CLASS,
     "verified": False,
@@ -74,7 +77,7 @@ ARCHIVE_FIELD_SOURCES = {
     "game_pitching_stats.*": "synthetic:placeholder_boxscore_values",
     "player_season_batting.*": "synthetic:placeholder_season_values",
     "player_season_pitching.*": "synthetic:placeholder_season_values",
-    "team_season_batting.*": "synthetic:placeholder_team_values",
+    "team_season_batting.*": TEAM_SEASON_BATTING_SOURCE_LIMITED,
 }
 
 
@@ -220,8 +223,16 @@ def _build_game_boxscores(
     return batting, pitching
 
 
-def generate_season_dataset(season: int) -> dict:
-    """Generate structured historical archive payload for a given season."""
+def generate_season_dataset(
+    season: int,
+    *,
+    allow_synthetic_team_placeholder: bool = False,
+) -> dict:
+    """Generate structured historical archive payload for a given season.
+
+    Synthetic ``team_season_batting`` placeholders are omitted unless
+    ``allow_synthetic_team_placeholder`` is explicitly enabled.
+    """
     teams = get_teams_for_season(season)
     num_teams = len(teams)
     total_games_per_team = GAMES_PER_TEAM.get(season, 126)
@@ -304,24 +315,28 @@ def generate_season_dataset(season: int) -> dict:
             "so": 150,
         },
     ]
-    team_batting = [
-        {
-            "team_code": t,
-            "games": total_games_per_team,
-            "avg": 0.260 + (i * 0.005),
-            "pa": total_games_per_team * 38,
-            "ab": total_games_per_team * 33,
-            "hits": 700 + i * 20,
-            "hr": 50 + i * 5,
-        }
-        for i, t in enumerate(teams)
-    ]
+    team_batting: list[dict] = []
+    field_sources = dict(ARCHIVE_FIELD_SOURCES)
+    if allow_synthetic_team_placeholder:
+        team_batting = [
+            {
+                "team_code": t,
+                "games": total_games_per_team,
+                "avg": 0.260 + (i * 0.005),
+                "pa": total_games_per_team * 38,
+                "ab": total_games_per_team * 33,
+                "hits": 700 + i * 20,
+                "hr": 50 + i * 5,
+            }
+            for i, t in enumerate(teams)
+        ]
+        field_sources["team_season_batting.*"] = TEAM_SEASON_BATTING_SYNTHETIC_SOURCE
 
     return {
         "season": season,
         "provenance": {
             **ARCHIVE_PROVENANCE,
-            "field_sources": dict(ARCHIVE_FIELD_SOURCES),
+            "field_sources": field_sources,
         },
         "games": games,
         "game_inning_scores": innings,
@@ -333,13 +348,24 @@ def generate_season_dataset(season: int) -> dict:
     }
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     """Generate all 1982-2000 archive files."""
+    parser = argparse.ArgumentParser(description="Generate deterministic synthetic KBO archive fixtures")
+    parser.add_argument(
+        "--allow-synthetic-team-placeholder",
+        action="store_true",
+        help="Emit the legacy synthetic team_season_batting placeholder rows (test fixture opt-in only)",
+    )
+    args = parser.parse_args(argv)
+
     out_dir = Path("data/archives")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     for year in range(1982, 2001):
-        data = generate_season_dataset(year)
+        data = generate_season_dataset(
+            year,
+            allow_synthetic_team_placeholder=args.allow_synthetic_team_placeholder,
+        )
         out_file = out_dir / f"kbo_{year}_official.json"
         out_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         print(

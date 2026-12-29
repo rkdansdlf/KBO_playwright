@@ -473,21 +473,23 @@ def _write_backup(
     output_dir.mkdir(parents=True, exist_ok=True)
     basics_path = output_dir / f"player_identity_merge_{stamp}_basics.csv"
     with basics_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=["player_id", "name", "birth_date", "position", "team", "action"])
-        writer.writeheader()
-        writer.writerows(basics)
+        basics_writer = csv.DictWriter(
+            handle, fieldnames=["player_id", "name", "birth_date", "position", "team", "action"]
+        )
+        basics_writer.writeheader()
+        basics_writer.writerows(basics)
     legacy_path = output_dir / f"player_identity_merge_{stamp}_legacy_rows.csv"
     with legacy_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["table", "row_id", "row_json"])
+        legacy_writer = csv.writer(handle)
+        legacy_writer.writerow(["table", "row_id", "row_json"])
         for table, row in legacy_rows:
-            writer.writerow([table, row.get("id", row.get("player_id")), _row_payload(row)])
+            legacy_writer.writerow([table, row.get("id", row.get("player_id")), _row_payload(row)])
     updates_path = output_dir / f"player_identity_merge_{stamp}_modern_updates.csv"
     with updates_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["table", "row_id", "column", "before", "after"])
+        updates_writer = csv.writer(handle)
+        updates_writer.writerow(["table", "row_id", "column", "before", "after"])
         for table, row_id, column, before, after in modern_updates:
-            writer.writerow([table, row_id, column, before, after])
+            updates_writer.writerow([table, row_id, column, before, after])
     return basics_path
 
 
