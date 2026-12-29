@@ -42,7 +42,7 @@ side 이름이 백엔드를 함의하지 않는다. 무엇을 비교하게 되�
 | `PGVECTOR_URL` 미설정 (Oracle legacy) | Oracle (레거시, 미사용) | — | `dense` / `dense` | **비교 불가** — 운영 DB는 PostgreSQL |
 
 `role`은 side 이름이 아니라 `get_vector_session()`의 해석에서 파생된다(그 세션이 dense
-검색이 읽는 저장소다). 그래서 Oracle 단일 저장소에서는 `primary`가 `sparse`가 아니라
+검색이 읽는 저장소다). pgvector 저장소에서는 `primary`가 `sparse`가 아니라
 **`dense`**이고, 그 상태에서 임베딩 검사를 면제하면 **검사해야 할 유일한 쪽을 면제**하게
 된다. export 시점에 각 행에 `role`이 기록되므로, 나중에 읽는 쪽이 파일 이름으로 추측할
 필요가 없다.
