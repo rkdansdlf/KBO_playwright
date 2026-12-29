@@ -15,7 +15,7 @@ KBO Website / Naver Sports
    [Repository Layer] ─── DB CRUD, Validation, Upsert
         │
         ▼
-   [Database]       ─── Oracle Autonomous DB (운영) / SQLite (초기 원본·개발·테스트)
+   [Database]       ─── PostgreSQL (운영) / SQLite (초기 원본·개발·테스트)
 ```
 
 ## 모듈 의존성 그래프
@@ -57,9 +57,9 @@ crawlers ──→ parsers ──→ repositories ──→ models
 
 ## 데이터 저장소
 
-- **운영 야구 데이터**: Oracle Autonomous Database (`DATABASE_URL`)
+- **운영 야구 데이터**: PostgreSQL (`DATABASE_URL`)
 - **초기 적재 원본/개발·테스트**: SQLite (`data/kbo_*.db`)
-- **RAG sparse/BM25 원문**: Oracle `rag_chunks`
+- **RAG sparse/BM25 원문**: PostgreSQL `rag_chunks` (Oracle legacy)
 - **RAG dense vector**: `rag_chunks.embedding` — PostgreSQL/pgvector는 `vector(1536)`, SQLite는 JSON. Oracle 레거시 `EMBEDDING`은 JSON이므로 모델이 Oracle 방언을 명시적으로 거부한다(`OracleEmbeddingColumnUnsupportedError`)
 - **Local acceptance only**: PostgreSQL/pgvector 경로는 production target이 아닌 격리된 테스트용
 
