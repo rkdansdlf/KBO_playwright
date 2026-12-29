@@ -152,13 +152,13 @@ class TestNonTargetProtection:
     """Verify non-approved sources and malformed legacy keys are never rekeyed."""
 
     def test_unsupported_sources_return_unmatched_in_match_one(self) -> None:
-        """Non-target sources like game_summary or pitching must never match."""
+        """Non-target sources like game_summary or game_events must never match."""
         content = "2024-05-01 KIA vs 삼성 경기 요약"
         res_game = _match_one("game_summary", content, {})
         assert res_game.reason == UNMATCHED
 
-        res_pitch = _match_one("player_season_pitching", "2024 시즌 투구 기록 원태인", {})
-        assert res_pitch.reason == UNMATCHED
+        res_event = _match_one("game_events", "2024-05-01 3회말 홈런", {})
+        assert res_event.reason == UNMATCHED
 
     def test_sources_tuple_contains_only_supported_sources(self) -> None:
         """The matcher's source list is the approved set, nothing more.
@@ -166,7 +166,14 @@ class TestNonTargetProtection:
         ``team_events`` joined it once its chunks could be paired by content
         (title + team) rather than by the numeric ``id`` the census trusts.
         """
-        assert set(SOURCES) == {"player_movements", "awards", "team_history", "team_events", "player_season_batting"}
+        assert set(SOURCES) == {
+            "player_movements",
+            "awards",
+            "team_history",
+            "team_events",
+            "player_season_batting",
+            "player_season_pitching",
+        }
 
     def test_part_split_keys_are_filtered_from_legacy_chunks(self) -> None:
         """#part keys (e.g. id=123#part1) are NOT matched by ^id=[0-9]+$ regex."""
@@ -186,7 +193,7 @@ class TestNonTargetProtection:
         assert valid_keys == ["id=100"]
 
     def test_writer_rejects_unapproved_source_table_under_apply(self, tmp_path: Path) -> None:
-        """Manifest entry containing player_season_batting is rejected under --apply."""
+        """Manifest entry containing unapproved game_summary is rejected under --apply."""
         import os
 
         os.environ["RAG_INDEX_ALLOW_WRITE"] = "1"
@@ -195,7 +202,7 @@ class TestNonTargetProtection:
         try:
             entry = {
                 "chunk_id": 999,
-                "source_table": "player_season_batting",
+                "source_table": "game_summary",
                 "legacy_source_row_id": "id=500",
                 "natural_source_row_id": "2024_KBO1_KT_강백호",
                 "disposition": "SAFE_REKEY",
@@ -210,14 +217,14 @@ class TestNonTargetProtection:
             manifest = build_manifest(
                 manifest_version="test-v1",
                 target_index_version="rag-v1",
-                source_tables=("player_season_batting",),
+                source_tables=("game_summary",),
                 totals={"totals": 1},
                 unsafe_entry_count=0,
-                sources=[{"source_table": "player_season_batting", "legacy_chunks": 1}],
+                sources=[{"source_table": "game_summary", "legacy_chunks": 1}],
                 entries=[entry],
                 match_schema_version="content-proof-v1",
             )
-            path = tmp_path / "manifest_batting.json"
+            path = tmp_path / "manifest_game_summary.json"
             path.write_text(json.dumps(manifest), encoding="utf-8")
 
             exit_code = apply_rekey_main(["--manifest", str(path), "--apply", "--json"])
