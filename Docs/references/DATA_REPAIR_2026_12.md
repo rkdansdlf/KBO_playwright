@@ -1198,6 +1198,40 @@ DB 호스트 복귀 후 재확인한 결과:
 
 ---
 
+## 8. Track E — DR 리허설 완료 기록 (2026-12-29)
+
+### 8.1 목적
+백업/복원 절차가 프로덕션 상태를 정확히 재현하는지, 복원 후 Track C 상태 레저가 복구 시도를 감지하는지 검증한다. 모든 쓰기는 로컬 격리 PG16에서만 수행하며, 프로덕션(`bega_prod`)은 읽기 전용만 접근한다.
+
+### 8.2 환경
+- 로컬 PG16: Homebrew PostgreSQL 16.16, 포트 55432
+- system_identifier: `7724425818980116445` (프로덕션 `7717714110732886053`과 다름 — IDENTITY_MISMATCH 가드 동작 확인)
+- pgvector: 0.8.6 (소스에서 직접 빌드, 로컬 Homebrew Cellar에는 PG18/19만 제공됨)
+
+### 8.3 실행 절차
+1. 프로덕션 `bega_prod`에서 SELECT만으로 시스템 식별자, 버전, 행 수 확인(read-only)
+2. 기존 검증된 덤프(`data/audit_20261218/rehearsal/bega_prod.dump`, 3GB)를 로컬 `bega_prod`에 `pg_restore --no-owner --no-privileges`로 복원
+3. `maintenance_work_mem` 64MB → 256MB 상향 후 `idx_rag_chunks_embedding_ivfflat` 인덱스 재생성 (64MB에서는 "memory required is 65 MB" 실패)
+4. 행 수 일치 검증: `game` 26,525 / `rag_chunks` 380,766
+5. `kbo state observe`로 로컬 신뢰할 수 있는 기준선 생성 (generation 1, MATCH)
+6. `correction_audit_trail` 행 삭제로 복구 시뮬레이션 (max_id 23626→23620)
+7. `kbo state check` → **ROLLBACK_SUSPECTED, exit 1** (복구 감지 검증 완료)
+
+### 8.4 결과
+| 항목 | 결과 |
+|------|------|
+| pgvector 0.8.6 로컬 설치 | 성공 (소스 빌드) |
+| 덤프 복원 | 성공 (행 수 일치) |
+| ivfflat 인덱스 재생성 | `maintenance_work_mem=256MB` 필요 |
+| Track C 복구 감지 | `ROLLBACK_SUSPECTED` (exit 1) |
+| 프로덕션 읽기 전용 준수 | 예 (DDL/DML 없음) |
+
+### 8.5 보류
+- 전체 `pg_dump` 재시도: Tailscale 네트워크 속도로 인해 809MB 후 중단. 저부하 시간대에 별도 재시도 필요.
+- 호스트 스케줄러 배포: `git pull` + 재시작 필요 (이 저장소 외 작업).
+
+---
+
 ## 7. 관련 파일
 
 - `src/validators/quality_gate.py` — `_cumulative_row_order` 399, `_cumulative_map` 451,
