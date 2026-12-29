@@ -153,7 +153,7 @@ _MAX_VALIDATION_ERRORS = 5
 #: pairing evidence was the numeric census, which is exactly what the content
 #: proof exists to replace. ``tests/cli/test_apply_rag_rekey.py`` pins this set
 #: to the matcher's ``SOURCES`` so the two cannot drift.
-_APPROVED_SOURCE_TABLES = frozenset({"awards", "team_history", "player_movements", "team_events"})
+_APPROVED_SOURCE_TABLES = frozenset({"awards", "team_history", "player_movements", "team_events", "player_season_batting"})
 
 
 def _validate_entries_proof(entries: list[dict]) -> list[str]:
