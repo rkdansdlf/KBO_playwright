@@ -1,6 +1,6 @@
 # KBO API 및 데이터 조회 예제
 
-운영 데이터는 Oracle Autonomous Database에 저장됩니다. SQLite 파일명이나
+운영 데이터는 PostgreSQL에 저장됩니다. SQLite 파일명이나
 과거 `SEASON_STATS`, `batter_game_stats` 테이블명은 현재 계약이 아닙니다.
 
 ## 1. SQLAlchemy로 경기 조회
