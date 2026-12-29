@@ -277,6 +277,81 @@ def test_ingestor_rejects_synthetic_archive_payload(session) -> None:
         )
 
 
+def test_ingestor_rejects_fixture_payload_even_with_manifest_provenance(session) -> None:
+    """Manifest provenance must not bypass payload-level synthetic classification."""
+    ingestor = HistoricalArchiveIngestor(session)
+    fixture_payload = generate_season_dataset(1982)
+    manifest = {
+        "source_name": "approved_archive",
+        "source_url": "https://example.invalid/1982",
+        "authorization_ref": "approval-1982",
+        "sha256": "a" * 64,
+        "season": 1982,
+    }
+    with pytest.raises(ValueError, match="Synthetic archive payload"):
+        ingestor.ingest_season_archive(1982, fixture_payload, provenance=manifest)
+
+
+def test_ingestor_rejects_synthetic_team_batting_placeholder_rows(session) -> None:
+    """Placeholder team batting rows must be rejected even with clean provenance."""
+    ingestor = HistoricalArchiveIngestor(session)
+    payload = {
+        "team_season_batting": [
+            {
+                "team_code": "HT",
+                "games": 126,
+                "avg": 0.280,
+                "pa": 4788,
+                "ab": 4158,
+                "hits": 780,
+                "hr": 70,
+            }
+        ]
+    }
+    with pytest.raises(ValueError, match="Synthetic team_season_batting placeholder rows"):
+        ingestor.ingest_season_archive(
+            1991,
+            payload,
+            provenance={"source_name": "approved_archive", "verified": True},
+        )
+    assert session.query(TeamSeasonBatting).count() == 0
+
+
+def test_historical_archive_cli_rejects_fixture_payload_with_valid_manifest(tmp_path) -> None:
+    """The CLI must reject generated fixture payloads even when a valid manifest is supplied."""
+    payload = generate_season_dataset(1982)
+    archive_path = tmp_path / "archive_1982.json"
+    archive_path.write_text(json.dumps(payload), encoding="utf-8")
+    manifest_path = tmp_path / "archive_1982.manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "source_name": "kbo_official_archive",
+                "source_url": "https://example.invalid/kbo-archive",
+                "authorization_ref": "approval-1982-fixture",
+                "sha256": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
+                "season": 1982,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert (
+        main(
+            [
+                "--file",
+                str(archive_path),
+                "--season",
+                "1982",
+                "--manifest",
+                str(manifest_path),
+                "--dry-run",
+            ]
+        )
+        == 2
+    )
+
+
 def test_historical_archive_manifest_checksum_and_dry_run(tmp_path, capsys) -> None:
     archive_path = tmp_path / "archive_1982.json"
     archive_path.write_text(

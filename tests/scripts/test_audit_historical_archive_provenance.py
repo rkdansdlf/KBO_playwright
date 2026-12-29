@@ -8,13 +8,17 @@ from scripts.converters.convert_kbo_archive_records import generate_season_datas
 from scripts.verification.audit_historical_archive_provenance import audit_archive_provenance, main
 
 
-def test_generated_archive_marks_all_fields_as_synthetic() -> None:
-    """Generated payloads must identify themselves as non-factual fixtures."""
+def test_generated_archive_marks_emitted_fields_as_synthetic() -> None:
+    """Generated payloads must identify emitted fixture fields and omit team placeholders."""
     payload = generate_season_dataset(1982)
+    field_sources = payload["provenance"]["field_sources"]
 
     assert payload["provenance"]["data_class"] == "synthetic_fixture"
     assert payload["provenance"]["verified"] is False
-    assert all(source.startswith("synthetic:") for source in payload["provenance"]["field_sources"].values())
+    assert field_sources["team_season_batting.*"] == "source_limited:external_source_required"
+    assert all(
+        source.startswith("synthetic:") for field, source in field_sources.items() if field != "team_season_batting.*"
+    )
 
 
 def test_audit_reports_generated_counts_and_ingest_block() -> None:

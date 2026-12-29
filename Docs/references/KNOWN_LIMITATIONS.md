@@ -1,6 +1,6 @@
 # Known Data Limitations
 
-Last updated: 2026-12-23
+Last updated: 2026-12-30
 
 This document tracks known data quality issues and their current status.
 
@@ -1120,18 +1120,23 @@ pattern was measured read-only against PostgreSQL:
 | 1999~2000 | HT/OB | REGULAR | 132/133 | 5016/5054 | 4356/4389 | 780/700 | 70/50 | 0.280/0.260 | NULL | NULL | NULL |
 | 1999~2000 | LG | REGULAR | 132/133 | 5016/5054 | 4356/4389 | 720 | 55 | 0.265 | NULL | NULL | NULL |
 
-**오염 범위 (정정됨)**: 처음엔 1991~1998로 추정됐으나, Query 1 결과
-1999·2000년도 동일한 더미 수치를持ち므로 **1983~2000 전체**로 범위를
-확정한다.
-- HT/OB: 1983~2000 (18년 연속)
+**오염 범위**: 처음엔 1991~1998로 추정됐으나, 1999·2000년도 같은 더미
+수치를 보이므로 **1983~2000 전체**로 확정한다.
+- HT: 1983~2000 (18년 연속)
+- OB: 1983~2000 (18년 연속)
 - LG: 1991~2000 (10년 연속)
+
+패턴은 일관된다: `PA = 38 × games`, `AB = 33 × games`, 고정
+`H/HR/AVG`(HT `780/70/0.280`, LG `720/55/0.265`, OB `700/50/0.260`),
+그리고 `R`·`BB`·`SO`는 전 행 `NULL`이다.
 
 ### Root cause
 
-`scripts/converters/convert_kbo_archive_records.py`의
+과거 버전의 `scripts/converters/convert_kbo_archive_records.py`는
 `ARCHIVE_FIELD_SOURCES`에
-`"team_season_batting.*": "synthetic:placeholder_team_values"`가 등록돼 있어,
-아카이브 인제스트 시 합성 더미 값이 주입된다. 실제 경기 기록은
+`"team_season_batting.*": "synthetic:placeholder_team_values"`를 등록하고
+`team_season_batting` 합성 더미 행을 생성해, 아카이브 인제스트 시 더미 값이
+주입됐다. 실제 경기 기록은
 `game_batting_stats`에도 1991~1998년 전 경기(4,032경기)에 대해 **0건**이며,
 `player_season_batting`에는 HT/OB에 해당하는 행이 전무하고 LG도
 부분적(연도별 4~29행, 팀 합계와 불일치)만 존재한다.
@@ -1143,16 +1148,61 @@ pattern was measured read-only against PostgreSQL:
 - LG: 부분적 데이터만 존재하고 팀 합계와 불일치 → 전체 복원 불가.
 - 외부 공식 원천(KBO 연감, 기록실 등)을 확보해 1983~2000 전체를 한 번에 교체하는 것이 효율적.
 
+**자동 재집계 금지**: 외부 공식 원천(KBO 기록실·연감)을 확보하기 전에는
+`recalc_team_stats`를 실행하지 않는다. 특히 1991~1998년은
+`game_batting_stats`가 0건이고 `team_season_pitching`도 0건이라, 경기 기반
+재집계를 돌리면 팀 타격이 0 또는 다른 손상 값으로 덮일 수 있다. 기존 더미
+행도 임의로 삭제하지 않고 외부 원천 확보 후 한꺼번에 교체한다.
+
 ### 재발 방지
 
-`convert_kbo_archive_records.py`의 provenance 태그를
-`synthetic:placeholder_team_values`에서 `source_limited:external_source_required`로
-변경해, 합성 더미 값이 묵시적으로 주입되는 것을 차단했다. 외부 원천을 확보하기
-전이라도 `team_season_batting`에 더미 값이 쓰이지 않도록 provenance만으로
-차단했다.
+`convert_kbo_archive_records.py`는 기본값으로 `team_season_batting` 합성 더미
+행을 생성하지 않는다(`generate_season_dataset(..., allow_synthetic_team_placeholder=False)`).
+기본 payload의 `field_sources["team_season_batting.*"]`는
+`source_limited:external_source_required`로 남고 행은 비어 있다. 레거시 테스트
+픽스처가 필요한 경우에만 `--allow-synthetic-team-placeholder`(함수 인자
+`allow_synthetic_team_placeholder=True`)를 명시적으로 넘기며, 그때 field
+source가 `synthetic:placeholder_team_values`로 표시된다.
+`src/cli/collection/ingest_historical_archive.py`도 synthetic/unverified
+payload provenance(manifest가 있어도 payload 내부 provenance 포함)와
+placeholder 패턴의 `team_season_batting` 행을 기본 거부하므로, 더미 값이
+묵시적으로 적재되지 않는다.
 
 ### 관련 문서
 
 - `Docs/runbooks/HISTORICAL_IMPORT.md`: 외부 원천을 아카이브 페이로드로 변환해
   `src.cli.collection.ingest_historical_archive`로 적재하는 절차.
-- `scripts/converters/convert_kbo_archive_records.py` line 77: provenance 태그 변경 위치.
+- `scripts/converters/convert_kbo_archive_records.py`: `ARCHIVE_FIELD_SOURCES`와
+  `generate_season_dataset`의 기본/opt-in 경계.
+
+---
+
+## 2024·2025 시범경기 H01 NULL 점수 (2026-12-30)
+
+**Status**: Known limitation, source-limited. No automatic backfill scheduled.
+
+### What was wrong
+
+`league_type_code=1`(시범경기) 경기 중 2024년 46경기, 2025년 42경기(합계
+88경기)가 `game_status='COMPLETED'`인데 `home_score`/`away_score`가 `NULL`이다.
+H01-SCHEDULE-COVERAGE 위반으로 집계된다(예: `20240309HTNC0`, `20250316LGSK0`).
+
+### Root cause
+
+- `src/crawlers/schedule_naver.py`는 Naver 일정 응답에서 날짜·팀·구장·상태만
+  매핑하며 점수 필드를 저장하지 않는다.
+- 시범경기는 사용 중인 상세/박스스코어 조회 경로에서 기록을 제공하지 않아
+  `game_detail` 수집으로도 점수를 채울 수 없다.
+
+### 영향 범위
+
+- RAG 커버리지 감사는 시범경기(`league_type_code=1`)를 인덱싱 대상에서
+  제외하므로 이 NULL 점수가 RAG 갭으로 보고되지 않는다.
+- Historical certification의 H06은 PASS이고 NULL `player_id`는 0건이다.
+- 정규시즌·포스트시즌 경기에는 영향이 없다.
+
+### 결정 및 남은 작업
+
+- 88경기는 점수를 추정하거나 `CANCELLED`로 바꾸지 않고 `COMPLETED` + NULL
+  점수 상태로 유지한다. 시범경기 공식 박스스코어 원천이 확보되면 그때
+  백필한다.
