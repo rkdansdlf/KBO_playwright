@@ -1,6 +1,6 @@
 # KBO Data Reliability Runbook — Crawl Ledger, DLQ, Snapshot Replay
 
-Last updated: 2026-10-03
+Last updated: 2026-12-30
 
 This runbook covers the data-reliability subsystem: the **crawl execution
 ledger**, the **failure taxonomy**, the **dead letter queue (DLQ)** with
@@ -1119,8 +1119,9 @@ database. All production access is SELECT-only.
 Prerequisites:
 - PostgreSQL 16 with `pgvector` extension (same version as production, currently 0.8.6)
 - `maintenance_work_mem` >= 128MB for ivfflat index rebuild during restore
-  (production `bega_prod` runs at 64MB; observed minimum 65MB for
-  `idx_rag_chunks_embedding_ivfflat`)
+  (256MB is the default; production `bega_prod` is set to 256MB since
+  2026-12-29, and the observed minimum for
+  `idx_rag_chunks_embedding_ivfflat` is 65MB)
 
 Steps:
 
@@ -1132,16 +1133,16 @@ PGPASSWORD=<***> pg_dump -h <prod-host> -p 5432 -U bega_prod_user -d bega_prod \
 # 2. Restore to isolated PG16 (port 55432, separate system_identifier)
 initdb -D /tmp/kbo_dr_rehearsal/data -U postgres --auth=trust -E UTF8
 pg_ctl -D /tmp/kbo_dr_rehearsal/data -o "-p 55432" start
-createdb -h /tmp/kbo_dr_rehearsal -p 55432 -U postgres bega_prod
+createdb -h /tmp/kbo_dr_rehearsal -p 55432 -U postgres <rehearsal-db>
 
-# 3. Restore (maintenance_work_mem must be raised for ivfflat index creation)
-SET maintenance_work_mem = '256MB';
-pg_restore -h /tmp/kbo_dr_rehearsal -p 55432 -U postgres -d bega_prod --no-owner \
-    --no-privileges bega_prod.dump
+# 3. Restore (maintenance_work_mem must reach pg_restore via PGOPTIONS;
+#    a SET in another psql session does not affect it)
+PGOPTIONS='-c maintenance_work_mem=256MB' pg_restore -h 127.0.0.1 -p 55432 \
+    -U postgres -d <rehearsal-db> --no-owner --no-privileges --exit-on-error bega_prod.dump
 
 # 4. Verify row counts match production
-psql ... -c "SELECT count(*) FROM game;"           # expect 26,525
-psql ... -c "SELECT count(*) FROM rag_chunks;"     # expect 380,766
+psql ... -c "SELECT count(*) FROM game;"           # compare with production at dump time
+psql ... -c "SELECT count(*) FROM rag_chunks;"     # compare with production at dump time
 
 # 5. Verify migration revision and ANN index contract
 python3 -m src.cli.apply_postgres_migrations --check   # exit 0
@@ -1152,11 +1153,29 @@ The state ledger's `collect_index_contract` validates the `ivfflat` index
 (`idx_rag_chunks_embedding_ivfflat`, lists=100, `vector_cosine_ops`) exists after
 restore — a missing or changed index is reported as a schema regression.
 
+A single-command rehearsal harness wraps restore + verification and emits a
+Markdown/JSON report (`--json`):
+
+```bash
+# target database must already exist (createdb above); refuses port 5432 / bega_prod
+python3 scripts/maintenance/rehearse_isolated_restore.py \
+    --dump <path>/bega_prod.dump \
+    --port 55432 --db <rehearsal-db> \
+    --ledger data/state_ledger/bega_prod.json \
+    --markdown-report
+```
+
+On an isolated cluster `state check` normally returns `IDENTITY_MISMATCH`
+(different `system_identifier`/database name); the harness accepts an
+identity-only mismatch and fails on any non-identity unexplained delta or
+`ROLLBACK_SUSPECTED`. Pass `--strict-identity` to fail on `IDENTITY_MISMATCH` as
+well.
+
 ### 9.4 `maintenance_work_mem` requirements
 
 | Context | Value | Reason |
 | --- | --- | --- |
-| Production `bega_prod` | 64MB | observed via `SHOW maintenance_work_mem` (read-only) |
-| ivfflat index restore | >= 128MB (256MB recommended) | observed failure at 64MB for `idx_rag_chunks_embedding_ivfflat` |
+| Production `bega_prod` | 256MB | `ALTER SYSTEM SET maintenance_work_mem = '256MB'` applied 2026-12-29 (`postgresql.auto.conf`, `pending_restart=f`); previously 64MB |
+| ivfflat index restore | >= 128MB (256MB recommended) | observed failure at 64MB ("memory required is 65 MB") for `idx_rag_chunks_embedding_ivfflat` |
 | `backup_postgres_databases.py` | `MAINTENANCE_WORK_MEM = "256MB"` | passed via `PGOPTIONS` to pg_dump/pg_restore sessions |
-```
+| `rehearse_isolated_restore.py` | default `--maintenance-work-mem 256MB` | passed via `PGOPTIONS` to `pg_restore` with `--exit-on-error` |
