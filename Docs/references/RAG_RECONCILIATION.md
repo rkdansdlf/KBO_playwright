@@ -39,7 +39,7 @@ side 이름이 백엔드를 함의하지 않는다. 무엇을 비교하게 되�
 | 환경 | `primary` | `staging` | 역할 | 비교의 의미 |
 | --- | --- | --- | --- | --- |
 | `PGVECTOR_URL` 설정 (현재 운영) | 운영 DB (`RAG_INDEX_DB_URL` 없음) | pgvector | `sparse` / `dense` | **독립된 두 스토어** — 실제 교차 검증 |
-| `PGVECTOR_URL` 미설정 + 운영 DB가 Oracle | Oracle | Oracle (폴백) | `dense` / `dense` | **자기 비교** — 불일치가 나올 수 없다 |
+| `PGVECTOR_URL` 미설정 (Oracle legacy) | Oracle (레거시, 미사용) | — | `dense` / `dense` | **비교 불가** — 운영 DB는 PostgreSQL |
 
 `role`은 side 이름이 아니라 `get_vector_session()`의 해석에서 파생된다(그 세션이 dense
 검색이 읽는 저장소다). 그래서 Oracle 단일 저장소에서는 `primary`가 `sparse`가 아니라
