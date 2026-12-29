@@ -546,3 +546,72 @@ class TestIsolatedRestoreGuard:
                 target_port=5432,
                 target_db="bega_prod",
             )
+
+
+class TestDumpMaintenanceWorkMem:
+    @staticmethod
+    def _capture_dump_cmd(monkeypatch: pytest.MonkeyPatch, **kwargs: object) -> list[str]:
+        seen: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_run_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+            seen.append(list(cmd))
+            if cmd[:2] == ["docker", "cp"]:
+                Path(cmd[3]).write_bytes(b"dump-payload")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        monkeypatch.setattr(backup.subprocess, "run", fake_run)
+        backup._dump("bega_prod", URL, "20261022", dry_run=False, **kwargs)
+        return next(cmd for cmd in seen if "pg_dump" in cmd)
+
+    def test_pg_dump_sets_maintenance_work_mem_through_pgoptions(
+        self,
+        backup_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        dump_cmd = self._capture_dump_cmd(monkeypatch)
+
+        pgoptions_index = dump_cmd.index("PGOPTIONS=-c maintenance_work_mem=256MB")
+        assert dump_cmd[pgoptions_index - 1] == "-e"
+
+    def test_custom_maintenance_work_mem_is_forwarded(
+        self,
+        backup_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        dump_cmd = self._capture_dump_cmd(monkeypatch, maintenance_work_mem="512MB")
+
+        assert "PGOPTIONS=-c maintenance_work_mem=512MB" in dump_cmd
+
+    @pytest.mark.parametrize("bad_memory", ["", "256", "256mb", "lots", "256MB; DROP TABLE x"])
+    def test_invalid_maintenance_work_mem_is_rejected_before_pg_dump(
+        self,
+        backup_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        bad_memory: str,
+    ) -> None:
+        def fail_run(*_args: object, **_kwargs: object) -> None:
+            msg = "invalid memory must be rejected before invoking pg_dump"
+            raise AssertionError(msg)
+
+        monkeypatch.setattr(backup.subprocess, "run", fail_run)
+
+        with pytest.raises(ValueError, match="maintenance_work_mem"):
+            backup._dump("bega_prod", URL, "20261022", dry_run=False, maintenance_work_mem=bad_memory)
+
+    def test_dry_run_reports_the_memory_setting_without_running(
+        self,
+        backup_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        def fail_run(*_args: object, **_kwargs: object) -> None:
+            msg = "dry-run must not invoke pg_dump"
+            raise AssertionError(msg)
+
+        monkeypatch.setattr(backup.subprocess, "run", fail_run)
+
+        with caplog.at_level(logging.INFO, logger="pg_backup"):
+            result = backup._dump("bega_prod", URL, "20261022", dry_run=True)
+
+        assert result is None
+        assert "maintenance_work_mem=256MB" in caplog.text

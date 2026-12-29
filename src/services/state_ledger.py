@@ -694,6 +694,13 @@ def compare_states(
         The verdict. Identity differences are reported before any data
         comparison, because comparing two databases is meaningless.
 
+    A ``backup_lineage`` supplied on the observed state is compared against the
+    trusted lineage. None means "not asserted" (an ordinary check without
+    ``--backup-lineage``), so existing ledgers without lineage keep matching.
+    A different non-null lineage is a regression, not an identity mismatch:
+    the same cluster can be restored from another backup, and operators must
+    still be able to explain or approve that transition.
+
     """
     if trusted.identity.get("database") != observed.identity.get("database") or trusted.identity.get(
         "system_identifier"
@@ -715,6 +722,33 @@ def compare_states(
         return Verdict(VERDICT_IDENTITY_MISMATCH, [delta], unexplained=[delta])
 
     deltas: list[Delta] = []
+    trusted_lineage = trusted.identity.get("backup_lineage")
+    observed_lineage = observed.identity.get("backup_lineage")
+    if observed_lineage is not None:
+        if observed_lineage == trusted_lineage:
+            deltas.append(Delta("backup_lineage", "identity", trusted_lineage, observed_lineage, DELTA_MATCH))
+        elif trusted_lineage is None:
+            deltas.append(
+                Delta(
+                    "backup_lineage",
+                    "identity",
+                    trusted_lineage,
+                    observed_lineage,
+                    DELTA_MATCH,
+                    "first backup lineage recorded",
+                )
+            )
+        else:
+            deltas.append(
+                Delta(
+                    "backup_lineage",
+                    "identity",
+                    trusted_lineage,
+                    observed_lineage,
+                    DELTA_REGRESSION,
+                    "backup lineage differs (state may descend from a different backup)",
+                )
+            )
     known = {spec.key: spec for spec in (*APPEND_ONLY_MARKERS, *SCHEMA_MARKERS, *ROW_COUNT_MARKERS)}
     marker_kinds = dict(trusted.marker_specs) or {key: spec.kind for key, spec in known.items()}
     for key, kind in marker_kinds.items():
@@ -847,6 +881,9 @@ def observe(  # noqa: PLR0913 - keyword-only options keep the CLI mapping direct
 
     ``observed_state`` is refreshed regardless, because it is not trusted
     state and losing it would hide the evidence of the suspect condition.
+
+    When ``backup_lineage`` is omitted, an existing trusted lineage is carried
+    forward so a routine observation cannot silently erase it.
     """
     observed = collect_observed_state(
         session,
@@ -877,6 +914,9 @@ def observe(  # noqa: PLR0913 - keyword-only options keep the CLI mapping direct
         return ObserveResult(verdict, target, sha, promoted, generation, observed)
 
     trusted = ObservedState.from_dict(existing.trusted_state)
+    trusted_lineage = trusted.identity.get("backup_lineage")
+    if backup_lineage is None and trusted_lineage is not None:
+        observed.identity["backup_lineage"] = trusted_lineage
     verdict = compare_states(trusted, observed, explanations=existing.explanations)
     may_promote = verdict.verdict == VERDICT_MATCH or bool(
         approve
@@ -935,18 +975,24 @@ class CheckResult:
         return payload
 
 
-def check(
+def check(  # noqa: PLR0913 - keyword-only options mirror the CLI mapping
     session: Session,
     *,
     path: Path | str | None = None,
     environment: str = "unspecified",
+    backup_lineage: str | None = None,
     marker_specs: Sequence[MarkerSpec] | None = None,
     fingerprint_specs: Sequence[FingerprintSpec] | None = None,
 ) -> CheckResult:
-    """Compare the database against the ledger without writing anything."""
+    """Compare the database against the ledger without writing anything.
+
+    ``backup_lineage`` is optional: when omitted, the trusted lineage is not
+    asserted and cannot by itself produce a mismatch.
+    """
     observed = collect_observed_state(
         session,
         environment=environment,
+        backup_lineage=backup_lineage,
         marker_specs=marker_specs,
         fingerprint_specs=fingerprint_specs,
     )

@@ -108,6 +108,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_check = subs.add_parser("check", help="Compare the database with the ledger (read-only).")
     _add_ledger_options(p_check, with_environment=True)
+    p_check.add_argument("--backup-lineage", default=None, help="Optional backup identifier this state descends from.")
 
     p_show = subs.add_parser("show", help="Print the ledger contents.")
     _add_ledger_options(p_show, with_environment=False)
@@ -155,7 +156,12 @@ def _run_observe(args: argparse.Namespace) -> int:
 def _run_check(args: argparse.Namespace) -> int:
     """Execute ``check`` and return its exit code."""
     with _session_scope() as session:
-        result = check(session, path=args.ledger, environment=args.environment)
+        result = check(
+            session,
+            path=args.ledger,
+            environment=args.environment,
+            backup_lineage=args.backup_lineage,
+        )
     human = f"verdict={result.verdict.verdict}\nledger={result.path}"
     for delta in result.verdict.deltas:
         if delta.classification != state_ledger.DELTA_MATCH:

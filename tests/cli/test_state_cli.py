@@ -177,6 +177,19 @@ class TestStateCli:
         assert master_main(["state", "observe", "--ledger", str(ledger_path)]) == 0
         assert master_main(["state", "check", "--ledger", str(ledger_path)]) == 0
 
+    def test_check_compares_the_optional_backup_lineage(
+        self, session: Session, ledger_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert state_cli.main(["observe", "--ledger", str(ledger_path), "--backup-lineage", "backup-a"]) == 0
+        assert state_cli.main(["check", "--ledger", str(ledger_path), "--backup-lineage", "backup-a"]) == 0
+        assert state_cli.main(["check", "--ledger", str(ledger_path)]) == 0
+        capsys.readouterr()
+        code = state_cli.main(["check", "--ledger", str(ledger_path), "--backup-lineage", "backup-b", "--json"])
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 1
+        assert payload["verdict"] == "ROLLBACK_SUSPECTED"
+        assert payload["observed"]["identity"]["backup_lineage"] == "backup-b"
+
     def test_master_cli_forwards_help(self) -> None:
         with pytest.raises(SystemExit) as excinfo:
             master_main(["state", "--help"])

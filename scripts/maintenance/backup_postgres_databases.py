@@ -41,7 +41,9 @@ DEFAULT_RETRY_DELAY_SEC = 15.0
 DEFAULT_DUMP_TIMEOUT_SEC = 1800
 DEFAULT_TOC_VERIFY_TIMEOUT_SEC = 120
 DEFAULT_COMPRESS_LEVEL = 6
-DEFAULT_RESTORE_MAINTENANCE_WORK_MEM = "256MB"
+#: Raised session memory for pg_dump/pg_restore (ivfflat index build needs >=128MB).
+MAINTENANCE_WORK_MEM = "256MB"
+DEFAULT_RESTORE_MAINTENANCE_WORK_MEM = MAINTENANCE_WORK_MEM
 
 _MAINTENANCE_WORK_MEM_RE = re.compile(r"^\d+(?:kB|MB|GB)$")
 
@@ -80,19 +82,30 @@ def _split(url: str) -> tuple[str, str, str, str]:
     return user, password, f"{host}:{port}", database
 
 
-def _pg_exec_env_args(password: str) -> list[str]:
-    """Build ``docker exec -e`` flags for pg_dump credentials and connect timeout.
+def _validate_maintenance_work_mem(value: str) -> str:
+    """Validate a PostgreSQL memory setting before embedding it in PGOPTIONS."""
+    if not _MAINTENANCE_WORK_MEM_RE.match(value):
+        msg = f"Invalid maintenance_work_mem value: {value!r} (expected e.g. '128MB', '256MB')"
+        raise ValueError(msg)
+    return value
+
+
+def _pg_exec_env_args(password: str, *, maintenance_work_mem: str = MAINTENANCE_WORK_MEM) -> list[str]:
+    """Build ``docker exec -e`` flags for pg_dump credentials, timeout, and session memory.
 
     Keepalive settings are NOT passed here: libpq has no ``PGKEEPALIVES*``
     environment variables (they are conninfo-only parameters), so they go into
     the ``-d`` connection string built by :func:`_pg_conninfo`. Passing
     ``PGKEEPALIVES*`` via ``-e`` would be a silent no-op.
     """
+    maintenance_work_mem = _validate_maintenance_work_mem(maintenance_work_mem)
     return [
         "-e",
         f"PGPASSWORD={password}",
         "-e",
         "PGCONNECT_TIMEOUT=30",
+        "-e",
+        f"PGOPTIONS=-c maintenance_work_mem={maintenance_work_mem}",
     ]
 
 
@@ -134,8 +147,10 @@ def _dump(
     retry_delay: float = DEFAULT_RETRY_DELAY_SEC,
     timeout: int = DEFAULT_DUMP_TIMEOUT_SEC,
     compress_level: int = DEFAULT_COMPRESS_LEVEL,
+    maintenance_work_mem: str = MAINTENANCE_WORK_MEM,
 ) -> Path | None:
     """Dump one database via the local pg container with retry and atomic host write."""
+    maintenance_work_mem = _validate_maintenance_work_mem(maintenance_work_mem)
     user, password, hostport, database = _split(url)
     host, port = hostport.split(":")
     if host in {"127.0.0.1", "localhost"}:
@@ -149,7 +164,7 @@ def _dump(
     dump_cmd = [
         "docker",
         "exec",
-        *_pg_exec_env_args(password),
+        *_pg_exec_env_args(password, maintenance_work_mem=maintenance_work_mem),
         "kbo_postgres",
         "pg_dump",
         "-d",
@@ -166,12 +181,13 @@ def _dump(
 
     if dry_run:
         logger.info(
-            "DRY-RUN %s -> %s (retries=%d, timeout=%ds, compress=%d)",
+            "DRY-RUN %s -> %s (retries=%d, timeout=%ds, compress=%d, maintenance_work_mem=%s)",
             label,
             artifact,
             retries,
             timeout,
             compress_level,
+            maintenance_work_mem,
         )
         return None
 
@@ -246,9 +262,7 @@ def build_isolated_restore_cmd(
     if target_port == 5432 or target_db == "bega_prod":
         msg = "Refusing to run pg_restore against default port 5432 or database 'bega_prod'"
         raise ValueError(msg)
-    if not _MAINTENANCE_WORK_MEM_RE.match(maintenance_work_mem):
-        msg = f"Invalid maintenance_work_mem value: {maintenance_work_mem!r} (expected e.g. '128MB', '256MB')"
-        raise ValueError(msg)
+    maintenance_work_mem = _validate_maintenance_work_mem(maintenance_work_mem)
     if jobs < 1:
         msg = f"jobs must be >= 1, got {jobs}"
         raise ValueError(msg)

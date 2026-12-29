@@ -432,3 +432,77 @@ class TestFingerprintDirection:
         assert Verdict(state_ledger.VERDICT_ROLLBACK).exit_code == 1
         assert Verdict(state_ledger.VERDICT_UNKNOWN).exit_code == 2
         assert Verdict(state_ledger.VERDICT_IDENTITY_MISMATCH).exit_code == 3
+
+
+class TestBackupLineage:
+    def test_observe_records_the_backup_lineage_in_trusted_state(self, session: Session, tmp_path: Path) -> None:
+        path = tmp_path / "ledger.json"
+
+        result = _observe(session, path, backup_lineage="backup-20261229")
+
+        stored = load_ledger(path)
+        assert result.verdict.verdict == state_ledger.VERDICT_MATCH
+        assert stored is not None
+        assert stored.trusted_state["identity"]["backup_lineage"] == "backup-20261229"
+
+    def test_a_different_lineage_is_a_rollback_regression(self, session: Session, tmp_path: Path) -> None:
+        path = tmp_path / "ledger.json"
+        _observe(session, path, backup_lineage="backup-a")
+
+        result = check(session, path=path, backup_lineage="backup-b", fingerprint_specs=[SENTINEL])
+
+        assert result.verdict.verdict == state_ledger.VERDICT_ROLLBACK
+        assert [delta.key for delta in result.verdict.unexplained] == ["backup_lineage"]
+        assert result.observed.identity["backup_lineage"] == "backup-b"
+
+    def test_matching_or_omitted_lineage_stays_a_match(self, session: Session, tmp_path: Path) -> None:
+        path = tmp_path / "ledger.json"
+        _observe(session, path, backup_lineage="backup-a")
+
+        matching = check(session, path=path, backup_lineage="backup-a", fingerprint_specs=[SENTINEL])
+        omitted = check(session, path=path, fingerprint_specs=[SENTINEL])
+
+        assert matching.verdict.verdict == state_ledger.VERDICT_MATCH
+        assert omitted.verdict.verdict == state_ledger.VERDICT_MATCH
+
+    def test_lineage_mismatch_can_be_explicitly_explained(self, session: Session, tmp_path: Path) -> None:
+        path = tmp_path / "ledger.json"
+        _observe(session, path, backup_lineage="backup-a")
+        record_explanation(
+            path=path,
+            signature="backup_lineage:regression",
+            reason="restored from the approved 12-29 backup",
+            approval="CHG-2",
+        )
+
+        result = check(session, path=path, backup_lineage="backup-b", fingerprint_specs=[SENTINEL])
+
+        assert result.verdict.verdict == state_ledger.VERDICT_EXPLAINED
+
+    def test_observe_with_a_new_lineage_does_not_promote_without_approval(
+        self, session: Session, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "ledger.json"
+        _observe(session, path, backup_lineage="backup-a")
+
+        result = _observe(session, path, backup_lineage="backup-b")
+
+        stored = load_ledger(path)
+        assert result.verdict.verdict == state_ledger.VERDICT_ROLLBACK
+        assert result.promoted is False
+        assert stored is not None
+        assert stored.trusted_state["identity"]["backup_lineage"] == "backup-a"
+
+    def test_omitting_the_lineage_while_observing_preserves_the_trusted_value(
+        self, session: Session, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "ledger.json"
+        _observe(session, path, backup_lineage="backup-a")
+
+        result = _observe(session, path)
+
+        stored = load_ledger(path)
+        assert result.verdict.verdict == state_ledger.VERDICT_MATCH
+        assert result.promoted is True
+        assert stored is not None
+        assert stored.trusted_state["identity"]["backup_lineage"] == "backup-a"
