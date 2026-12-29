@@ -524,7 +524,7 @@ from the production server after cutover.
 
 ### Production Promotion Gates (approved 2026-08-23)
 
-Operator-approved minimums for the live Oracle RAG index:
+Operator-approved minimums for the live RAG index:
 
 ```text
 Recall@5      >= 0.90   (golden 30-query set, configured embeddings)
