@@ -279,7 +279,7 @@ which this document does not presume.
 `scripts/historical/namu_season_boxscores.py`를 통한 파싱/검증. 캘린더 표는 날짜
 시프트/스코어 방향 혼재로 박스스코어의 날짜/스코어를 진실로 취급.
 
-**교체 내용** (local SQLite + Oracle 운영 DB 동일 적용):
+**교체 내용** (local SQLite + PostgreSQL 운영 DB 동일 적용):
 - 1982~2000 과거 19개 시즌 총 **8,237경기** 실측 정답셋 DB 적재 (`season_id=YYYY00`, `game_status=COMPLETED`).
 - 19개 시즌 전체 `game_metadata` 8,237건 생성 및 `stadium_code` 정규화 완료 (NULL 구장 0건).
 - 위키백과 공식 최종순위(승/무/패) 앵커 대조 전 시즌 100% 일치 (총 86 무승부 및 더블헤더 정밀 반영).
